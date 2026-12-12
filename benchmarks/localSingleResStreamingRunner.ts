@@ -55,6 +55,7 @@ import {
   STREAMING_LOCAL_COMPARISON_VARIANTS,
   type StreamingLocalVariantId,
 } from '../src/world/tiling/StreamingSchedulerConfig';
+import type { LocalStreamingBudgetStatus } from '../src/world/tiling/TileStreamManager';
 import {
   computeVisibleWorldDimensionsTable,
   DEFAULT_LOCAL_MAX_ZOOM,
@@ -111,10 +112,33 @@ export interface LocalStreamingBenchmarkCli {
   markdownPath: string;
 }
 
+export type LocalScenarioValidationStatus = 'passed' | 'failed' | 'inconclusive';
+
+export type LocalScenarioBudgetClassification =
+  | 'within_budget'
+  | 'ordinary_budget_enforcement'
+  | 'pressure_warning_backpressure'
+  | 'budget_exception_visible_protected'
+  | 'unbounded_legacy';
+
+export interface LocalScenarioValidation {
+  status: LocalScenarioValidationStatus;
+  reasons: string[];
+  checks: {
+    zeroOffResolutionRequests: boolean;
+    zeroResolutionSwitches: boolean;
+    destinationReady: boolean;
+    intendedActivityObserved: boolean;
+    memoryPressureObserved: boolean | null;
+    retryRecovered: boolean | null;
+  };
+}
+
 export interface LocalScenarioResult {
   scenarioId: LocalStreamingScenarioId;
   variant: StreamingLocalVariantId;
   foliageEnabled: boolean;
+  budgetMiBApplied: number;
   durationMs: number;
   frameCount: number;
   frameAvgMs: number;
@@ -157,6 +181,41 @@ export interface LocalScenarioResult {
     speculativeBackpressureActive: boolean;
     visibleCoverageExceedsBudget: boolean;
   };
+  peakMemory: {
+    peakCpuBvhMiB: number;
+    peakActiveGeometryMiB: number;
+    peakRetainedCacheMiB: number;
+    peakQueuedDecodedMiB: number;
+    peakPendingDisposalMiB: number;
+    peakEstimatedGpuMiB: number;
+    peakInFlightHttpMiB: number;
+    peakRetrievedQueueMiB: number;
+    peakWorkerPrepMiB: number;
+    peakPreparedQueueMiB: number;
+  };
+  peakQueueResidency: {
+    peakLoadedTiles: number;
+    peakLoadingTiles: number;
+    peakQueuedTiles: number;
+    peakFetchingTiles: number;
+    peakRetrievedQueuedTiles: number;
+    peakDecodingTiles: number;
+    peakReadyToCommitTiles: number;
+    peakPendingDisposalTiles: number;
+    peakCachedInactiveTiles: number;
+  };
+  budgetOutcomes: {
+    classification: LocalScenarioBudgetClassification;
+    budgetStatusAtEnd: LocalStreamingBudgetStatus;
+    resourceBudgetsEnforced: boolean;
+    budgetEnforcementEvictionsTotal: number;
+    budgetPressureEventsTotal: number;
+    impossibleBudgetEventsTotal: number;
+    speculativeBackpressureObserved: boolean;
+    visibleCoverageExceedsBudgetObserved: boolean;
+    oversizedPayloadAdmissionsTotal: number;
+    observedBudgetPressureReasons: string[];
+  };
   renderAtEnd: {
     drawCalls: number;
     triangles: number;
@@ -171,11 +230,12 @@ export interface LocalScenarioResult {
     avgLatencyMs: number | null;
     sampleFeatureId: string | null;
   };
+  validation: LocalScenarioValidation;
   notes: string[];
 }
 
 export interface LocalStreamingBaselineReport {
-  schemaVersion: 'tkt042-local-streaming-baseline-v1';
+  schemaVersion: 'tkt042-local-streaming-baseline-v2';
   generatedAtIso: string;
   datasetSource: 'synthetic' | 'mosaic' | 'hierarchical_descriptor_local_mode';
   datasetPath: string;
@@ -198,10 +258,204 @@ export interface LocalStreamingBaselineReport {
   softwareRendererWarning: string | null;
   variantsEvaluated: StreamingLocalVariantId[];
   scenariosEvaluated: LocalStreamingScenarioId[];
+  validationSummary: {
+    total: number;
+    passed: number;
+    failed: number;
+    inconclusive: number;
+  };
   visibleWorldDimensionsTable: Array<
     VisibleWorldDimensionsSnapshot & { viewportLabel: string }
   >;
   results: LocalScenarioResult[];
+}
+
+export function classifyLocalBudgetOutcome(params: {
+  resourceBudgetsEnforced: boolean;
+  budgetStatusAtEnd: LocalStreamingBudgetStatus;
+  budgetEnforcementEvictionsTotal: number;
+  budgetPressureEventsTotal: number;
+  impossibleBudgetEventsTotal: number;
+  speculativeBackpressureObserved: boolean;
+  visibleCoverageExceedsBudgetObserved: boolean;
+}): LocalScenarioBudgetClassification {
+  if (!params.resourceBudgetsEnforced || params.budgetStatusAtEnd === 'unbounded_legacy') {
+    return 'unbounded_legacy';
+  }
+  if (
+    params.visibleCoverageExceedsBudgetObserved ||
+    params.impossibleBudgetEventsTotal > 0 ||
+    params.budgetStatusAtEnd === 'visible_exceeds_budget'
+  ) {
+    return 'budget_exception_visible_protected';
+  }
+  if (
+    params.speculativeBackpressureObserved ||
+    params.budgetPressureEventsTotal > 0 ||
+    params.budgetStatusAtEnd === 'enforcing_pressure'
+  ) {
+    return 'pressure_warning_backpressure';
+  }
+  if (params.budgetEnforcementEvictionsTotal > 0) {
+    return 'ordinary_budget_enforcement';
+  }
+  return 'within_budget';
+}
+
+export function evaluateLocalScenarioValidation(
+  result: Omit<LocalScenarioResult, 'validation'>,
+  expectedTileSizeMeters: number
+): LocalScenarioValidation {
+  const failureReasons: string[] = [];
+  const inconclusiveReasons: string[] = [];
+
+  const zeroOffResolutionRequests = result.distinctResolutionsRequested.every(
+    (r) => r === expectedTileSizeMeters
+  );
+  if (!zeroOffResolutionRequests) {
+    failureReasons.push(
+      `Off-resolution tile requests observed: [${result.distinctResolutionsRequested.join(', ')}] (expected only ${expectedTileSizeMeters} m)`
+    );
+  }
+
+  const zeroResolutionSwitches = result.resolutionSwitchesObserved === 0;
+  if (!zeroResolutionSwitches) {
+    failureReasons.push(
+      `Resolution switches observed (${result.resolutionSwitchesObserved}) in fixed single-resolution local mode`
+    );
+  }
+
+  const destinationReady =
+    result.visibleCoverageReadyAtEnd &&
+    result.requestedVisibleTilesAtEnd > 0 &&
+    result.loadedVisibleTilesAtEnd >= result.requestedVisibleTilesAtEnd &&
+    result.visibleCoverageReadinessMs !== null;
+  if (!destinationReady) {
+    failureReasons.push(
+      `Destination visible coverage not ready at scenario end (ready=${result.visibleCoverageReadyAtEnd}, loaded=${result.loadedVisibleTilesAtEnd}/${result.requestedVisibleTilesAtEnd}, readinessMs=${result.visibleCoverageReadinessMs})`
+    );
+  }
+
+  let intendedActivityObserved = result.frameCount > 0;
+  let memoryPressureObserved: boolean | null = null;
+  let retryRecoveredCheck: boolean | null = null;
+
+  if (result.frameCount <= 0) {
+    inconclusiveReasons.push('No animation frames recorded during scenario');
+  }
+
+  if (result.scenarioId === 'stationary') {
+    if (result.coldFetchesCompleted > 0) {
+      intendedActivityObserved = false;
+      inconclusiveReasons.push(
+        `Stationary scenario triggered ${result.coldFetchesCompleted} unexpected cold fetch(es)`
+      );
+    }
+  } else if (result.scenarioId === 'warm_pan') {
+    if (result.coldFetchesCompleted > 0) {
+      intendedActivityObserved = false;
+      inconclusiveReasons.push(
+        `Warm pan crossed preloaded neighborhood and triggered ${result.coldFetchesCompleted} cold fetch(es)`
+      );
+    }
+  } else if (
+    result.scenarioId === 'cold_pan_boundaries' ||
+    result.scenarioId === 'distant_jump'
+  ) {
+    if (result.coldFetchesCompleted <= 0 || result.tilesAttached <= 0) {
+      intendedActivityObserved = false;
+      inconclusiveReasons.push(
+        `Cold scenario "${result.scenarioId}" observed insufficient streaming activity (coldFetches=${result.coldFetchesCompleted}, attached=${result.tilesAttached})`
+      );
+    }
+  } else if (result.scenarioId === 'rapid_reversal') {
+    if (
+      result.coldFetchesCompleted <= 0 &&
+      result.tilesAttached <= 0 &&
+      result.cacheHits <= 0 &&
+      result.tilesCancelled <= 0
+    ) {
+      intendedActivityObserved = false;
+      inconclusiveReasons.push(
+        'Rapid reversal observed zero streaming, cancellation, or cache reuse activity'
+      );
+    }
+  } else if (result.scenarioId === 'eviction_revisit') {
+    if (result.coldFetchesCompleted <= 0) {
+      intendedActivityObserved = false;
+      inconclusiveReasons.push(
+        'Eviction/revisit scenario observed zero cold fetches on far jump'
+      );
+    } else if (result.tilesEvicted <= 0 && result.cacheHits <= 0) {
+      intendedActivityObserved = false;
+      inconclusiveReasons.push(
+        'Eviction/revisit scenario observed neither tile eviction nor inactive-cache reuse'
+      );
+    }
+  } else if (result.scenarioId === 'failure_retry') {
+    retryRecoveredCheck = result.retryRecovered;
+    if (result.failedTilesObserved <= 0) {
+      intendedActivityObserved = false;
+      inconclusiveReasons.push(
+        'Failure/retry scenario did not observe any injected HTTP 503 failed tiles'
+      );
+    } else if (result.retryRecovered !== true) {
+      failureReasons.push(
+        `Observed ${result.failedTilesObserved} failed tile(s) but retryM2aFailedTiles() did not recover visible coverage`
+      );
+    }
+  } else if (result.scenarioId === 'budget_pressure') {
+    if (result.coldFetchesCompleted <= 0 && result.tilesAttached <= 0) {
+      intendedActivityObserved = false;
+      inconclusiveReasons.push(
+        'Budget pressure scenario observed zero streaming activity'
+      );
+    }
+    const bo = result.budgetOutcomes;
+    if (bo.resourceBudgetsEnforced) {
+      memoryPressureObserved =
+        bo.budgetEnforcementEvictionsTotal > 0 ||
+        bo.budgetPressureEventsTotal > 0 ||
+        bo.impossibleBudgetEventsTotal > 0 ||
+        bo.speculativeBackpressureObserved ||
+        bo.visibleCoverageExceedsBudgetObserved;
+      if (!memoryPressureObserved) {
+        inconclusiveReasons.push(
+          `Budget pressure did not engage under ${result.budgetMiBApplied} MiB cap (peak CPU/BVH ${result.peakMemory.peakCpuBvhMiB.toFixed(2)} MiB, enforcementEvictions=0, pressureEvents=0); lower --pressure-budget-mib or use a denser dataset`
+        );
+      }
+    } else {
+      // Unbounded legacy control variant: verify workload actually exceeded the pressure budget cap
+      memoryPressureObserved = result.peakMemory.peakCpuBvhMiB > result.budgetMiBApplied;
+      if (!memoryPressureObserved) {
+        inconclusiveReasons.push(
+          `Legacy control peak CPU/BVH (${result.peakMemory.peakCpuBvhMiB.toFixed(2)} MiB) never exceeded configured pressure budget (${result.budgetMiBApplied} MiB); lower --pressure-budget-mib or use a denser dataset`
+        );
+      }
+    }
+  }
+
+  let status: LocalScenarioValidationStatus;
+  if (failureReasons.length > 0) {
+    status = 'failed';
+  } else if (inconclusiveReasons.length > 0) {
+    status = 'inconclusive';
+  } else {
+    status = 'passed';
+  }
+
+  return {
+    status,
+    reasons: [...failureReasons, ...inconclusiveReasons],
+    checks: {
+      zeroOffResolutionRequests,
+      zeroResolutionSwitches,
+      destinationReady,
+      intendedActivityObserved,
+      memoryPressureObserved,
+      retryRecovered: retryRecoveredCheck,
+    },
+  };
 }
 
 function resolveChromiumExecutablePath(): string | undefined {
@@ -234,6 +488,7 @@ function resolveChromiumExecutablePath(): string | undefined {
 export function parseLocalStreamingBenchmarkCli(
   argv: readonly string[] = process.argv.slice(2)
 ): LocalStreamingBenchmarkCli {
+  let pressureBudgetExplicit = false;
   const opts: LocalStreamingBenchmarkCli = {
     mosaicPath: null,
     descriptorPath: null,
@@ -249,7 +504,7 @@ export function parseLocalStreamingBenchmarkCli(
     viewportWidth: 1280,
     viewportHeight: 720,
     budgetMiB: 1536,
-    pressureBudgetMiB: 16,
+    pressureBudgetMiB: 256,
     themeId: 'daylight',
     requireHardware: true,
     gpuBackend: 'auto',
@@ -326,13 +581,30 @@ export function parseLocalStreamingBenchmarkCli(
       }
       opts.viewportWidth = Math.round(parts[0]);
       opts.viewportHeight = Math.round(parts[1]);
-    } else if (key === 'budget-mib') opts.budgetMiB = Math.max(16, Number(val));
-    else if (key === 'pressure-budget-mib') opts.pressureBudgetMiB = Math.max(16, Number(val));
-    else if (key === 'theme') opts.themeId = val;
+    } else if (key === 'budget-mib') {
+      const parsed = Number(val);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        throw new Error(`Invalid --budget-mib "${val}" (expected positive number)`);
+      }
+      opts.budgetMiB = Math.max(0.25, parsed);
+    } else if (key === 'pressure-budget-mib') {
+      const parsed = Number(val);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        throw new Error(`Invalid --pressure-budget-mib "${val}" (expected positive number)`);
+      }
+      opts.pressureBudgetMiB = Math.max(0.25, parsed);
+      pressureBudgetExplicit = true;
+    } else if (key === 'theme') opts.themeId = val;
     else if (key === 'gpu-backend') opts.gpuBackend = parseChromiumGpuBackend(val);
     else if (key === 'output') opts.outputPath = path.resolve(val);
     else if (key === 'markdown') opts.markdownPath = path.resolve(val);
     else throw new Error(`Unknown CLI flag "--${key}"`);
+  }
+
+  // Synthetic 8x8 tiles are ~0.06–0.08 MiB each (~1 MiB resident at zoom 0.5),
+  // so default synthetic pressure runs to 0.5 MiB unless explicitly overridden.
+  if (opts.synthetic && !pressureBudgetExplicit) {
+    opts.pressureBudgetMiB = 0.5;
   }
 
   return opts;
@@ -803,6 +1075,7 @@ export function formatLocalStreamingMarkdown(
         ? '**SOFTWARE RASTERIZER (SwiftShader synthetic harness — validates functional correctness, bounded memory, LRU reuse, failure recovery, and relative pipeline behavior; frame timings DO NOT represent hardware GPU performance)**'
         : 'Hardware WebGL2 GPU'
     }`,
+    `- **Validation Summary:** **${report.validationSummary.passed}/${report.validationSummary.total} passed**, **${report.validationSummary.failed} failed**, **${report.validationSummary.inconclusive} inconclusive**`,
     '',
   ];
 
@@ -813,23 +1086,41 @@ export function formatLocalStreamingMarkdown(
   lines.push(
     '## 1. Variant & Scenario Comparison',
     '',
-    '| Variant | Foliage | Scenario | Frame p50 / p95 / p99 / max (ms) | Vis-Cov Ready (ms) | Cold Fetch / Attach | Evict / Cancel | Cache Hit / Evict | CPU/BVH (MiB) | Est. GPU (MiB) | Def Disp (MiB) | Draw Calls / Tris | Res Switches |',
-    '|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|'
+    '| Variant | Foliage | Scenario | Status | Frame p50 / p95 / p99 / max (ms) | Vis-Cov Ready (ms) | Cold Fetch / Attach | Evict / Cancel | Cache Hit / Evict | Peak / End CPU+BVH (MiB) | Peak / End Est. GPU (MiB) | Budget Outcome | Res Switches |',
+    '|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|'
   );
 
   for (const r of report.results) {
     lines.push(
-      `| \`${r.variant}\` | ${r.foliageEnabled ? 'on' : 'off'} | \`${r.scenarioId}\` | ${r.frameP50Ms.toFixed(1)} / ${r.frameP95Ms.toFixed(1)} / ${r.frameP99Ms.toFixed(1)} / ${r.frameMaxMs.toFixed(1)} | ${
+      `| \`${r.variant}\` | ${r.foliageEnabled ? 'on' : 'off'} | \`${r.scenarioId}\` | \`${r.validation.status}\` | ${r.frameP50Ms.toFixed(1)} / ${r.frameP95Ms.toFixed(1)} / ${r.frameP99Ms.toFixed(1)} / ${r.frameMaxMs.toFixed(1)} | ${
         r.visibleCoverageReadinessMs !== null
           ? `${r.visibleCoverageReadinessMs.toFixed(1)}`
           : '—'
-      } (${r.visibleCoverageReadyAtEnd ? 'ready' : 'incomplete'}) | ${r.coldFetchesCompleted} / ${r.tilesAttached} | ${r.tilesEvicted} / ${r.tilesCancelled} | ${r.cacheHits} / ${r.cacheEvictions} | ${r.memoryAtEnd.measuredCpuBvhMiB.toFixed(1)} | ${r.memoryAtEnd.estimatedGpuMiB.toFixed(1)} | ${r.memoryAtEnd.measuredPendingDisposalMiB.toFixed(1)} | ${r.renderAtEnd.drawCalls} / ${r.renderAtEnd.triangles} | ${r.resolutionSwitchesObserved} |`
+      } (${r.visibleCoverageReadyAtEnd ? 'ready' : 'incomplete'}) | ${r.coldFetchesCompleted} / ${r.tilesAttached} | ${r.tilesEvicted} / ${r.tilesCancelled} | ${r.cacheHits} / ${r.cacheEvictions} | ${r.peakMemory.peakCpuBvhMiB.toFixed(2)} / ${r.memoryAtEnd.measuredCpuBvhMiB.toFixed(2)} | ${r.peakMemory.peakEstimatedGpuMiB.toFixed(2)} / ${r.memoryAtEnd.estimatedGpuMiB.toFixed(2)} | \`${r.budgetOutcomes.classification}\` | ${r.resolutionSwitchesObserved} |`
     );
   }
 
   lines.push(
     '',
-    '## 2. Visible World Dimensions at Reference Viewports',
+    '## 2. Peak Queue Residency & Budget Enforcement Telemetry',
+    '',
+    '| Variant | Scenario | Cap (MiB) | Peak Loaded / Loading | Peak Q / F / R / D / C / Disp / Cache | Peak Queued / Disp (MiB) | Budg Evict / Press / Exc | Oversized Adm | Notes |',
+    '|---|---|---:|---:|---:|---:|---:|---:|---|'
+  );
+
+  for (const r of report.results) {
+    const pq = r.peakQueueResidency;
+    const bo = r.budgetOutcomes;
+    const noteParts = [...r.validation.reasons, ...bo.observedBudgetPressureReasons, ...r.notes];
+    const noteText = noteParts.length > 0 ? noteParts.join('; ').replace(/\|/g, '/') : '—';
+    lines.push(
+      `| \`${r.variant}\` | \`${r.scenarioId}\` | ${r.budgetMiBApplied} | ${pq.peakLoadedTiles} / ${pq.peakLoadingTiles} | ${pq.peakQueuedTiles} / ${pq.peakFetchingTiles} / ${pq.peakRetrievedQueuedTiles} / ${pq.peakDecodingTiles} / ${pq.peakReadyToCommitTiles} / ${pq.peakPendingDisposalTiles} / ${pq.peakCachedInactiveTiles} | ${r.peakMemory.peakQueuedDecodedMiB.toFixed(2)} / ${r.peakMemory.peakPendingDisposalMiB.toFixed(2)} | ${bo.budgetEnforcementEvictionsTotal} / ${bo.budgetPressureEventsTotal} / ${bo.impossibleBudgetEventsTotal} | ${bo.oversizedPayloadAdmissionsTotal} | ${noteText} |`
+    );
+  }
+
+  lines.push(
+    '',
+    '## 3. Visible World Dimensions at Reference Viewports',
     '',
     '| Viewport | Zoom (px/m) | Visible Width (m) | Visible Depth (m, tilted) |',
     '|---|---:|---:|---:|'
@@ -1319,12 +1610,70 @@ export async function runLocalSingleResBenchmark(
               .filter((v) => Number.isFinite(v));
             const tickStats = computeSampleStatistics(tickSamples);
             const toMiB = (bytes: number | undefined) =>
-              Number(((bytes ?? 0) / (1024 * 1024)).toFixed(2));
+              Number(((bytes ?? 0) / (1024 * 1024)).toFixed(3));
+            const budgetMiBApplied =
+              scenarioId === 'budget_pressure' ? opts.pressureBudgetMiB : opts.budgetMiB;
+            const peaks = localDiag?.peaks;
+            const endCpuBvhMiB = toMiB(resAcc?.totalMeasuredBytes);
+            const endActiveGeoMiB = toMiB(resAcc?.activeGeometryBytes);
+            const endRetainedMiB = toMiB(resAcc?.retainedInactiveTilesBytes);
+            const endPendingDispMiB = toMiB(resAcc?.pendingDisposalBytes);
+            const endEstGpuMiB = toMiB(resAcc?.totalEstimatedGpuBytes);
 
-            results.push({
+            const resourceBudgetsEnforced = Boolean(localDiag?.resourceBudgetsEnforced);
+            const budgetStatusAtEnd = (localDiag?.budgetStatus ??
+              (resourceBudgetsEnforced ? 'within_budget' : 'unbounded_legacy')) as LocalStreamingBudgetStatus;
+            const budgetEnforcementEvictionsTotal = Number(
+              localDiag?.budgetEnforcementEvictionsTotal ?? 0
+            );
+            const budgetPressureEventsTotal = Number(
+              localDiag?.budgetPressureEventsTotal ?? 0
+            );
+            const impossibleBudgetEventsTotal = Number(
+              localDiag?.impossibleBudgetEventsTotal ?? 0
+            );
+            const speculativeBackpressureObserved = Boolean(
+              localDiag?.speculativeBackpressureObserved ?? resAcc?.speculativeBackpressureActive
+            );
+            const visibleCoverageExceedsBudgetObserved = Boolean(
+              localDiag?.visibleCoverageExceedsBudgetObserved ??
+                localDiag?.visibleCoverageExceedsBudget
+            );
+
+            const budgetOutcomes: LocalScenarioResult['budgetOutcomes'] = {
+              classification: classifyLocalBudgetOutcome({
+                resourceBudgetsEnforced,
+                budgetStatusAtEnd,
+                budgetEnforcementEvictionsTotal,
+                budgetPressureEventsTotal,
+                impossibleBudgetEventsTotal,
+                speculativeBackpressureObserved,
+                visibleCoverageExceedsBudgetObserved,
+              }),
+              budgetStatusAtEnd,
+              resourceBudgetsEnforced,
+              budgetEnforcementEvictionsTotal,
+              budgetPressureEventsTotal,
+              impossibleBudgetEventsTotal,
+              speculativeBackpressureObserved,
+              visibleCoverageExceedsBudgetObserved,
+              oversizedPayloadAdmissionsTotal: Number(
+                diag?.throughputPipeline?.oversizedPayloadAdmissionsTotal ?? 0
+              ),
+              observedBudgetPressureReasons: Array.isArray(
+                localDiag?.observedBudgetPressureReasons
+              )
+                ? localDiag.observedBudgetPressureReasons.map(String)
+                : localDiag?.budgetPressureReason
+                  ? [String(localDiag.budgetPressureReason)]
+                  : [],
+            };
+
+            const baseResult: Omit<LocalScenarioResult, 'validation'> = {
               scenarioId,
               variant,
               foliageEnabled,
+              budgetMiBApplied,
               durationMs: Number(scenarioEval.durationMs.toFixed(1)),
               frameCount: scenarioEval.frameDurations.length,
               frameAvgMs: Number(fStats.mean.toFixed(2)),
@@ -1368,16 +1717,52 @@ export async function runLocalSingleResBenchmark(
                 ),
               },
               memoryAtEnd: {
-                measuredCpuBvhMiB: toMiB(resAcc?.totalMeasuredBytes),
-                measuredActiveGeometryMiB: toMiB(resAcc?.activeGeometryBytes),
+                measuredCpuBvhMiB: endCpuBvhMiB,
+                measuredActiveGeometryMiB: endActiveGeoMiB,
                 measuredInstancedIndexMiB: toMiB(resAcc?.instancedSpatialIndexBytes),
                 measuredStaticBvhMiB: toMiB(resAcc?.staticBvhBytes),
-                measuredRetainedCacheMiB: toMiB(resAcc?.retainedInactiveTilesBytes),
-                measuredPendingDisposalMiB: toMiB(resAcc?.pendingDisposalBytes),
-                estimatedGpuMiB: toMiB(resAcc?.totalEstimatedGpuBytes),
+                measuredRetainedCacheMiB: endRetainedMiB,
+                measuredPendingDisposalMiB: endPendingDispMiB,
+                estimatedGpuMiB: endEstGpuMiB,
                 speculativeBackpressureActive: Boolean(resAcc?.speculativeBackpressureActive),
                 visibleCoverageExceedsBudget: Boolean(localDiag?.visibleCoverageExceedsBudget),
               },
+              peakMemory: {
+                peakCpuBvhMiB: Math.max(endCpuBvhMiB, toMiB(peaks?.peakMeasuredBytes)),
+                peakActiveGeometryMiB: Math.max(
+                  endActiveGeoMiB,
+                  toMiB(peaks?.peakActiveGeometryBytes)
+                ),
+                peakRetainedCacheMiB: Math.max(
+                  endRetainedMiB,
+                  toMiB(peaks?.peakRetainedInactiveBytes)
+                ),
+                peakQueuedDecodedMiB: toMiB(peaks?.peakQueuedDecodedBytes),
+                peakPendingDisposalMiB: Math.max(
+                  endPendingDispMiB,
+                  toMiB(peaks?.peakPendingDisposalBytes)
+                ),
+                peakEstimatedGpuMiB: Math.max(
+                  endEstGpuMiB,
+                  toMiB(peaks?.peakEstimatedGpuBytes)
+                ),
+                peakInFlightHttpMiB: toMiB(peaks?.peakInFlightHttpReservationBytes),
+                peakRetrievedQueueMiB: toMiB(peaks?.peakRetrievedPayloadQueueBytes),
+                peakWorkerPrepMiB: toMiB(peaks?.peakInFlightWorkerPreparationBytes),
+                peakPreparedQueueMiB: toMiB(peaks?.peakPreparedPayloadQueueBytes),
+              },
+              peakQueueResidency: {
+                peakLoadedTiles: Number(diag?.peakLoadedTiles ?? diag?.loadedTiles ?? 0),
+                peakLoadingTiles: Number(diag?.peakLoadingTiles ?? diag?.loadingTiles ?? 0),
+                peakQueuedTiles: Number(peaks?.peakQueuedTiles ?? 0),
+                peakFetchingTiles: Number(peaks?.peakFetchingTiles ?? 0),
+                peakRetrievedQueuedTiles: Number(peaks?.peakRetrievedQueuedTiles ?? 0),
+                peakDecodingTiles: Number(peaks?.peakDecodingTiles ?? 0),
+                peakReadyToCommitTiles: Number(peaks?.peakReadyToCommitTiles ?? 0),
+                peakPendingDisposalTiles: Number(peaks?.peakPendingDisposalTiles ?? 0),
+                peakCachedInactiveTiles: Number(peaks?.peakCachedInactiveTiles ?? 0),
+              },
+              budgetOutcomes,
               renderAtEnd: {
                 drawCalls: Number(
                   scenarioEval.snap?.renderTelemetry?.calls ??
@@ -1396,13 +1781,25 @@ export async function runLocalSingleResBenchmark(
               },
               pickingCheck: scenarioEval.pickingCheck,
               notes: scenarioEval.notes,
+            };
+
+            results.push({
+              ...baseResult,
+              validation: evaluateLocalScenarioValidation(baseResult, tileSizeMeters),
             });
           }
         }
       }
 
+      const validationSummary = {
+        total: results.length,
+        passed: results.filter((r) => r.validation.status === 'passed').length,
+        failed: results.filter((r) => r.validation.status === 'failed').length,
+        inconclusive: results.filter((r) => r.validation.status === 'inconclusive').length,
+      };
+
       const report: LocalStreamingBaselineReport = {
-        schemaVersion: 'tkt042-local-streaming-baseline-v1',
+        schemaVersion: 'tkt042-local-streaming-baseline-v2',
         generatedAtIso: new Date().toISOString(),
         datasetSource,
         datasetPath: opts.synthetic ? `synthetic-${tileSizeMeters}m-8x8` : indexPath,
@@ -1431,6 +1828,7 @@ export async function runLocalSingleResBenchmark(
           : null,
         variantsEvaluated: opts.variants,
         scenariosEvaluated: opts.scenarios,
+        validationSummary,
         visibleWorldDimensionsTable: computeVisibleWorldDimensionsTable(
           [opts.localMinZoom, 0.35, 0.5, 1.0, 2.0, 4.0, opts.localMaxZoom],
           REFERENCE_TEST_VIEWPORTS
@@ -1463,10 +1861,16 @@ if (isMainModule) {
     const cli = parseLocalStreamingBenchmarkCli();
     const report = await runLocalSingleResBenchmark(cli);
     console.log(
-      `[TKT-042] Local single-resolution baseline complete (${report.results.length} scenario runs).`
+      `[TKT-042] Local single-resolution baseline complete (${report.validationSummary.passed}/${report.validationSummary.total} passed, ${report.validationSummary.failed} failed, ${report.validationSummary.inconclusive} inconclusive).`
     );
     console.log(`JSON: ${cli.outputPath}`);
     console.log(`Markdown: ${cli.markdownPath}`);
+    if (report.validationSummary.failed > 0) {
+      console.error(
+        `[TKT-042] ${report.validationSummary.failed} scenario run(s) failed validation.`
+      );
+      process.exit(1);
+    }
   })().catch((err) => {
     console.error('[TKT-042] Benchmark failed:', err);
     process.exit(1);

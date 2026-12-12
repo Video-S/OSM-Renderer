@@ -1532,6 +1532,30 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
                   </div>
                   <div className="flex items-center justify-between text-[9px]">
                     <span>
+                      Peak CPU/BVH:{' '}
+                      <strong className="text-slate-200">
+                        {formatDiagMb(localStreamingDiagnostics.peaks.peakMeasuredBytes)}
+                      </strong>
+                    </span>
+                    <span>
+                      Budget:{' '}
+                      <span
+                        className={
+                          localStreamingDiagnostics.budgetStatus === 'visible_exceeds_budget'
+                            ? 'text-rose-300'
+                            : localStreamingDiagnostics.budgetStatus === 'enforcing_pressure'
+                              ? 'text-amber-300'
+                              : localStreamingDiagnostics.budgetStatus === 'unbounded_legacy'
+                                ? 'text-slate-400'
+                                : 'text-emerald-300'
+                        }
+                      >
+                        {localStreamingDiagnostics.budgetStatus}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[9px]">
+                    <span>
                       Def Disp:{' '}
                       <strong className="text-slate-200">
                         {resourceAccounting.pendingDisposalTiles}
@@ -1539,15 +1563,9 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
                       ({formatDiagMb(resourceAccounting.pendingDisposalBytes)})
                     </span>
                     <span>
-                      Backpressure:{' '}
-                      <span
-                        className={
-                          resourceAccounting.speculativeBackpressureActive
-                            ? 'text-amber-300'
-                            : 'text-emerald-300'
-                        }
-                      >
-                        {resourceAccounting.speculativeBackpressureActive ? 'ACTIVE' : 'ok'}
+                      Budg Evict:{' '}
+                      <span className="text-slate-300">
+                        {localStreamingDiagnostics.budgetEnforcementEvictionsTotal}
                       </span>
                     </span>
                   </div>
@@ -1556,8 +1574,8 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
 
               {localStreamingDiagnostics.visibleCoverageExceedsBudget &&
                 localStreamingDiagnostics.budgetPressureReason && (
-                  <div className="mt-1 p-1.5 rounded bg-amber-950/60 border border-amber-700/60 text-[9px] text-amber-200 leading-snug">
-                    {localStreamingDiagnostics.budgetPressureReason}
+                  <div className="mt-1 p-1.5 rounded bg-rose-950/60 border border-rose-700/60 text-[9px] text-rose-200 leading-snug">
+                    <strong>Budget Exception:</strong> {localStreamingDiagnostics.budgetPressureReason}
                   </div>
                 )}
 

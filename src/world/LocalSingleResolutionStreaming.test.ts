@@ -54,6 +54,13 @@ import {
 import { deflateTilePayload } from '../server/tiles/TileCompression';
 import type { GpuPrepUploadAdapter, GpuUploadMeshUnit } from './tiling/IncrementalGpuPreparer';
 import type { InspectableFeatureInfo } from '../types/MapFeature';
+import {
+  classifyLocalBudgetOutcome,
+  evaluateLocalScenarioValidation,
+  parseLocalStreamingBenchmarkCli,
+  type LocalScenarioResult,
+} from '../../benchmarks/localSingleResStreamingRunner';
+import { parseHierarchicalBenchmarkCli } from '../../benchmarks/hierarchicalStreamingRunner';
 
 function makeBoxGeometryData(
   cx: number,
@@ -1201,3 +1208,612 @@ test('TKT-042: Hierarchical reference mode (auto / f2_combined) remains fully fu
     manager.dispose();
   }
 });
+
+test('TKT-042: Retained worker job completion is frame-budgeted in tick(), defers behind active visible tiles, and promotes on rapid reversal', async () => {
+  const fixture = buildSingleResFixture({
+    cols: 4,
+    rows: 1,
+    tileSizeMeters: 1024,
+  });
+
+  const requestedUrls: string[] = [];
+  const decodeGates = new Map<string, () => void>();
+  const decodeStarted = new Set<string>();
+
+  const customDecodeClient = {
+    decodeTile: async (buf: ArrayBuffer, tileKey: string) => {
+      decodeStarted.add(tileKey);
+      await new Promise<void>((resolve) => {
+        decodeGates.set(tileKey, resolve);
+      });
+      const { inflateTilePayload } = await import('../server/tiles/TileCompression');
+      const { decodeTileBinary } = await import('./tiling/TileBinaryCodec');
+      const raw = inflateTilePayload(new Uint8Array(buf));
+      return {
+        decoded: decodeTileBinary(raw),
+        decodeDurationMs: 1.5,
+        usedWebWorker: false,
+      };
+    },
+    getWorkerUtilizationSnapshot: () => ({
+      workerCount: 2,
+      maxConcurrentWorkers: 2,
+      busyWorkerCount: decodeGates.size,
+      idleWorkerCount: Math.max(0, 2 - decodeGates.size),
+      queuedDecodeCount: 0,
+      activeDestinationWorkerCount: 0,
+      queuedDestinationDecodeCount: 0,
+      wastedWorkerTimeMs: 0,
+    }),
+    dispose: () => {},
+  } as any;
+
+  const manager = new TileStreamManager({
+    apiBaseUrl: '/api/tiles-local',
+    streamingMode: 'local_single_resolution',
+    preloadMarginMeters: 0,
+    retainMarginMeters: 0,
+    streamingFrameBudget: 'local_single_res',
+    decodeClient: customDecodeClient,
+    fetchFn: createFetchFromMap(fixture.compressedByUrl, { requestedUrls }),
+  });
+
+  try {
+    await manager.initialize(fixture.manifest);
+
+    // 1. Start loading tile 0 and wait until it enters worker decode
+    manager.updateViewport(viewportForTile(0, 0, 1024, 100));
+    for (let i = 0; i < 40 && !decodeStarted.has('tx_0_ty_0'); i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.equal(manager.getTileState('tx_0_ty_0'), 'decoding');
+
+    // 2. Demote tile 0 while decoding by jumping to tile 3; wait for tile 3 decode to start
+    manager.updateViewport(viewportForTile(3, 0, 1024, 100));
+    for (let i = 0; i < 40 && !decodeStarted.has('tx_3_ty_0'); i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.equal(manager.getTileState('tx_3_ty_0'), 'decoding');
+
+    // 3. Complete tile 0's retained worker job BEFORE calling tick()
+    decodeGates.get('tx_0_ty_0')?.();
+    decodeGates.delete('tx_0_ty_0');
+    await new Promise((r) => setTimeout(r, 25));
+
+    // MUST NOT have reconstructed synchronously inside worker completion continuation!
+    assert.equal(
+      manager.getTileState('tx_0_ty_0'),
+      'ready_to_commit',
+      'Demoted worker completion must queue in ready_to_commit instead of reconstructing synchronously inside the worker continuation'
+    );
+    const beforeTickDiag = manager.getDiagnostics();
+    assert.equal(beforeTickDiag.localStreaming!.retainedPendingCacheTiles, 1);
+    assert.equal(beforeTickDiag.localStreaming!.cachedInactiveTiles, 0);
+    assert.ok(
+      beforeTickDiag.throughputPipeline.runningWorkerJobsRetainedAfterDemotionTotal >= 1
+    );
+    assert.equal(beforeTickDiag.throughputPipeline.inFlightWorkerPreparationBytes > 0, true);
+
+    // 4. Complete active visible tile 3's decode so both tile 3 (active) and tile 0 (retained) await tick()
+    decodeGates.get('tx_3_ty_0')?.();
+    decodeGates.delete('tx_3_ty_0');
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(manager.getTileState('tx_3_ty_0'), 'ready_to_commit');
+
+    // 5. Single-commit frame tick(1): active visible tile 3 MUST beat retained inactive tile 0!
+    manager.tick(1);
+    assert.equal(manager.getTileState('tx_3_ty_0'), 'loaded');
+    assert.equal(
+      manager.getTileState('tx_0_ty_0'),
+      'ready_to_commit',
+      'Retained inactive cache reconstruction must defer behind active visible commits under frame budget'
+    );
+    assert.equal(manager.getDiagnostics().localStreaming!.retainedPendingCacheTiles, 1);
+
+    // 6. Second tick(1): active visible coverage is now ready, so retained tile 0 reconstructs into cached_inactive
+    manager.tick(1);
+    assert.equal(manager.getTileState('tx_0_ty_0'), 'cached_inactive');
+    assert.equal(manager.getDiagnostics().localStreaming!.retainedPendingCacheTiles, 0);
+    assert.equal(manager.getDiagnostics().localStreaming!.cachedInactiveTiles, 1);
+
+    // 7. Rapid reversal before tick(): demote tile 1 into retained ready_to_commit, then jump back before tick()
+    manager.updateViewport(viewportForTile(1, 0, 1024, 100));
+    for (let i = 0; i < 40 && !decodeStarted.has('tx_1_ty_0'); i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    // Demote tile 1 to tile 3, then release tile 1 decode
+    manager.updateViewport(viewportForTile(3, 0, 1024, 100));
+    decodeGates.get('tx_1_ty_0')?.();
+    decodeGates.delete('tx_1_ty_0');
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(manager.getTileState('tx_1_ty_0'), 'ready_to_commit');
+    assert.equal(manager.getDiagnostics().localStreaming!.retainedPendingCacheTiles, 1);
+
+    const fetchesBeforeReversal = requestedUrls.length;
+    // Reverse back to tile 1 BEFORE tick() runs inactive cache reconstruction
+    manager.updateViewport(viewportForTile(1, 0, 1024, 100));
+    manager.tick(1);
+    assert.equal(manager.getTileState('tx_1_ty_0'), 'loaded');
+    assert.equal(
+      requestedUrls.length,
+      fetchesBeforeReversal,
+      'Rapid reversal back to a retained ready_to_commit tile must promote directly without re-fetching'
+    );
+    assert.equal(manager.getDiagnostics().localStreaming!.retainedPendingCacheTiles, 0);
+  } finally {
+    manager.dispose();
+  }
+});
+
+test('TKT-042: Peak accounted memory, peak queue residency, and distinct budget outcomes (ordinary enforcement vs pressure warning vs exception vs legacy)', async () => {
+  const fixture = buildSingleResFixture({
+    cols: 5,
+    rows: 1,
+    tileSizeMeters: 1024,
+    extraBuildingCount: 4,
+  });
+
+  // A. Legacy single-resolution control -> unbounded_legacy
+  const legacyMgr = new TileStreamManager({
+    apiBaseUrl: '/api/tiles-local',
+    streamingMode: 'local_single_resolution',
+    preloadMarginMeters: 0,
+    retainMarginMeters: 0,
+    streamingFrameBudget: 'local_legacy_single_res',
+    fetchFn: createFetchFromMap(fixture.compressedByUrl),
+  });
+  try {
+    await legacyMgr.initialize(fixture.manifest);
+    legacyMgr.updateViewport(viewportForTile(0, 0, 1024, 100));
+    await legacyMgr.waitForIdle();
+    const d = legacyMgr.getDiagnostics();
+    assert.equal(d.localStreaming!.budgetStatus, 'unbounded_legacy');
+    assert.equal(d.localStreaming!.resourceBudgetsEnforced, false);
+    assert.ok(d.localStreaming!.peaks.peakMeasuredBytes > 0);
+    assert.ok(d.peakLoadedTiles >= 1);
+    assert.equal(
+      classifyLocalBudgetOutcome({
+        resourceBudgetsEnforced: d.localStreaming!.resourceBudgetsEnforced,
+        budgetStatusAtEnd: d.localStreaming!.budgetStatus,
+        budgetEnforcementEvictionsTotal: d.localStreaming!.budgetEnforcementEvictionsTotal,
+        budgetPressureEventsTotal: d.localStreaming!.budgetPressureEventsTotal,
+        impossibleBudgetEventsTotal: d.localStreaming!.impossibleBudgetEventsTotal,
+        speculativeBackpressureObserved: d.localStreaming!.speculativeBackpressureObserved,
+        visibleCoverageExceedsBudgetObserved:
+          d.localStreaming!.visibleCoverageExceedsBudgetObserved,
+      }),
+      'unbounded_legacy'
+    );
+  } finally {
+    legacyMgr.dispose();
+  }
+
+  // B. Ordinary budget enforcement: cache count cap evicts LRU tile cleanly with ZERO pressure warnings or exceptions
+  const ordinaryMgr = new TileStreamManager({
+    apiBaseUrl: '/api/tiles-local',
+    streamingMode: 'local_single_resolution',
+    preloadMarginMeters: 0,
+    retainMarginMeters: 0,
+    streamingFrameBudget: 'local_single_res',
+    hierarchicalBudget: {
+      totalMemoryBudgetBytes: 64 * 1024 * 1024,
+      inactiveCacheBudgetBytes: 32 * 1024 * 1024,
+      maxInactiveCachedTiles: 1,
+    },
+    fetchFn: createFetchFromMap(fixture.compressedByUrl),
+  });
+  try {
+    await ordinaryMgr.initialize(fixture.manifest);
+    ordinaryMgr.updateViewport(viewportForTile(0, 0, 1024, 100));
+    await ordinaryMgr.waitForIdle();
+    ordinaryMgr.updateViewport(viewportForTile(1, 0, 1024, 100));
+    await ordinaryMgr.waitForIdle();
+    ordinaryMgr.updateViewport(viewportForTile(2, 0, 1024, 100));
+    await ordinaryMgr.waitForIdle();
+
+    const d = ordinaryMgr.getDiagnostics();
+    const ls = d.localStreaming!;
+    assert.equal(ls.budgetStatus, 'within_budget');
+    assert.ok(ls.budgetEnforcementEvictionsTotal >= 1);
+    assert.equal(ls.budgetPressureEventsTotal, 0);
+    assert.equal(ls.impossibleBudgetEventsTotal, 0);
+    assert.equal(ls.speculativeBackpressureObserved, false);
+    assert.equal(ls.visibleCoverageExceedsBudgetObserved, false);
+    assert.ok(ls.peaks.peakMeasuredBytes >= d.resources!.totalMeasuredBytes);
+    assert.ok(ls.peaks.peakCachedInactiveTiles >= 1);
+    assert.equal(
+      classifyLocalBudgetOutcome({
+        resourceBudgetsEnforced: ls.resourceBudgetsEnforced,
+        budgetStatusAtEnd: ls.budgetStatus,
+        budgetEnforcementEvictionsTotal: ls.budgetEnforcementEvictionsTotal,
+        budgetPressureEventsTotal: ls.budgetPressureEventsTotal,
+        impossibleBudgetEventsTotal: ls.impossibleBudgetEventsTotal,
+        speculativeBackpressureObserved: ls.speculativeBackpressureObserved,
+        visibleCoverageExceedsBudgetObserved: ls.visibleCoverageExceedsBudgetObserved,
+      }),
+      'ordinary_budget_enforcement'
+    );
+
+    // Measure single-tile active footprint so we can set exact pressure vs impossible caps deterministically
+    const oneTileBytes =
+      d.resources!.totalMeasuredBytes -
+      d.resources!.retainedInactiveTilesBytes -
+      d.resources!.pendingDisposalBytes;
+    assert.ok(oneTileBytes > 1024);
+
+    // C. Pressure warning (backpressure without visible exceeding cap):
+    // Set total cap to 1.25x one tile so 1 visible tile is below total cap (no exception),
+    // yet >= 65% of cap (transitionReserveRatio = 0.35), triggering speculativeBackpressureActive!
+    ordinaryMgr.resetPerformanceCounters();
+    ordinaryMgr.setHierarchicalBudgetConfig({
+      totalMemoryBudgetBytes: Math.round(oneTileBytes * 1.25),
+      inactiveCacheBudgetBytes: Math.round(oneTileBytes * 0.25),
+      maxInactiveCachedTiles: 4,
+    });
+    const dPress = ordinaryMgr.getDiagnostics().localStreaming!;
+    assert.equal(dPress.budgetStatus, 'enforcing_pressure');
+    assert.equal(dPress.speculativeBackpressureObserved, true);
+    assert.ok(dPress.budgetPressureEventsTotal >= 1);
+    assert.equal(dPress.impossibleBudgetEventsTotal, 0);
+    assert.equal(dPress.visibleCoverageExceedsBudgetObserved, false);
+    assert.equal(
+      classifyLocalBudgetOutcome({
+        resourceBudgetsEnforced: dPress.resourceBudgetsEnforced,
+        budgetStatusAtEnd: dPress.budgetStatus,
+        budgetEnforcementEvictionsTotal: dPress.budgetEnforcementEvictionsTotal,
+        budgetPressureEventsTotal: dPress.budgetPressureEventsTotal,
+        impossibleBudgetEventsTotal: dPress.impossibleBudgetEventsTotal,
+        speculativeBackpressureObserved: dPress.speculativeBackpressureObserved,
+        visibleCoverageExceedsBudgetObserved: dPress.visibleCoverageExceedsBudgetObserved,
+      }),
+      'pressure_warning_backpressure'
+    );
+
+    // D. Budget exception (impossible budget): total cap below 1 visible tile protects visible tile and records exception
+    ordinaryMgr.resetPerformanceCounters();
+    ordinaryMgr.setHierarchicalBudgetConfig({
+      totalMemoryBudgetBytes: Math.max(1024, Math.round(oneTileBytes * 0.25)),
+    });
+    const dExc = ordinaryMgr.getDiagnostics().localStreaming!;
+    assert.equal(dExc.budgetStatus, 'visible_exceeds_budget');
+    assert.equal(dExc.visibleCoverageExceedsBudget, true);
+    assert.equal(dExc.visibleCoverageExceedsBudgetObserved, true);
+    assert.ok(dExc.impossibleBudgetEventsTotal >= 1);
+    assert.ok(dExc.observedBudgetPressureReasons.length >= 1);
+    assert.equal(dExc.visibleCoverageReady, true);
+    assert.equal(ordinaryMgr.getTileState('tx_2_ty_0'), 'loaded');
+    assert.equal(
+      classifyLocalBudgetOutcome({
+        resourceBudgetsEnforced: dExc.resourceBudgetsEnforced,
+        budgetStatusAtEnd: dExc.budgetStatus,
+        budgetEnforcementEvictionsTotal: dExc.budgetEnforcementEvictionsTotal,
+        budgetPressureEventsTotal: dExc.budgetPressureEventsTotal,
+        impossibleBudgetEventsTotal: dExc.impossibleBudgetEventsTotal,
+        speculativeBackpressureObserved: dExc.speculativeBackpressureObserved,
+        visibleCoverageExceedsBudgetObserved: dExc.visibleCoverageExceedsBudgetObserved,
+      }),
+      'budget_exception_visible_protected'
+    );
+  } finally {
+    ordinaryMgr.dispose();
+  }
+});
+
+test('TKT-042: Benchmark scenario validation classifies passed, failed, and inconclusive runs strictly', () => {
+  const makeBase = (
+    overrides: Partial<Omit<LocalScenarioResult, 'validation'>>
+  ): Omit<LocalScenarioResult, 'validation'> => ({
+    scenarioId: 'cold_pan_boundaries',
+    variant: 'local_single_res',
+    foliageEnabled: true,
+    budgetMiBApplied: 1536,
+    durationMs: 1800,
+    frameCount: 60,
+    frameAvgMs: 16.5,
+    frameP50Ms: 16.2,
+    frameP95Ms: 18.0,
+    frameP99Ms: 19.1,
+    frameMaxMs: 21.0,
+    visibleCoverageReadinessMs: 42.0,
+    visibleCoverageReadyAtEnd: true,
+    requestedVisibleTilesAtEnd: 4,
+    loadedVisibleTilesAtEnd: 4,
+    coldFetchesCompleted: 6,
+    tilesAttached: 6,
+    tilesEvicted: 0,
+    tilesCancelled: 0,
+    cacheHits: 0,
+    cacheEvictions: 0,
+    workerJobsRetained: 0,
+    failedTilesObserved: 0,
+    retryRecovered: null,
+    resolutionSwitchesObserved: 0,
+    distinctResolutionsRequested: [1024],
+    stageCostsMs: {
+      streamTickAvgMs: 0.4,
+      streamTickMaxMs: 1.5,
+      reconstructAvgMs: 1.2,
+      decodeAvgMs: 2.0,
+      fetchAvgMs: 3.0,
+      gpuUploadUnitsTotal: 0,
+      deferredDisposedTilesTotal: 0,
+    },
+    memoryAtEnd: {
+      measuredCpuBvhMiB: 120,
+      measuredActiveGeometryMiB: 100,
+      measuredInstancedIndexMiB: 10,
+      measuredStaticBvhMiB: 10,
+      measuredRetainedCacheMiB: 0,
+      measuredPendingDisposalMiB: 0,
+      estimatedGpuMiB: 90,
+      speculativeBackpressureActive: false,
+      visibleCoverageExceedsBudget: false,
+    },
+    peakMemory: {
+      peakCpuBvhMiB: 140,
+      peakActiveGeometryMiB: 110,
+      peakRetainedCacheMiB: 20,
+      peakQueuedDecodedMiB: 5,
+      peakPendingDisposalMiB: 5,
+      peakEstimatedGpuMiB: 105,
+      peakInFlightHttpMiB: 4,
+      peakRetrievedQueueMiB: 2,
+      peakWorkerPrepMiB: 6,
+      peakPreparedQueueMiB: 5,
+    },
+    peakQueueResidency: {
+      peakLoadedTiles: 9,
+      peakLoadingTiles: 3,
+      peakQueuedTiles: 2,
+      peakFetchingTiles: 2,
+      peakRetrievedQueuedTiles: 1,
+      peakDecodingTiles: 2,
+      peakReadyToCommitTiles: 1,
+      peakPendingDisposalTiles: 1,
+      peakCachedInactiveTiles: 2,
+    },
+    budgetOutcomes: {
+      classification: 'within_budget',
+      budgetStatusAtEnd: 'within_budget',
+      resourceBudgetsEnforced: true,
+      budgetEnforcementEvictionsTotal: 0,
+      budgetPressureEventsTotal: 0,
+      impossibleBudgetEventsTotal: 0,
+      speculativeBackpressureObserved: false,
+      visibleCoverageExceedsBudgetObserved: false,
+      oversizedPayloadAdmissionsTotal: 0,
+      observedBudgetPressureReasons: [],
+    },
+    renderAtEnd: {
+      drawCalls: 120,
+      triangles: 45000,
+      loadedTiles: 9,
+      visibleWorldWidthMeters: 1280,
+      visibleWorldDepthMeters: 900,
+      activeFoliageLod: 'lod0',
+    },
+    pickingCheck: {
+      tested: true,
+      hitCount: 5,
+      avgLatencyMs: 0.4,
+      sampleFeatureId: 'way/1',
+    },
+    notes: [],
+    ...overrides,
+  });
+
+  // Passed cold pan
+  assert.equal(evaluateLocalScenarioValidation(makeBase({}), 1024).status, 'passed');
+
+  // Failed on off-resolution request
+  const offRes = evaluateLocalScenarioValidation(
+    makeBase({ distinctResolutionsRequested: [1024, 2048] }),
+    1024
+  );
+  assert.equal(offRes.status, 'failed');
+  assert.equal(offRes.checks.zeroOffResolutionRequests, false);
+
+  // Failed on resolution switch
+  const resSwitch = evaluateLocalScenarioValidation(
+    makeBase({ resolutionSwitchesObserved: 1 }),
+    1024
+  );
+  assert.equal(resSwitch.status, 'failed');
+  assert.equal(resSwitch.checks.zeroResolutionSwitches, false);
+
+  // Failed on missing destination readiness
+  const notReady = evaluateLocalScenarioValidation(
+    makeBase({ visibleCoverageReadyAtEnd: false, visibleCoverageReadinessMs: null }),
+    1024
+  );
+  assert.equal(notReady.status, 'failed');
+  assert.equal(notReady.checks.destinationReady, false);
+
+  // Inconclusive when cold scenario has zero cold fetches
+  const coldNoFetch = evaluateLocalScenarioValidation(
+    makeBase({ scenarioId: 'cold_pan_boundaries', coldFetchesCompleted: 0, tilesAttached: 0 }),
+    1024
+  );
+  assert.equal(coldNoFetch.status, 'inconclusive');
+  assert.equal(coldNoFetch.checks.intendedActivityObserved, false);
+
+  // Inconclusive when warm pan unexpectedly triggers cold fetches
+  const warmCold = evaluateLocalScenarioValidation(
+    makeBase({ scenarioId: 'warm_pan', coldFetchesCompleted: 2 }),
+    1024
+  );
+  assert.equal(warmCold.status, 'inconclusive');
+
+  // Inconclusive when budget_pressure fails to trigger real pressure (budgeted variant)
+  const noPressureBudgeted = evaluateLocalScenarioValidation(
+    makeBase({
+      scenarioId: 'budget_pressure',
+      budgetMiBApplied: 256,
+      peakMemory: { ...makeBase({}).peakMemory, peakCpuBvhMiB: 12 },
+    }),
+    1024
+  );
+  assert.equal(noPressureBudgeted.status, 'inconclusive');
+  assert.equal(noPressureBudgeted.checks.memoryPressureObserved, false);
+
+  // Passed when budget_pressure genuinely triggers pressure enforcement
+  const realPressureBudgeted = evaluateLocalScenarioValidation(
+    makeBase({
+      scenarioId: 'budget_pressure',
+      budgetMiBApplied: 0.5,
+      budgetOutcomes: {
+        ...makeBase({}).budgetOutcomes,
+        classification: 'pressure_warning_backpressure',
+        budgetPressureEventsTotal: 3,
+        speculativeBackpressureObserved: true,
+      },
+    }),
+    1024
+  );
+  assert.equal(realPressureBudgeted.status, 'passed');
+  assert.equal(realPressureBudgeted.checks.memoryPressureObserved, true);
+
+  // Inconclusive vs Passed for legacy control in budget_pressure
+  const noPressureLegacy = evaluateLocalScenarioValidation(
+    makeBase({
+      scenarioId: 'budget_pressure',
+      variant: 'local_legacy_single_res',
+      budgetMiBApplied: 16,
+      peakMemory: { ...makeBase({}).peakMemory, peakCpuBvhMiB: 1.2 },
+      budgetOutcomes: {
+        ...makeBase({}).budgetOutcomes,
+        classification: 'unbounded_legacy',
+        budgetStatusAtEnd: 'unbounded_legacy',
+        resourceBudgetsEnforced: false,
+      },
+    }),
+    1024
+  );
+  assert.equal(noPressureLegacy.status, 'inconclusive');
+
+  const realPressureLegacy = evaluateLocalScenarioValidation(
+    makeBase({
+      scenarioId: 'budget_pressure',
+      variant: 'local_legacy_single_res',
+      budgetMiBApplied: 0.5,
+      peakMemory: { ...makeBase({}).peakMemory, peakCpuBvhMiB: 1.2 },
+      budgetOutcomes: {
+        ...makeBase({}).budgetOutcomes,
+        classification: 'unbounded_legacy',
+        budgetStatusAtEnd: 'unbounded_legacy',
+        resourceBudgetsEnforced: false,
+      },
+    }),
+    1024
+  );
+  assert.equal(realPressureLegacy.status, 'passed');
+  assert.equal(realPressureLegacy.checks.memoryPressureObserved, true);
+
+  // Failure retry: inconclusive on 0 failures, failed on unrecovered, passed on recovered
+  assert.equal(
+    evaluateLocalScenarioValidation(
+      makeBase({ scenarioId: 'failure_retry', failedTilesObserved: 0, retryRecovered: false }),
+      1024
+    ).status,
+    'inconclusive'
+  );
+  assert.equal(
+    evaluateLocalScenarioValidation(
+      makeBase({ scenarioId: 'failure_retry', failedTilesObserved: 2, retryRecovered: false }),
+      1024
+    ).status,
+    'failed'
+  );
+  assert.equal(
+    evaluateLocalScenarioValidation(
+      makeBase({ scenarioId: 'failure_retry', failedTilesObserved: 2, retryRecovered: true }),
+      1024
+    ).status,
+    'passed'
+  );
+});
+
+test('TKT-042: Owner benchmark CLI parsers accept documented flags and reject invalid aliases', () => {
+  // 1. Synthetic local baseline defaults pressure budget to 0.5 MiB
+  const syn = parseLocalStreamingBenchmarkCli([
+    '--synthetic',
+    '--allow-software',
+    '--quick',
+    '--output=benchmarks/results/tkt042-synthetic-baseline.json',
+    '--markdown=benchmarks/results/tkt042-synthetic-baseline.md',
+  ]);
+  assert.equal(syn.synthetic, true);
+  assert.equal(syn.pressureBudgetMiB, 0.5);
+  assert.equal(syn.requireHardware, false);
+
+  // 2. Real Twente mosaic command defaults pressure budget to 256 MiB
+  const mosaicCli = parseLocalStreamingBenchmarkCli([
+    '--mosaic=data/osm/twente-48x40/mosaic.json',
+    '--tile-size=1024',
+    '--variants=local_legacy_single_res,local_single_res,local_single_res_gpu_prep',
+    '--scenarios=all',
+    '--foliage=both',
+    '--local-min-zoom=0.25',
+    '--local-max-zoom=8',
+    '--budget-mib=1536',
+    '--pressure-budget-mib=256',
+    '--viewport=1920x1080',
+    '--output=benchmarks/results/tkt042-twente-1024m.json',
+    '--markdown=benchmarks/results/tkt042-twente-1024m.md',
+  ]);
+  assert.equal(mosaicCli.tileSizeMeters, 1024);
+  assert.deepEqual(mosaicCli.foliageModes, [true, false]);
+  assert.equal(mosaicCli.budgetMiB, 1536);
+  assert.equal(mosaicCli.pressureBudgetMiB, 256);
+  assert.equal(mosaicCli.viewportWidth, 1920);
+  assert.equal(mosaicCli.viewportHeight, 1080);
+
+  // 3. Local mode via hierarchical descriptor with 2048m comparison
+  const descCli = parseLocalStreamingBenchmarkCli([
+    '--descriptor=data/osm/twente-hierarchical/hierarchy.json',
+    '--tile-size=2048',
+    '--variants=local_single_res',
+    '--scenarios=stationary,cold_pan_boundaries,distant_jump,budget_pressure',
+    '--foliage=on',
+    '--preload-meters=1024',
+    '--retain-meters=2048',
+    '--viewport=1920x1080',
+    '--output=benchmarks/results/tkt042-twente-2048m.json',
+    '--markdown=benchmarks/results/tkt042-twente-2048m.md',
+  ]);
+  assert.ok(descCli.descriptorPath?.endsWith('hierarchy.json'));
+  assert.equal(descCli.tileSizeMeters, 2048);
+
+  // 4. Reject mistaken camelCase / wrong flag names
+  assert.throws(() => parseLocalStreamingBenchmarkCli(['--hierarchical=foo.json']));
+  assert.throws(() => parseLocalStreamingBenchmarkCli(['--localTileSize=1024']));
+  assert.throws(() => parseLocalStreamingBenchmarkCli(['--budgetMiB=1536']));
+
+  // 5. Hierarchical reference benchmark parser (uses --out= and --markdown-out=, NOT --output/--viewport)
+  const hierCli = parseHierarchicalBenchmarkCli([
+    '--descriptor=data/osm/twente-hierarchical/hierarchy.json',
+    '--variants=f2_combined',
+    '--foliage=on',
+    '--budget-mb=1536',
+    '--out=benchmarks/results/tkt042-hierarchical-reference.json',
+    '--markdown-out=benchmarks/results/tkt042-hierarchical-reference.md',
+  ]);
+  assert.ok(hierCli.descriptorPath?.endsWith('hierarchy.json'));
+  assert.deepEqual(hierCli.variants, ['f2_combined']);
+  assert.equal(hierCli.cpuMemoryBudgetMiB, 1536);
+  assert.ok(hierCli.outputPath.endsWith('tkt042-hierarchical-reference.json'));
+  assert.ok(hierCli.markdownPath.endsWith('tkt042-hierarchical-reference.md'));
+  assert.throws(() =>
+    parseHierarchicalBenchmarkCli([
+      '--descriptor=data/osm/twente-hierarchical/hierarchy.json',
+      '--viewport=1920x1080',
+    ])
+  );
+  assert.throws(() =>
+    parseHierarchicalBenchmarkCli([
+      '--descriptor=data/osm/twente-hierarchical/hierarchy.json',
+      '--output=foo.json',
+    ])
+  );
+});
+

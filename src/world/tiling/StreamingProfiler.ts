@@ -89,6 +89,7 @@ export interface StreamingLifecycleEvent {
     gpuUploadedBytes?: number;
     deferredDisposePendingTiles?: number;
     deferredDisposePendingBytes?: number;
+    retainedInactiveCache?: boolean;
   };
 }
 

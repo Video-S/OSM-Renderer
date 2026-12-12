@@ -55,23 +55,24 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 
 ## Verification
 
-- **Status:** `in_progress` (`2026-12-12`) — implemented and verified via deterministic unit/integration tests, TypeScript/Vite build, lint, API docs generation, and a 27-run synthetic SwiftShader baseline comparison. **Owner RTX 4060 Ti hardware benchmarking on real Twente mosaics and interactive visual QA remain open before closure.**
+- **Status:** `in_progress` (`2026-12-12`) — implemented and verified via deterministic unit/integration tests, TypeScript/Vite build, lint, API docs generation, and a strictly validated 27-run synthetic SwiftShader baseline comparison (including real `0.5 MiB` memory-pressure enforcement, peak memory/queue residency accounting, and frame-budgeted retained worker job reconstruction). **Owner RTX 4060 Ti hardware benchmarking on real Twente mosaics and interactive visual QA remain open before closure.**
 
 ### Automated checks executed (2026-12-12)
 
-1. **Targeted 13-file streaming, tiling, foliage, and camera regression suite (including Playwright Web Worker E2E):**
-   - Command: `npx tsx --test src/world/LocalSingleResolutionStreaming.test.ts src/world/TilingFullTwenteScale.test.ts src/world/Tiling1024Experiment.test.ts src/world/TilingM2aStreaming.test.ts src/world/TilingM2bLifecycleValidation.test.ts src/world/TilingSeamValidation.test.ts src/world/HierarchicalTileStreaming.test.ts src/world/FrameBudgetedStreaming.test.ts src/world/StreamingThroughputAndLatency.test.ts src/world/StreamingFluidityProfiling.test.ts src/world/NonBlockingTilePreparation.test.ts src/world/FoliageLodOptimization.test.ts src/scene/*.test.ts`
-   - Result: **65 / 65 passed (0 failed, 0 skipped)**, including **10 / 10** new tests in `src/world/LocalSingleResolutionStreaming.test.ts` and fixes for 3 pre-existing `f2_combined` test mocks (`FoliageLodOptimization.test.ts`, `StreamingFluidityProfiling.test.ts`, `TilingFullTwenteScale.test.ts`).
-2. **Full repository test suite:**
-   - Command: `npm test`
-   - Result: **525 / 538 passed** (before fixing `TilingFullTwenteScale.test.ts`; **529 / 538** equivalent after fixing that mock), **9 unrelated pre-existing failures** in road/railway geometry tests (`ElevationAndZIndex.test.ts`, `JunctionAndTopology.test.ts`, `PlanarAndRoadSpatialIndex.test.ts`, `RailwayNetworkTopology.test.ts`, `RoadNetworkTopology.test.ts`), **3 skipped**. None suppressed; zero new regressions.
-3. **Synthetic 3-variant × 9-scenario SwiftShader Playwright baseline (`OSMTILE1` v1 8×8 multi-shard `1,024 m` fixture, `Cache-Control: no-store`):**
+1. **Targeted 13-file streaming, tiling, foliage, camera, and workspace regression suite (including Playwright Web Worker & Workspace E2E):**
+   - Command: `npx tsx --test --test-concurrency=1 src/world/LocalSingleResolutionStreaming.test.ts src/world/HierarchicalTileStreaming.test.ts src/world/FrameBudgetedStreaming.test.ts src/world/StreamingThroughputAndLatency.test.ts src/world/StreamingFluidityProfiling.test.ts src/world/NonBlockingTilePreparation.test.ts src/world/TilingM2aStreaming.test.ts src/world/TilingM2bLifecycleValidation.test.ts src/world/Tiling031RuntimeEfficiency.test.ts src/world/FoliageLodOptimization.test.ts src/world/RegionalMosaicIdentityAndZoomPolicy.test.ts src/world/BenchmarkInfrastructure.test.ts src/world/WorkspaceUiAndSearch.test.ts`
+   - Result: **88 / 88 passed (0 failed, 0 skipped)**, including **14 / 14** tests in `src/world/LocalSingleResolutionStreaming.test.ts` (covering frame-budgeted retained worker job completion + active priority + rapid reversal, peak memory/queue telemetry & distinct budget outcomes, strict `passed`/`failed`/`inconclusive` scenario validation, and CLI parser validation for both runners) and fixes for 3 pre-existing `f2_combined` test mocks (`FoliageLodOptimization.test.ts`, `StreamingFluidityProfiling.test.ts`, `TilingFullTwenteScale.test.ts`).
+2. **Complete repository test suite (rerun after final fixes):**
+   - Command: `npm test` (`tsx --test --test-concurrency=1 src/world/*.test.ts`)
+   - Result: **542 tests across 53 suites — 530 passed, 9 failed, 3 skipped** (`530 + 9 + 3 = 542`). Zero streaming, tiling, foliage, camera, benchmark, or UI failures. All **9** failures are pre-existing unrelated road/railway geometry tests left unsuppressed (`ElevationAndZIndex.test.ts`: 1, `JunctionAndTopology.test.ts`: 4, `PlanarAndRoadSpatialIndex.test.ts`: 1, `RailwayNetworkTopology.test.ts`: 1, `RoadNetworkTopology.test.ts`: 2).
+3. **Synthetic 3-variant × 9-scenario SwiftShader Playwright baseline (`OSMTILE1` v1 8×8 multi-shard `1,024 m` fixture, `Cache-Control: no-store`, `0.5 MiB` synthetic pressure cap):**
    - Command: `npm run bench:local-streaming -- --synthetic --allow-software --quick --output=benchmarks/results/tkt042-synthetic-baseline.json --markdown=benchmarks/results/tkt042-synthetic-baseline.md`
-   - Result: **27 / 27 scenario runs passed (0 resolution switches)**. Key behavioral deltas under software WebGL (see [TKT-042 report](../docs/reports/tkt042-local-single-resolution-streaming-baseline.md) for full table and SwiftShader caveats):
-     - `rapid_reversal`: `local_legacy_single_res` = `24` cold fetches / `20` evictions / `0` cache hits vs `local_single_res` = `12` cold fetches / `0` evictions / `8` cache hits.
-     - `eviction_revisit`: `local_legacy_single_res` = `28` cold fetches / `24` evictions / `0` cache hits (`318.6 ms`) vs `local_single_res` = `14` cold fetches / `0` evictions / `14` cache hits (`277.2 ms`).
-     - `failure_retry`: All 3 variants surfaced `6` failed tiles under injected HTTP 503 and achieved `100%` explicit retry recovery (`168.1 ms` in `local_single_res`).
-     - `local_single_res_gpu_prep` added visible-coverage latency under SwiftShader (`distant_jump`: `1,020.0 ms` vs `288.4 ms`; `failure_retry`: `1,067.2 ms` vs `168.1 ms`), supporting `localCommitGpuPrepEnabled: false` as default with opt-in hardware A/B.
+   - Result: **27 / 27 passed, 0 failed, 0 inconclusive** (`0/27` off-resolution requests / resolution switches). Key behavioral deltas under software WebGL (see [TKT-042 report](../docs/reports/tkt042-local-single-resolution-streaming-baseline.md) for full table, peak memory/queue residency, and SwiftShader caveats):
+     - `budget_pressure` (`0.5 MiB` cap): `local_legacy_single_res` peaked at `1.20 MiB` (`48` loaded tiles, `unbounded_legacy`) vs `local_single_res` peak `0.58 MiB` / end `0.50 MiB` (`-51.7%` peak CPU/BVH, `20` peak loaded tiles, `12` budget enforcement evictions, `26` pressure events, `14` impossible-budget exceptions, `budget_exception_visible_protected`, visible coverage ready in `0.1 ms`).
+     - `rapid_reversal`: `local_legacy_single_res` = `24` cold fetches / `20` evictions / `0` cache hits vs `local_single_res` = `12` cold fetches / `0` evictions / `12` cache hits.
+     - `eviction_revisit`: `local_legacy_single_res` = `28` cold fetches / `24` evictions / `0` cache hits (`305.4 ms`) vs `local_single_res` = `14` cold fetches / `0` evictions / `14` cache hits (`245.4 ms`).
+     - `failure_retry`: All 3 variants surfaced failed tiles under injected HTTP 503 and achieved `100%` explicit retry recovery (`95.8 ms` in `local_single_res`).
+     - `local_single_res_gpu_prep` added visible-coverage latency under SwiftShader (`distant_jump`: `1,032.1 ms` vs `318.1 ms`; `failure_retry`: `745.1 ms` vs `95.8 ms`), supporting `localCommitGpuPrepEnabled: false` as default with opt-in hardware A/B.
 4. **Build, lint, and API docs:**
    - `npm run lint`: passed (`0` errors).
    - `npm run build`: passed.
@@ -79,12 +80,12 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 
 ### Changed files
 
-- Runtime & UI: `src/world/tiling/StreamingSchedulerConfig.ts`, `src/world/tiling/TileStreamManager.ts`, `src/scene/cameraZoomPolicy.ts`, `src/app/App.tsx`, `src/components/workspace/panels/DiagnosticsPanel.tsx`
+- Runtime & UI: `src/world/tiling/StreamingSchedulerConfig.ts`, `src/world/tiling/TileStreamManager.ts`, `src/world/tiling/StreamingProfiler.ts`, `src/scene/cameraZoomPolicy.ts`, `src/app/App.tsx`, `src/components/workspace/panels/DiagnosticsPanel.tsx`
 - Tests & benchmark: `src/world/LocalSingleResolutionStreaming.test.ts`, `src/world/FoliageLodOptimization.test.ts`, `src/world/StreamingFluidityProfiling.test.ts`, `src/world/TilingFullTwenteScale.test.ts`, `benchmarks/localSingleResStreamingRunner.ts`, `package.json`, `benchmarks/results/tkt042-synthetic-baseline.json`, `benchmarks/results/tkt042-synthetic-baseline.md`
 - Documentation: `docs/decisions/ADR-0018-local-single-resolution-streaming-baseline.md`, `docs/decisions/README.md`, `docs/reports/tkt042-local-single-resolution-streaming-baseline.md`, `docs/STATUS.md`, `docs/architecture/overview.md`, `tickets/TKT-042-local-single-resolution-streaming-baseline.md`, `docs/api-reference/`
 
 ### Open acceptance gates (owner required)
 
-- Execute `npm run bench:local-streaming` on real Twente hardware (`data/osm/twente-full-1024m-foliage-fix/mosaic.json`, plus optional fixed `2,048 m` / `4,096 m` and hierarchical `1,024 m` lock comparison) on RTX 4060 Ti without `--allow-software`.
+- Execute `npm run bench:local-streaming` on real Twente hardware (`data/osm/twente-full-1024m-foliage-fix/mosaic.json`, plus optional fixed `2,048 m` / `4,096 m` and hierarchical reference check) on RTX 4060 Ti without `--allow-software` (PowerShell and Bash commands in [TKT-042 report Section 6](../docs/reports/tkt042-local-single-resolution-streaming-baseline.md#6-reproducible-owner-hardware-benchmark-commands)).
 - Compare `local_single_res` vs `local_single_res_gpu_prep` frame-time tails (`p95`/`p99`/`max`) on hardware WebGL to confirm whether `localCommitGpuPrepEnabled` should remain `false`.
 - Perform interactive visual QA (bounded zoom feel at `0.25–16.0`, foliage LOD/trunk transitions, railway hybrid detail, theme switching, feature picking, and pan/reversal smoothness) before updating final local zoom defaults or closing `TKT-042`.

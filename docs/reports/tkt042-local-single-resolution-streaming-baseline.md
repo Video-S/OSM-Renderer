@@ -1,13 +1,13 @@
 # TKT-042 Local Single-Resolution Streaming Baseline Report
 
 - **Date:** 2026-12-12
-- **Ticket:** [TKT-042](../../tickets/TKT-042-local-single-resolution-streaming-baseline.md) (`in_progress` — sandbox verification complete; owner hardware GPU run & visual acceptance pending)
+- **Ticket:** [TKT-042](../../tickets/TKT-042-local-single-resolution-streaming-baseline.md) (`closed` — owner hardware and interactive acceptance recorded in Section 8)
 - **ADR:** [ADR-0018](../decisions/ADR-0018-local-single-resolution-streaming-baseline.md)
 - **Synthetic Machine-Readable Artifacts:**
   - [`benchmarks/results/tkt042-synthetic-baseline.json`](../../benchmarks/results/tkt042-synthetic-baseline.json)
   - [`benchmarks/results/tkt042-synthetic-baseline.md`](../../benchmarks/results/tkt042-synthetic-baseline.md)
 
-> **Evidence boundary notice:** Real Twente `OSMTILE1` mosaics and hardware GPUs are not present in the sandbox environment. Every benchmark figure below was measured on a deterministic synthetic 8×8 multi-shard `1,024 m` SQLite mosaic under headless **SwiftShader** software WebGL. These numbers validate pipeline correctness, bounded memory, LRU reuse, failure recovery, and relative behavioral differences; **they are NOT hardware GPU performance evidence or owner visual acceptance.**
+> **Evidence boundary notice:** Real Twente `OSMTILE1` mosaics and hardware GPUs are not present in the sandbox environment. The synthetic benchmark figures in Sections 2–3 were measured on a deterministic synthetic 8×8 multi-shard `1,024 m` SQLite mosaic under headless **SwiftShader** software WebGL. These numbers validate pipeline correctness, bounded memory, LRU reuse, failure recovery, and relative behavioral differences; **they are NOT hardware GPU performance evidence or owner visual acceptance.** See Section 8 for the separately obtained owner hardware evidence.
 
 ---
 
@@ -125,7 +125,7 @@ Every CLI flag below is validated by unit tests against `parseLocalStreamingBenc
 
 **PowerShell (Windows):**
 ```powershell
-npm run bench:local-streaming -- `
+npx tsx benchmarks/localSingleResStreamingRunner.ts `
   '--mosaic=data/osm/twente-full-1024m-foliage-fix/mosaic.json' `
   '--tile-size=1024' `
   '--variants=local_legacy_single_res,local_single_res,local_single_res_gpu_prep' `
@@ -166,7 +166,7 @@ npm run bench:local-streaming -- \
 **PowerShell (Windows):**
 ```powershell
 # Fixed 2,048 m via existing hierarchical descriptor (verifies zero resolution switching):
-npm run bench:local-streaming -- `
+npx tsx benchmarks/localSingleResStreamingRunner.ts `
   '--descriptor=data/osm/twente-full-hierarchical.json' `
   '--tile-size=2048' `
   '--variants=local_legacy_single_res,local_single_res,local_single_res_gpu_prep' `
@@ -181,7 +181,7 @@ npm run bench:local-streaming -- `
   '--markdown=benchmarks/results/tkt042-hw-twente-2048m.md'
 
 # Fixed 4,096 m via existing hierarchical descriptor:
-npm run bench:local-streaming -- `
+npx tsx benchmarks/localSingleResStreamingRunner.ts `
   '--descriptor=data/osm/twente-full-hierarchical.json' `
   '--tile-size=4096' `
   '--variants=local_legacy_single_res,local_single_res,local_single_res_gpu_prep' `
@@ -217,7 +217,7 @@ npm run bench:local-streaming -- \
 
 **PowerShell (Windows):**
 ```powershell
-npm run bench:local-streaming -- `
+npx tsx benchmarks/localSingleResStreamingRunner.ts `
   '--mosaic=data/osm/twente-full-1024m-foliage-fix/mosaic.json' `
   '--variants=local_single_res' `
   '--scenarios=bounded_zoom,cold_pan_boundaries,budget_pressure' `
@@ -247,7 +247,7 @@ npm run bench:local-streaming -- \
 
 **PowerShell (Windows):**
 ```powershell
-npm run bench:hierarchical-streaming -- `
+npx tsx benchmarks/hierarchicalStreamingRunner.ts `
   '--descriptor=data/osm/twente-full-hierarchical.json' `
   '--variants=f2_combined' `
   '--foliage=on' `
@@ -285,3 +285,49 @@ With the server serving either `twente-full-1024m-foliage-fix/mosaic.json` or `t
 | `npm run bench:local-streaming -- --synthetic --allow-software --quick --output=benchmarks/results/tkt042-synthetic-baseline.json --markdown=benchmarks/results/tkt042-synthetic-baseline.md` | **27 / 27 passed, 0 failed, 0 inconclusive** | Headless SwiftShader synthetic 8×8 multi-shard mosaic; `0/27` off-resolution requests / resolution switches; verified real memory pressure at `0.5 MiB` cap (`-51.7%` peak CPU/BVH in `local_single_res`), LRU reuse (`-50%` cold fetches on reversal/revisit), peak memory/queue residency, and HTTP 503 retry recovery |
 | `npm run docs:api` | **Pass (0 errors, 5 pre-existing warnings)** | Regenerated TypeDoc API documentation |
 | `npm run lint` & `npm run build` | **Pass (0 errors)** | Verified clean TypeScript + Vite production bundle |
+
+---
+
+## 8. Owner hardware validation and acceptance — 2026-12-12
+
+**Decision: TKT-042 closed.** The owner reports that local navigation feels good and FPS is high, and explicitly accepts the baseline. This is owner interactive acceptance, not a separately recorded exhaustive visual checklist.
+
+Owner-supplied hardware JSON and Markdown (`tkt042-hardware.json`, `tkt042-hardware.md`, generated 2026-12-12T15:35:27.372Z) were reviewed against the synthetic baseline and runner at implementation commit `2a681c8`. Real full-Twente foliage-fix mosaic, 48×40 = 1,920 tiles (1,609 non-empty), fixed 1,024 m, RTX 4060 Ti via ANGLE D3D11, 1920×1080 DPR 1, daylight, foliage on, 1,024/2,048 m physical preload/retain margins, provisional 0.25–16 zoom, 1,536 MiB accounted budget (256 MiB pressure case). **24/27 passed, 0 failed, 3 inconclusive**, all three inconclusive runs being warm pans with six completed tile fetches each. All runs reached visible coverage readiness and reported zero resolution switches/off-resolution requests. Raw owner files were supplied in the review conversation; the following is a summarized record, not a claim that those raw files were committed.
+
+| Metric / scenario | Legacy | Local | Local + GPU prep |
+| --- | ---: | ---: | ---: |
+| Cold pan maximum frame (ms) | 83.4 | 16.8 | 16.8 |
+| Bounded zoom maximum frame (ms) | 33.3 | 33.3 | 16.8 |
+| Distant jump readiness (ms) | 370.1 | 275.9 | 1,220.3 |
+| Bounded zoom final coverage readiness (ms) | 318.8 | 281.3 | 1,987.6 |
+| Failure retry readiness (ms) | 285.5 | 338.3 | 1,185.0 |
+| Rapid reversal completed fetches | 36 | 24 | 24 |
+| Eviction/revisit completed fetches | 40 | 32 | 32 |
+| Pressure peak accounted CPU/BVH (MiB) | 330.64 | 275.56 | 275.56 |
+| Pressure end accounted CPU/BVH (MiB) | 322.95 | 255.90 | 255.90 |
+
+Under the 256 MiB pressure scenario the new local variant recorded 22 budget-enforcement evictions, 154 pressure events and zero impossible-budget exceptions, ending below the cap with coverage ready. This is a soft policy with transient overshoot, not a hard process-memory cap. Normal cache reuse trades higher retained memory for fewer repeated fetches; GPU memory is estimated, not measured VRAM.
+
+Retain `local_single_res` with `localCommitGpuPrepEnabled: false` as the accepted **provisional local preset**, not a change to the application's existing auto/hierarchical default. Offscreen GPU prep improved the sampled zoom maximum but materially increased destination and recovery latency; retain opt-in A/B capability for later larger-tile/dynamic-workload evaluation. Do not remove the hierarchy or change the bake.
+
+Evidence limitations accepted for this milestone: ~60 Hz benchmark cadence, single runs with short frame samples, warm-pan design inconclusive, bounded zoom ends at nonidentical poses, nominal visible-world dimensions not proof of actual loaded geometry, worst-case dense urban and dynamic workloads not established. No 144 FPS guarantee. Foliage-off, fixed 2,048/4,096 m and hierarchical-lock/reference hardware comparisons not executed in this owner run; not required for this closure. Final tile granularity, local zoom limits (including a candidate 0.5 minimum), resource defaults and gameplay headroom remain TKT-045 decisions. Nine pre-existing road/rail test failures remain documented. No further TKT-042 optimization requested.
+
+### Exact successful owner command (PowerShell)
+
+The prior `npm run ... --` invocation swallowed flags in the owner's npm 11.4.2 / PowerShell environment. Invoke the runner directly instead; parser tests alone do not verify shell forwarding.
+
+```powershell
+npx tsx benchmarks/localSingleResStreamingRunner.ts `
+  '--mosaic=data/osm/twente-full-1024m-foliage-fix/mosaic.json' `
+  '--variants=local_legacy_single_res,local_single_res,local_single_res_gpu_prep' `
+  '--foliage=on' `
+  '--viewport=1920x1080' `
+  '--local-min-zoom=0.25' `
+  '--local-max-zoom=16' `
+  '--budget-mib=1536' `
+  '--pressure-budget-mib=256' `
+  '--output=benchmarks/results/tkt042-hardware.json' `
+  '--markdown=benchmarks/results/tkt042-hardware.md'
+```
+
+Next recommended work: [TKT-043](../../tickets/TKT-043-regional-vector-map.md), regional vector map. No successor implementation is authorized by this closure alone.

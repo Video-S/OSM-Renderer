@@ -8,6 +8,20 @@
 
 **Priorities & product direction:** The hierarchical renderer (`f2_combined` default, `TKT-041-F2` closed `2026-11-27`) is accepted as a foundation and reference implementation. Per the authoritative exploratory design discussion ([`docs/plans/colony-sim-design-discussion.md`](plans/colony-sim-design-discussion.md)), future renderer development will be guided by regional colony simulation requirements—specifically distinguishing detailed local rendering from a lightweight strategic regional representation. Further optimization of uniform full-detail resolution transitions is deferred. **Design direction clarified 2026-12-12:** detailed 3D local streaming with bounded zoom (including close agent observation), a lightweight 2D regional vector map for observation and planning, and explicit mode switching. Retiring automatic full-detail resolution changes from the gameplay path is the proposed migration direction, not an implemented change or formal deprecation. See section 15 of the design discussion. Full-Twente cross-shard continuity (`TKT-032` / `TKT-034`) remains open, and gameplay/simulation implementation is not yet authorized.
 
+## Planned dual-map migration (2026-12-12)
+
+The following repository-local tickets have been created following owner direction. They are open work, not implemented capabilities or a formal retirement of the hierarchy. Execute only tickets explicitly assigned by the owner.
+
+| Ticket | Scope | Dependency |
+| --- | --- | --- |
+| [TKT-042](../tickets/TKT-042-local-single-resolution-streaming-baseline.md) | Local single-resolution streaming baseline | Start here |
+| [TKT-043](../tickets/TKT-043-regional-vector-map.md) | Lightweight regional vector map | Can proceed independently using shared geographic contracts |
+| [TKT-044](../tickets/TKT-044-dual-map-navigation-and-lifecycle.md) | Dual-map navigation and resource lifecycle | TKT-042, TKT-043 |
+| [TKT-045](../tickets/TKT-045-local-streaming-simplification-and-headroom.md) | Local streaming simplification and gameplay headroom | TKT-042, TKT-044 |
+| [TKT-046](../tickets/TKT-046-versioned-geographic-asset-distribution.md) | Versioned geographic asset distribution and persistent caching | TKT-043, TKT-044, TKT-045 for final integration |
+
+Preserve reference behavior and existing baked data while validating the replacement. No gameplay or simulation implementation is included.
+
 ## Implemented and accepted
 
 | Area | Current implementation and evidence | Acceptance boundary |

@@ -13,10 +13,13 @@ import {
 } from './tiling/RegionalProjection';
 import { createRegionalMosaicPlan, TWENTE_FULL_CONFIG, TWENTE_PILOT_CONFIG } from './tiling/RegionalMosaicPlan';
 import {
+  REGIONAL_VECTOR_LAYER_IDS,
+  REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
   RVMAP_DESTINATION_ROUNDTRIP_TOLERANCE_METERS,
   RVMAP_QUANTIZED_ANCHOR_TOLERANCE_METERS,
   computeGeneralizationPolicyHash,
   computePolygonAreaSqMeters,
+  computeRingSignedAreaSqMeters,
   decodeRegionalLayerPayload,
   encodeRegionalLayerPayload,
   simplifyClosedRingUtm,
@@ -26,8 +29,13 @@ import {
   validateRegionalVectorMapMetadata,
   wgs84ToRegionalDestination,
   type RegionalVectorFeature,
+  type RegionalVectorMapManifest,
 } from './regionalMap/RegionalVectorMapContract';
-import { ensureUtm32NOlProjection } from './regionalMap/RegionalMapProjectionOl';
+import {
+  ensureUtm32NOlProjection,
+  regionalFeatureToOlFeature,
+} from './regionalMap/RegionalMapProjectionOl';
+import { RegionalLayerLifecycleController } from './regionalMap/RegionalLayerLifecycle';
 import {
   addOperationalRoute,
   addOperationalZone,
@@ -534,6 +542,7 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
       const controller = createRegionalVectorMapHttpHandler({
         packPath,
         allowSyntheticFallback: false,
+        allowSyntheticPack: true,
       });
 
       const invoke = async (
@@ -735,5 +744,665 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
     assert.equal(benchCli.viewportWidth, 1920);
     assert.equal(benchCli.viewportHeight, 1080);
     assert.equal(benchCli.stressUnitCount, 80);
+  });
+
+  it('preserves multipolygon multiple outers, inner holes with proper winding, strategic courtyard holes, and incomplete relations', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt043-multipolygon-'));
+    try {
+      const osmDbPath = path.join(tmpDir, 'overijssel-mp.sqlite');
+      const outPackPath = path.join(tmpDir, 'twente-pilot-mp.rvmap.sqlite');
+      const db = new DatabaseSync(osmDbPath);
+      try {
+        db.exec(`
+          CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE TABLE nodes (id INTEGER PRIMARY KEY, lon REAL NOT NULL, lat REAL NOT NULL, tags_json TEXT);
+          CREATE VIRTUAL TABLE tagged_node_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+          CREATE TABLE ways (id INTEGER PRIMARY KEY, refs_json TEXT NOT NULL, tags_json TEXT);
+          CREATE VIRTUAL TABLE way_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+          CREATE TABLE relations (id INTEGER PRIMARY KEY, members_json TEXT NOT NULL, tags_json TEXT);
+          CREATE VIRTUAL TABLE relation_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+        `);
+        const insMeta = db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
+        for (const [k, v] of [
+          ['schema_version', OVERIJSSEL_INDEX_SCHEMA_VERSION],
+          ['snapshot_id', OVERIJSSEL_SNAPSHOT_ID],
+          ['snapshot_mode', 'canonical'],
+          ['source_file', 'overijssel-261114.osm.pbf'],
+          ['source_sha256', OVERIJSSEL_PBF_EXPECTED_SHA256],
+          ['osm_timestamp_iso', OVERIJSSEL_OSM_TIMESTAMP_ISO],
+          ['attribution', OVERIJSSEL_ATTRIBUTION],
+          ['node_count', '100'],
+          ['tagged_node_count', '0'],
+          ['way_count', '10'],
+          ['relation_count', '3'],
+          ['bbox_min_lon', '6.65'],
+          ['bbox_max_lon', '7.05'],
+          ['bbox_min_lat', '52.15'],
+          ['bbox_max_lat', '52.38'],
+        ] as const) {
+          insMeta.run(k, v);
+        }
+
+        const insNode = db.prepare('INSERT INTO nodes (id, lon, lat, tags_json) VALUES (?, ?, ?, ?)');
+        const insWay = db.prepare('INSERT INTO ways (id, refs_json, tags_json) VALUES (?, ?, ?)');
+        const insWayRt = db.prepare(
+          'INSERT INTO way_rtree (id, min_lon, max_lon, min_lat, max_lat) VALUES (?, ?, ?, ?, ?)'
+        );
+        const insRel = db.prepare('INSERT INTO relations (id, members_json, tags_json) VALUES (?, ?, ?)');
+        const insRelRt = db.prepare(
+          'INSERT INTO relation_rtree (id, min_lon, max_lon, min_lat, max_lat) VALUES (?, ?, ?, ?, ?)'
+        );
+
+        let nextNodeId = 1000;
+        const coordIds = new Map<string, number>();
+        const utmToGeo = (e: number, n: number): [number, number] => utm32NToGeo(e, n);
+        const addWayFromUtm = (
+          wayId: number,
+          utmCoords: [number, number][],
+          tags: Record<string, string> = {}
+        ) => {
+          const refs: number[] = [];
+          let minLon = Infinity;
+          let maxLon = -Infinity;
+          let minLat = Infinity;
+          let maxLat = -Infinity;
+          for (const [e, n] of utmCoords) {
+            const key = `${e.toFixed(2)},${n.toFixed(2)}`;
+            let nid = coordIds.get(key);
+            const [lon, lat] = utmToGeo(e, n);
+            if (nid === undefined) {
+              nid = nextNodeId++;
+              coordIds.set(key, nid);
+              insNode.run(nid, lon, lat, null);
+            }
+            refs.push(nid);
+            if (lon < minLon) minLon = lon;
+            if (lon > maxLon) maxLon = lon;
+            if (lat < minLat) minLat = lat;
+            if (lat > maxLat) maxLat = lat;
+          }
+          insWay.run(wayId, JSON.stringify(refs), JSON.stringify(tags));
+          insWayRt.run(wayId, minLon, maxLon, minLat, maxLat);
+          return { minLon, maxLon, minLat, maxLat };
+        };
+
+        const baseE = 349_000;
+        const baseN = 5_792_000;
+        const rect = (x0: number, y0: number, w: number, h: number): [number, number][] => [
+          [baseE + x0, baseN + y0],
+          [baseE + x0 + w, baseN + y0],
+          [baseE + x0 + w, baseN + y0 + h],
+          [baseE + x0, baseN + y0 + h],
+          [baseE + x0, baseN + y0],
+        ];
+
+        // Relation 6001: MultiPolygon water body with 2 significant outers, 1 significant island hole,
+        // 1 tiny hole (< 2,500 m²), and 1 tiny disconnected outer (< 10,000 m²).
+        // Outer #1 (200m x 200m = 40,000 m²) split across TWO open ways to test segment stitching!
+        addWayFromUtm(6101, [
+          [baseE, baseN],
+          [baseE + 200, baseN],
+          [baseE + 200, baseN + 200],
+        ]);
+        addWayFromUtm(6102, [
+          [baseE + 200, baseN + 200],
+          [baseE, baseN + 200],
+          [baseE, baseN],
+        ]);
+        // Outer #2 (180m x 180m = 32,400 m²), disconnected to the east
+        addWayFromUtm(6103, rect(350, 0, 180, 180));
+        // Significant island hole inside Outer #1 (70m x 70m = 4,900 m² >= 2,500 m²)
+        addWayFromUtm(6104, rect(30, 30, 70, 70));
+        // Tiny insignificant rock hole inside Outer #1 (12m x 12m = 144 m² < 2,500 m²)
+        addWayFromUtm(6105, rect(140, 140, 12, 12));
+        // Tiny disconnected outer pond (20m x 20m = 400 m² < 10,000 m²)
+        addWayFromUtm(6106, rect(700, 0, 20, 20));
+
+        const b6001Min = utmToGeo(baseE - 10, baseN - 10);
+        const b6001Max = utmToGeo(baseE + 750, baseN + 250);
+        insRel.run(
+          6001,
+          JSON.stringify([
+            { type: 'way', ref: 6101, role: 'outer' },
+            { type: 'way', ref: 6102, role: 'outer' },
+            { type: 'way', ref: 6103, role: 'outer' },
+            { type: 'way', ref: 6104, role: 'inner' },
+            { type: 'way', ref: 6105, role: 'inner' },
+            { type: 'way', ref: 6106, role: 'outer' },
+          ]),
+          JSON.stringify({ type: 'multipolygon', natural: 'water', name: 'Twente Twin Reservoir' })
+        );
+        insRelRt.run(6001, b6001Min[0], b6001Max[0], b6001Min[1], b6001Max[1]);
+
+        // Relation 6002: Incomplete forest multipolygon (1 valid outer + 1 missing way + 1 unclosed outer segment)
+        addWayFromUtm(6201, rect(0, 400, 250, 200));
+        addWayFromUtm(6202, [
+          [baseE + 300, baseN + 400],
+          [baseE + 420, baseN + 450],
+        ]);
+        const b6002Min = utmToGeo(baseE - 10, baseN + 390);
+        const b6002Max = utmToGeo(baseE + 450, baseN + 620);
+        insRel.run(
+          6002,
+          JSON.stringify([
+            { type: 'way', ref: 6201, role: 'outer' },
+            { type: 'way', ref: 999999, role: 'outer' },
+            { type: 'way', ref: 6202, role: 'outer' },
+          ]),
+          JSON.stringify({ type: 'multipolygon', landuse: 'forest', name: 'Partial Border Forest' })
+        );
+        insRelRt.run(6002, b6002Min[0], b6002Max[0], b6002Min[1], b6002Max[1]);
+
+        // Relation 6003: Strategic industrial building multipolygon with courtyard hole (120x100 = 12,000 m² outer, 40x30 = 1,200 m² hole)
+        addWayFromUtm(6301, rect(0, 800, 120, 100));
+        addWayFromUtm(6302, rect(40, 835, 40, 30));
+        const b6003Min = utmToGeo(baseE - 10, baseN + 790);
+        const b6003Max = utmToGeo(baseE + 130, baseN + 910);
+        insRel.run(
+          6003,
+          JSON.stringify([
+            { type: 'way', ref: 6301, role: 'outer' },
+            { type: 'way', ref: 6302, role: 'inner' },
+          ]),
+          JSON.stringify({ type: 'multipolygon', building: 'industrial', name: 'Courtyard Factory Hall' })
+        );
+        insRelRt.run(6003, b6003Min[0], b6003Max[0], b6003Min[1], b6003Max[1]);
+      } finally {
+        db.close();
+      }
+
+      const built = buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmDbPath,
+        outPath: outPackPath,
+        preset: 'twente-pilot',
+      });
+
+      assert.ok(built.metadata.omittedCounts.smallHolesOmitted >= 1, 'Tiny inner hole should be accounted');
+      assert.ok(
+        built.metadata.omittedCounts.incompleteRelationPartsOmitted >= 2,
+        'Missing way and unclosed segment should be accounted'
+      );
+
+      const store = new RegionalVectorMapSqliteStore(outPackPath);
+      try {
+        const landWater = store.readDecodedLayerFeatures('land_water_overview');
+        const reservoir = landWater.find((f) => f.id === 'osm:relation:6001');
+        assert.ok(reservoir, 'Expected MultiPolygon reservoir osm:relation:6001');
+        assert.equal(reservoir.geomType, 'MultiPolygon');
+        const mpCoords = reservoir.coords as [number, number][][][];
+        assert.equal(mpCoords.length, 2, 'Expected both significant disconnected outer polygons');
+        // Outer #1 (largest) has outer ring + 1 significant island hole (tiny hole omitted)
+        assert.equal(mpCoords[0].length, 2, 'Outer #1 should contain its significant island hole');
+        assert.equal(mpCoords[1].length, 1, 'Outer #2 should have no holes');
+        // Winding order: outer CCW (>0), hole CW (<0)
+        assert.ok(computeRingSignedAreaSqMeters(mpCoords[0][0]) > 0, 'Outer #1 must be CCW');
+        assert.ok(computeRingSignedAreaSqMeters(mpCoords[0][1]) < 0, 'Inner hole must be CW');
+        assert.ok(computeRingSignedAreaSqMeters(mpCoords[1][0]) > 0, 'Outer #2 must be CCW');
+        // Net area ~ (40,000 - 4,900) + 32,400 = 67,500 m²
+        assert.ok(
+          reservoir.areaSqMeters !== undefined && Math.abs(reservoir.areaSqMeters - 67_500) < 500,
+          `Expected net area ~67,500 m², got ${reservoir.areaSqMeters}`
+        );
+
+        // Verify OpenLayers conversion produces a valid MultiPolygon
+        ensureUtm32NOlProjection();
+        const olFeat = regionalFeatureToOlFeature(reservoir);
+        assert.equal(olFeat.getGeometry()?.getType(), 'MultiPolygon');
+
+        // Incomplete forest relation preserves valid outer & records incomplete tag
+        const forest = landWater.find((f) => f.id === 'osm:relation:6002');
+        assert.ok(forest, 'Expected valid outer of incomplete relation osm:relation:6002');
+        assert.equal(forest.geomType, 'Polygon');
+        assert.equal(forest.tags?.incomplete, 'true');
+
+        // Strategic building multipolygon preserves courtyard hole
+        const footprints = store.readDecodedLayerFeatures('strategic_footprints');
+        const hall = footprints.find((f) => f.id === 'osm:relation:6003');
+        assert.ok(hall, 'Expected strategic courtyard building osm:relation:6003');
+        assert.equal(hall.geomType, 'Polygon');
+        const hallRings = hall.coords as [number, number][][];
+        assert.equal(hallRings.length, 2, 'Strategic building should retain courtyard hole');
+        assert.ok(computeRingSignedAreaSqMeters(hallRings[0]) > 0);
+        assert.ok(computeRingSignedAreaSqMeters(hallRings[1]) < 0);
+        assert.ok(
+          hall.areaSqMeters !== undefined && Math.abs(hall.areaSqMeters - 10_800) < 300,
+          `Expected net hall area ~10,800 m², got ${hall.areaSqMeters}`
+        );
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves short connecting transport segments (bridges, rail switches, connectors) and pins shared T-junctions while omitting isolated stubs', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt043-transport-cont-'));
+    try {
+      const osmDbPath = path.join(tmpDir, 'overijssel-cont.sqlite');
+      const outPackPath = path.join(tmpDir, 'twente-pilot-cont.rvmap.sqlite');
+      const db = new DatabaseSync(osmDbPath);
+      try {
+        db.exec(`
+          CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE TABLE nodes (id INTEGER PRIMARY KEY, lon REAL NOT NULL, lat REAL NOT NULL, tags_json TEXT);
+          CREATE VIRTUAL TABLE tagged_node_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+          CREATE TABLE ways (id INTEGER PRIMARY KEY, refs_json TEXT NOT NULL, tags_json TEXT);
+          CREATE VIRTUAL TABLE way_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+          CREATE TABLE relations (id INTEGER PRIMARY KEY, members_json TEXT NOT NULL, tags_json TEXT);
+          CREATE VIRTUAL TABLE relation_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+        `);
+        const insMeta = db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
+        for (const [k, v] of [
+          ['schema_version', OVERIJSSEL_INDEX_SCHEMA_VERSION],
+          ['snapshot_id', OVERIJSSEL_SNAPSHOT_ID],
+          ['snapshot_mode', 'canonical'],
+          ['source_file', 'overijssel-261114.osm.pbf'],
+          ['source_sha256', OVERIJSSEL_PBF_EXPECTED_SHA256],
+          ['osm_timestamp_iso', OVERIJSSEL_OSM_TIMESTAMP_ISO],
+          ['attribution', OVERIJSSEL_ATTRIBUTION],
+          ['node_count', '40'],
+          ['tagged_node_count', '0'],
+          ['way_count', '10'],
+          ['relation_count', '0'],
+          ['bbox_min_lon', '6.65'],
+          ['bbox_max_lon', '7.05'],
+          ['bbox_min_lat', '52.15'],
+          ['bbox_max_lat', '52.38'],
+        ] as const) {
+          insMeta.run(k, v);
+        }
+
+        const insNode = db.prepare('INSERT INTO nodes (id, lon, lat, tags_json) VALUES (?, ?, ?, ?)');
+        const insWay = db.prepare('INSERT INTO ways (id, refs_json, tags_json) VALUES (?, ?, ?)');
+        const insWayRt = db.prepare(
+          'INSERT INTO way_rtree (id, min_lon, max_lon, min_lat, max_lat) VALUES (?, ?, ?, ?, ?)'
+        );
+
+        const baseE = 348_000;
+        const baseN = 5_793_000;
+        const nodesUtm = new Map<number, [number, number]>();
+        const defineNode = (id: number, dx: number, dy: number) => {
+          const e = baseE + dx;
+          const n = baseN + dy;
+          nodesUtm.set(id, [e, n]);
+          const [lon, lat] = utm32NToGeo(e, n);
+          insNode.run(id, lon, lat, null);
+        };
+        const defineWay = (id: number, refs: number[], tags: Record<string, string>) => {
+          let minLon = Infinity;
+          let maxLon = -Infinity;
+          let minLat = Infinity;
+          let maxLat = -Infinity;
+          for (const nid of refs) {
+            const [e, n] = nodesUtm.get(nid)!;
+            const [lon, lat] = utm32NToGeo(e, n);
+            if (lon < minLon) minLon = lon;
+            if (lon > maxLon) maxLon = lon;
+            if (lat < minLat) minLat = lat;
+            if (lat > maxLat) maxLat = lat;
+          }
+          insWay.run(id, JSON.stringify(refs), JSON.stringify(tags));
+          insWayRt.run(id, minLon, maxLon, minLat, maxLat);
+        };
+
+        // 1) Primary road: 450m + 18m bridge + 450m sharing exact nodes 2 & 3
+        defineNode(1, 0, 0);
+        defineNode(2, 450, 0);
+        defineNode(3, 468, 0);
+        defineNode(4, 918, 0);
+        defineWay(7001, [1, 2], { highway: 'primary', ref: 'N35' });
+        defineWay(7002, [2, 3], { highway: 'primary', ref: 'N35', bridge: 'yes' }); // 18m bridge!
+        defineWay(7003, [3, 4], { highway: 'primary', ref: 'N35' });
+
+        // 2) Main rail: 500m + 12m switch + 500m sharing exact nodes 12 & 13
+        defineNode(11, 0, 300);
+        defineNode(12, 500, 300);
+        defineNode(13, 512, 300);
+        defineNode(14, 1012, 300);
+        defineWay(7011, [11, 12], { railway: 'rail', name: 'Mainline West' });
+        defineWay(7012, [12, 13], { railway: 'rail' }); // 12m switch!
+        defineWay(7013, [13, 14], { railway: 'rail', name: 'Mainline East' });
+
+        // 3) Short 25m tertiary connector attached to primary node 2
+        defineNode(21, 450, -25);
+        defineWay(7021, [2, 21], { highway: 'tertiary', name: 'Short Ramp Connector' });
+
+        // 4) Straight-ish primary road with intermediate T-junction node 32 (only 2m off straight line,
+        //    which Douglas-Peucker 10m WOULD drop unless pinned by shared junction!)
+        defineNode(31, 0, 600);
+        defineNode(32, 300, 602);
+        defineNode(33, 600, 600);
+        defineNode(34, 300, 820);
+        defineWay(7031, [31, 32, 33], { highway: 'primary', name: 'Junction Corridor' });
+        defineWay(7032, [32, 34], { highway: 'tertiary', name: 'T-Junction Branch' });
+
+        // 5) Isolated disconnected 20m unclassified stub (MUST be omitted!)
+        defineNode(41, 1200, 1200);
+        defineNode(42, 1220, 1200);
+        defineWay(7041, [41, 42], { highway: 'unclassified', name: 'Disconnected Stub' });
+      } finally {
+        db.close();
+      }
+
+      const built = buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmDbPath,
+        outPath: outPackPath,
+        preset: 'twente-pilot',
+      });
+
+      assert.equal(
+        built.metadata.omittedCounts.isolatedShortTransportOmitted,
+        1,
+        'Isolated 20m disconnected stub should be omitted and counted'
+      );
+
+      const store = new RegionalVectorMapSqliteStore(outPackPath);
+      try {
+        const primary = store.readDecodedLayerFeatures('transport_primary');
+        const secondary = store.readDecodedLayerFeatures('transport_secondary');
+
+        assert.ok(primary.some((f) => f.id === 'osm:way:7002'), '18m primary bridge MUST be kept');
+        assert.ok(primary.some((f) => f.id === 'osm:way:7012'), '12m main rail switch MUST be kept');
+        assert.ok(
+          secondary.some((f) => f.id === 'osm:way:7021'),
+          '25m tertiary connector meeting primary road MUST be kept'
+        );
+        assert.ok(
+          !secondary.some((f) => f.id === 'osm:way:7041'),
+          'Disconnected 20m unclassified stub MUST be omitted'
+        );
+
+        // Verify pinned T-junction intermediate node 32 survived simplification on primary road 7031
+        const corridor = primary.find((f) => f.id === 'osm:way:7031');
+        assert.ok(corridor, 'Expected primary junction corridor 7031');
+        const corridorCoords = corridor.coords as [number, number][];
+        assert.equal(
+          corridorCoords.length,
+          3,
+          'Intermediate T-junction vertex must be pinned and survive Douglas-Peucker simplification'
+        );
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles async detail-layer failures cleanly, recovers on explicit retry, and ignores stale responses after dispose()', async () => {
+    const { metadata, featuresByLayer } = buildSyntheticRegionalVectorMapDataset('twente-pilot');
+    const payloadById = new Map(
+      REGIONAL_VECTOR_LAYER_IDS.map((layerId) => {
+        const { payload, vertexCount } = encodeRegionalLayerPayload({
+          layerId,
+          originEasting: metadata.originEasting,
+          originNorthing: metadata.originNorthing,
+          features: featuresByLayer[layerId],
+        });
+        return [layerId, { payload, vertexCount, featureCount: featuresByLayer[layerId].length }] as const;
+      })
+    );
+    const manifest: RegionalVectorMapManifest = {
+      available: true,
+      sourceKind: 'sqlite_pack',
+      packPath: null,
+      fileSizeBytes: 12345,
+      metadata,
+      layers: REGIONAL_VECTOR_LAYER_IDS.map((layerId) => {
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
+        const info = payloadById.get(layerId)!;
+        return {
+          layerId,
+          label: spec.label,
+          tier: spec.tier,
+          minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
+          maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
+          featureCount: info.featureCount,
+          vertexCount: info.vertexCount,
+          rawBytes: 1024,
+          compressedBytes: 512,
+          sha256: '0'.repeat(64),
+          url: `/api/regional-map/layers/${layerId}`,
+        };
+      }),
+    };
+
+    let secondaryCalls = 0;
+    let shouldFailSecondary = true;
+    let committedIds: string[] = [];
+    let staleResolve: (() => void) | null = null;
+    let footprintsSignalAborted = false;
+
+    const controller = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+      manifest,
+      fetchLayerPayload: async (_url, layerId, signal) => {
+        if (layerId === 'transport_secondary') {
+          secondaryCalls += 1;
+          if (shouldFailSecondary) {
+            throw new Error('Simulated 500 detail layer outage');
+          }
+          return payloadById.get(layerId)!.payload;
+        }
+        if (layerId === 'strategic_footprints') {
+          signal.addEventListener('abort', () => {
+            footprintsSignalAborted = true;
+          });
+          await new Promise<void>((resolve) => {
+            staleResolve = resolve;
+          });
+          return payloadById.get(layerId)!.payload;
+        }
+        return payloadById.get(layerId)!.payload;
+      },
+      convertFeatures: (decoded) => decoded,
+      commitLayer: (layerId) => {
+        committedIds.push(layerId);
+      },
+    });
+
+    // 1. Coalesce concurrent requests + capture failure without unhandled rejection
+    const [o1, o2] = await Promise.all([
+      controller.loadLayer('transport_secondary'),
+      controller.loadLayer('transport_secondary'),
+    ]);
+    assert.equal(secondaryCalls, 1, 'Concurrent callers must coalesce onto a single fetch');
+    assert.equal(o1.status, 'error');
+    assert.equal(o2.status, 'error');
+    assert.equal(controller.getSnapshot().failedLayers.length, 1);
+
+    // 2. Passive zoom triggers MUST NOT retry-storm failed layers
+    await controller.ensureForResolution(20);
+    assert.equal(secondaryCalls, 1, 'Passive zoom must not spam retries on failed layer');
+
+    // 3. Explicit retry recovers cleanly and records timing breakdown
+    shouldFailSecondary = false;
+    const retryOutcomes = await controller.retryFailedLayers();
+    assert.equal(retryOutcomes.length, 1);
+    assert.equal(retryOutcomes[0].status, 'loaded');
+    assert.equal(secondaryCalls, 2);
+    assert.equal(controller.getSnapshot().failedLayers.length, 0);
+    assert.ok(controller.getSnapshot().byLayer.transport_secondary.timing !== null);
+    assert.ok(committedIds.includes('transport_secondary'));
+
+    // 4. Stale async response resolving after dispose() must never mutate active map or state
+    let stateChangesAfterDispose = 0;
+    const controller2 = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+      manifest,
+      fetchLayerPayload: async (_url, layerId, signal) => {
+        if (layerId === 'strategic_footprints') {
+          signal.addEventListener('abort', () => {
+            footprintsSignalAborted = true;
+          });
+          await new Promise<void>((resolve) => {
+            staleResolve = resolve;
+          });
+          return payloadById.get(layerId)!.payload;
+        }
+        return payloadById.get(layerId)!.payload;
+      },
+      convertFeatures: (decoded) => decoded,
+      commitLayer: (layerId) => {
+        committedIds.push(`c2:${layerId}`);
+      },
+      onStateChange: () => {
+        if (controller2.isDisposed()) {
+          stateChangesAfterDispose += 1;
+        }
+      },
+    });
+
+    const pendingTask = controller2.loadLayer('strategic_footprints');
+    controller2.dispose();
+    assert.equal(footprintsSignalAborted, true, 'dispose() must abort in-flight fetch AbortSignal');
+    staleResolve?.();
+    const staleOutcome = await pendingTask;
+    assert.equal(staleOutcome.status, 'aborted');
+    assert.equal(committedIds.includes('c2:strategic_footprints'), false);
+    assert.equal(stateChangesAfterDispose, 0);
+    controller.dispose();
+  });
+
+  it('enforces canonical provenance validation by default and disables automatic synthetic fallback in production', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt043-provenance-'));
+    try {
+      // 1. Synthetic SQLite pack is rejected by default without allowSynthetic: true
+      const synthPath = path.join(tmpDir, 'synthetic.rvmap.sqlite');
+      writeSyntheticRegionalVectorMapPack({ outPath: synthPath, preset: 'twente-pilot', force: true });
+      assert.throws(
+        () => new RegionalVectorMapSqliteStore(synthPath),
+        (err: unknown) =>
+          err instanceof RegionalVectorMapPackError &&
+          err.code === 'RVMAP_SNAPSHOT_MISMATCH' &&
+          /Synthetic regional vector map pack rejected/.test(err.message)
+      );
+      const synthOk = new RegionalVectorMapSqliteStore(synthPath, { allowSynthetic: true });
+      assert.equal(synthOk.getMetadata().snapshotMode, 'synthetic');
+      synthOk.close();
+
+      // 2. Canonical pack passes default strict check, and tampering source_sha256 is rejected
+      const osmDbPath = path.join(tmpDir, 'overijssel.sqlite');
+      const canonPackPath = path.join(tmpDir, 'canonical.rvmap.sqlite');
+      createMinimalCanonicalOsmStore(osmDbPath);
+      buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmDbPath,
+        outPath: canonPackPath,
+        preset: 'twente-pilot',
+      });
+      const canonOk = new RegionalVectorMapSqliteStore(canonPackPath);
+      assert.equal(canonOk.getMetadata().snapshotId, OVERIJSSEL_SNAPSHOT_ID);
+      assert.equal(canonOk.getMetadata().sourceSha256, OVERIJSSEL_PBF_EXPECTED_SHA256);
+      canonOk.close();
+
+      // Tamper indexed source_sha256 column in SQLite -> column/JSON provenance disagreement rejected
+      const tamperPath = path.join(tmpDir, 'tampered.rvmap.sqlite');
+      fs.copyFileSync(canonPackPath, tamperPath);
+      const rawDb = new DatabaseSync(tamperPath);
+      rawDb.prepare("UPDATE metadata SET value = 'deadbeef' WHERE key = 'source_sha256'").run();
+      rawDb.close();
+      assert.throws(
+        () => new RegionalVectorMapSqliteStore(tamperPath),
+        (err: unknown) =>
+          err instanceof RegionalVectorMapPackError && err.code === 'RVMAP_INVALID_SCHEMA'
+      );
+
+      // Tamper both column + metadata_json with wrong canonical hash -> rejected by canonical default check
+      const wrongHashPath = path.join(tmpDir, 'wrong-hash.rvmap.sqlite');
+      fs.copyFileSync(canonPackPath, wrongHashPath);
+      const rawDb2 = new DatabaseSync(wrongHashPath);
+      const metaRow = rawDb2
+        .prepare("SELECT value FROM metadata WHERE key = 'metadata_json'")
+        .get() as { value: string };
+      const parsed = JSON.parse(metaRow.value);
+      parsed.sourceSha256 = '0000000000000000000000000000000000000000000000000000000000000000';
+      rawDb2
+        .prepare("UPDATE metadata SET value = ? WHERE key = 'source_sha256'")
+        .run(parsed.sourceSha256);
+      rawDb2
+        .prepare("UPDATE metadata SET value = ? WHERE key = 'metadata_json'")
+        .run(JSON.stringify(parsed));
+      rawDb2.close();
+      assert.throws(
+        () => new RegionalVectorMapSqliteStore(wrongHashPath),
+        (err: unknown) =>
+          err instanceof RegionalVectorMapPackError && err.code === 'RVMAP_SNAPSHOT_MISMATCH'
+      );
+
+      // Custom non-canonical OSM snapshot pack is rejected by default and accepted with allowCustomSnapshot: true
+      const customPath = path.join(tmpDir, 'custom.rvmap.sqlite');
+      fs.copyFileSync(canonPackPath, customPath);
+      const rawDb3 = new DatabaseSync(customPath);
+      const customMeta = JSON.parse(
+        (rawDb3.prepare("SELECT value FROM metadata WHERE key = 'metadata_json'").get() as { value: string }).value
+      );
+      customMeta.snapshotMode = 'custom';
+      customMeta.snapshotId = 'custom-overijssel-extract';
+      rawDb3.prepare("UPDATE metadata SET value = ? WHERE key = 'snapshot_id'").run(customMeta.snapshotId);
+      rawDb3.prepare("UPDATE metadata SET value = ? WHERE key = 'metadata_json'").run(JSON.stringify(customMeta));
+      rawDb3.close();
+      assert.throws(
+        () => new RegionalVectorMapSqliteStore(customPath),
+        (err: unknown) =>
+          err instanceof RegionalVectorMapPackError &&
+          err.code === 'RVMAP_SNAPSHOT_MISMATCH' &&
+          /Custom non-canonical snapshot/.test(err.message)
+      );
+      const customOk = new RegionalVectorMapSqliteStore(customPath, { allowCustomSnapshot: true });
+      assert.equal(customOk.getMetadata().snapshotMode, 'custom');
+      customOk.close();
+
+      // 3. HTTP fallback policy: disabled automatically in production, opt-in / dev-only in development
+      const invoke = async (handler: (req: any, res: any) => Promise<void>) => {
+        const headers: Record<string, string> = {};
+        let status = 200;
+        let body: any = null;
+        const res = {
+          setHeader: (k: string, v: string) => {
+            headers[k.toLowerCase()] = String(v);
+          },
+          status: (s: number) => {
+            status = s;
+            return res;
+          },
+          json: (j: any) => {
+            body = j;
+            return res;
+          },
+          send: (b: any) => {
+            body = b;
+            return res;
+          },
+        };
+        await handler({ headers: {}, query: {} }, res);
+        return { status, headers, body };
+      };
+
+      const prodCtrl = createRegionalVectorMapHttpHandler({
+        packPath: null,
+        env: { NODE_ENV: 'production' },
+      });
+      try {
+        const res = await invoke(prodCtrl.manifestHandler);
+        assert.equal(res.status, 503, 'Production mode must NOT silently fall back to synthetic map');
+        assert.equal(res.body.code, 'RVMAP_NOT_FOUND');
+      } finally {
+        prodCtrl.close();
+      }
+
+      const devCtrl = createRegionalVectorMapHttpHandler({
+        packPath: null,
+        env: { NODE_ENV: 'development' },
+      });
+      try {
+        const res = await invoke(devCtrl.manifestHandler);
+        assert.equal(res.status, 200, 'Development mode allows clearly labelled synthetic fallback');
+        assert.equal(res.body.sourceKind, 'synthetic_fallback');
+        assert.equal(res.headers['x-rvmap-snapshot-mode'], 'synthetic');
+      } finally {
+        devCtrl.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

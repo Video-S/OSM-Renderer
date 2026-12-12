@@ -18,6 +18,10 @@ import {
   type RegionalVectorLayerStats,
   type RegionalVectorMapMetadata,
 } from '../../world/regionalMap/RegionalVectorMapContract';
+import {
+  OVERIJSSEL_PBF_EXPECTED_SHA256,
+  OVERIJSSEL_SNAPSHOT_ID,
+} from '../osm/overijsselConfig';
 
 export interface StoredRegionalVectorLayerBlob {
   layerId: RegionalVectorLayerId;
@@ -46,9 +50,14 @@ export class RegionalVectorMapPackError extends Error {
 }
 
 export interface RegionalVectorMapOpenOptions {
+  /** Overrides expected snapshot ID (defaults to canonical `OVERIJSSEL_SNAPSHOT_ID` for canonical packs). */
   expectedSnapshotId?: string;
+  /** Overrides expected source SHA-256 (defaults to canonical `OVERIJSSEL_PBF_EXPECTED_SHA256` for canonical packs). */
   expectedSourceSha256?: string;
+  /** Explicit opt-in required to open `snapshotMode: 'synthetic'` packs (default: `false`). */
   allowSynthetic?: boolean;
+  /** Explicit opt-in required to open `snapshotMode: 'custom'` packs (default: `false`). */
+  allowCustomSnapshot?: boolean;
 }
 
 function sha256Buffer(buf: Buffer): string {
@@ -306,12 +315,58 @@ export class RegionalVectorMapSqliteStore {
         );
       }
 
-      if (parsedMeta.snapshotMode === 'synthetic' && options?.allowSynthetic === false) {
+      // Cross-check indexed SQLite metadata columns against metadata_json to detect tampering
+      if (
+        map.get('snapshot_id') !== parsedMeta.snapshotId ||
+        (map.get('source_sha256') ?? '').toLowerCase() !== parsedMeta.sourceSha256.toLowerCase()
+      ) {
         throw new RegionalVectorMapPackError(
-          'Synthetic regional vector map pack rejected when canonical pack is required.',
-          'RVMAP_SNAPSHOT_MISMATCH'
+          'Regional vector map metadata columns disagree with metadata_json provenance.',
+          'RVMAP_INVALID_SCHEMA'
         );
       }
+
+      if (parsedMeta.snapshotMode === 'synthetic') {
+        if (options?.allowSynthetic !== true) {
+          throw new RegionalVectorMapPackError(
+            'Synthetic regional vector map pack rejected unless allowSynthetic=true is explicitly enabled.',
+            'RVMAP_SNAPSHOT_MISMATCH'
+          );
+        }
+      } else if (parsedMeta.snapshotMode === 'custom') {
+        const explicitlyPinned = Boolean(
+          options?.expectedSnapshotId && options?.expectedSourceSha256
+        );
+        if (options?.allowCustomSnapshot !== true && !explicitlyPinned) {
+          throw new RegionalVectorMapPackError(
+            `Custom non-canonical snapshot "${parsedMeta.snapshotId}" rejected unless allowCustomSnapshot=true is explicitly enabled.`,
+            'RVMAP_SNAPSHOT_MISMATCH'
+          );
+        }
+      } else if (parsedMeta.snapshotMode === 'canonical') {
+        const requiredSnapshotId = options?.expectedSnapshotId ?? OVERIJSSEL_SNAPSHOT_ID;
+        const requiredSourceSha = (
+          options?.expectedSourceSha256 ?? OVERIJSSEL_PBF_EXPECTED_SHA256
+        ).toLowerCase();
+        if (parsedMeta.snapshotId !== requiredSnapshotId) {
+          throw new RegionalVectorMapPackError(
+            `Canonical snapshot ID mismatch: expected "${requiredSnapshotId}", found "${parsedMeta.snapshotId}".`,
+            'RVMAP_SNAPSHOT_MISMATCH'
+          );
+        }
+        if (parsedMeta.sourceSha256.toLowerCase() !== requiredSourceSha) {
+          throw new RegionalVectorMapPackError(
+            `Canonical source SHA-256 mismatch: expected "${requiredSourceSha}", found "${parsedMeta.sourceSha256}".`,
+            'RVMAP_SNAPSHOT_MISMATCH'
+          );
+        }
+      } else {
+        throw new RegionalVectorMapPackError(
+          `Unknown snapshotMode "${String(parsedMeta.snapshotMode)}".`,
+          'RVMAP_INVALID_SCHEMA'
+        );
+      }
+
       if (options?.expectedSnapshotId && parsedMeta.snapshotId !== options.expectedSnapshotId) {
         throw new RegionalVectorMapPackError(
           `Snapshot mismatch: expected "${options.expectedSnapshotId}", found "${parsedMeta.snapshotId}".`,

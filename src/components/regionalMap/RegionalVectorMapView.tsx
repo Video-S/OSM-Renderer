@@ -13,6 +13,7 @@ import VectorSource from 'ol/source/Vector.js';
 import { Draw, Modify, defaults as defaultInteractions } from 'ol/interaction.js';
 import ScaleLine from 'ol/control/ScaleLine.js';
 import {
+  AlertTriangle,
   ArrowLeft,
   Compass,
   Crosshair,
@@ -27,6 +28,7 @@ import {
   Pentagon,
   Play,
   Plus,
+  RefreshCw,
   Route,
   ShieldAlert,
   StepForward,
@@ -36,7 +38,6 @@ import {
 import {
   REGIONAL_VECTOR_LAYER_IDS,
   REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
-  decodeRegionalLayerPayload,
   utmToRegionalDestination,
   type EncodedRegionalVectorLayerPayload,
   type RegionalDestinationHandoff,
@@ -44,6 +45,11 @@ import {
   type RegionalVectorLayerId,
   type RegionalVectorMapManifest,
 } from '../../world/regionalMap/RegionalVectorMapContract';
+import {
+  RegionalLayerLifecycleController,
+  type RegionalLayerLifecycleSnapshot,
+  type RegionalLayerTimingBreakdown,
+} from '../../world/regionalMap/RegionalLayerLifecycle';
 import {
   DEFAULT_OVERLAY_VISIBILITY,
   addOperationalRoute,
@@ -88,6 +94,39 @@ export interface SelectedRegionalItem {
   isSyntheticDemo: boolean;
 }
 
+export interface RegionalMemorySample {
+  supported: boolean;
+  usedJsHeapMiB: number | null;
+  totalJsHeapMiB: number | null;
+  jsHeapLimitMiB: number | null;
+}
+
+export interface RegionalContinuousPanMetrics {
+  resolutionMetersPerPx: number;
+  durationMs: number;
+  frameCount: number;
+  frameIntervalsMs: number[];
+  canvasRenderSamplesMs: number[];
+  peakJsHeapUsedMiB: number | null;
+  memoryApiSupported: boolean;
+}
+
+export interface RegionalColdDetailZoomMetrics {
+  startResolutionMetersPerPx: number;
+  endResolutionMetersPerPx: number;
+  totalWallMs: number;
+  frameCount: number;
+  frameIntervalsMs: number[];
+  canvasRenderSamplesMs: number[];
+  layersBefore: RegionalVectorLayerId[];
+  layersAfter: RegionalVectorLayerId[];
+  layersLoadedDuringRun: RegionalVectorLayerId[];
+  layerTimings: Partial<Record<RegionalVectorLayerId, RegionalLayerTimingBreakdown>>;
+  failedLayers: Array<{ layerId: RegionalVectorLayerId; error: string; attempts: number }>;
+  peakJsHeapUsedMiB: number | null;
+  memoryApiSupported: boolean;
+}
+
 export interface RegionalVectorMapDiagnostics {
   ready: boolean;
   sourceKind: 'sqlite_pack' | 'synthetic_fallback' | null;
@@ -98,7 +137,10 @@ export interface RegionalVectorMapDiagnostics {
   manifestLoadMs: number;
   initialOverviewLoadMs: number;
   loadedLayers: RegionalVectorLayerId[];
+  loadingLayers: RegionalVectorLayerId[];
+  failedLayers: Array<{ layerId: RegionalVectorLayerId; error: string; attempts: number }>;
   layerLoadTimesMs: Partial<Record<RegionalVectorLayerId, number>>;
+  layerTimings: Partial<Record<RegionalVectorLayerId, RegionalLayerTimingBreakdown>>;
   loadedFeatureCount: number;
   loadedVertexCount: number;
   totalCompressedBytesLoaded: number;
@@ -111,13 +153,37 @@ export interface RegionalVectorMapDiagnostics {
   syntheticZoneCount: number;
   syntheticIntelCount: number;
   lastDestination: RegionalDestinationHandoff | null;
+  memory: RegionalMemorySample;
 }
 
 interface RegionalVectorMapHarnessApi {
   waitUntilReady: (timeoutMs?: number) => Promise<RegionalVectorMapDiagnostics>;
   getDiagnostics: () => RegionalVectorMapDiagnostics;
-  setView: (centerUtm: [number, number], resolutionMetersPerPx: number) => Promise<void>;
+  getMemorySample: () => RegionalMemorySample;
+  retryFailedLayers: () => Promise<void>;
+  setView: (
+    centerUtm: [number, number],
+    resolutionMetersPerPx: number,
+    options?: { waitForDetailLayers?: boolean }
+  ) => Promise<void>;
+  /** Synchronous Canvas2D renderSync() step cost (isolated from browser rAF pacing). */
   panStep: (dxMeters: number, dyMeters: number) => Promise<number>;
+  /** Continuous requestAnimationFrame pan measurement without forced renderSync(). */
+  runContinuousPan: (options: {
+    centerUtm: [number, number];
+    resolutionMetersPerPx: number;
+    durationMs?: number;
+    radiusMeters?: number;
+    waitForLayersFirst?: boolean;
+  }) => Promise<RegionalContinuousPanMetrics>;
+  /** Continuous rAF zoom from overview to district measuring first-time detail-layer loads + frame pacing. */
+  runContinuousZoomToDetail: (options: {
+    centerUtm: [number, number];
+    startResolutionMetersPerPx: number;
+    endResolutionMetersPerPx: number;
+    durationMs?: number;
+    settleTimeoutMs?: number;
+  }) => Promise<RegionalColdDetailZoomMetrics>;
   pickAtUtm: (utmEasting: number, utmNorthing: number) => {
     pixel: [number, number];
     roundTripUtm: [number, number];
@@ -140,6 +206,32 @@ declare global {
   interface Window {
     __REGIONAL_VECTOR_MAP_HARNESS__?: RegionalVectorMapHarnessApi;
   }
+}
+
+function readBrowserMemorySample(): RegionalMemorySample {
+  const perf = performance as Performance & {
+    memory?: {
+      usedJSHeapSize?: number;
+      totalJSHeapSize?: number;
+      jsHeapSizeLimit?: number;
+    };
+  };
+  const mem = perf.memory;
+  if (!mem || typeof mem.usedJSHeapSize !== 'number') {
+    return {
+      supported: false,
+      usedJsHeapMiB: null,
+      totalJsHeapMiB: null,
+      jsHeapLimitMiB: null,
+    };
+  }
+  const toMiB = (b: number) => Number((b / (1024 * 1024)).toFixed(2));
+  return {
+    supported: true,
+    usedJsHeapMiB: toMiB(mem.usedJSHeapSize),
+    totalJsHeapMiB: typeof mem.totalJSHeapSize === 'number' ? toMiB(mem.totalJSHeapSize) : null,
+    jsHeapLimitMiB: typeof mem.jsHeapSizeLimit === 'number' ? toMiB(mem.jsHeapSizeLimit) : null,
+  };
 }
 
 export interface RegionalVectorMapViewProps {
@@ -185,10 +277,10 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isReady, setIsReady] = useState<boolean>(false);
   const isReadyRef = useRef<boolean>(false);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
 
-  const [loadedLayers, setLoadedLayers] = useState<RegionalVectorLayerId[]>([]);
-  const loadedLayersSetRef = useRef<Set<RegionalVectorLayerId>>(new Set());
-  const inflightLayerPromisesRef = useRef<Map<RegionalVectorLayerId, Promise<void>>>(new Map());
+  const lifecycleRef = useRef<RegionalLayerLifecycleController<Feature<Geometry>[]> | null>(null);
+  const [layerSnapshot, setLayerSnapshot] = useState<RegionalLayerLifecycleSnapshot | null>(null);
 
   const [staticVisibility, setStaticVisibility] = useState<Record<RegionalVectorLayerId, boolean>>({
     extract_boundary: true,
@@ -226,12 +318,12 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
   const perfStatsRef = useRef({
     manifestLoadMs: 0,
     initialOverviewLoadMs: 0,
-    layerLoadTimesMs: {} as Partial<Record<RegionalVectorLayerId, number>>,
-    loadedFeatureCount: 0,
-    loadedVertexCount: 0,
-    totalCompressedBytesLoaded: 0,
     lastRenderMs: 0,
     lastOverlayUpdateMs: 0,
+  });
+  const renderCaptureRef = useRef<{ active: boolean; samples: number[] }>({
+    active: false,
+    samples: [],
   });
 
   const syncOperationalLayersFromState = useCallback(
@@ -360,70 +452,13 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
     perfStatsRef.current.lastOverlayUpdateMs = Number((performance.now() - t0).toFixed(3));
   }, []);
 
-  const loadLayerIfNeeded = useCallback(
-    async (
-      layerId: RegionalVectorLayerId,
-      activeManifest: RegionalVectorMapManifest
-    ): Promise<void> => {
-      if (loadedLayersSetRef.current.has(layerId)) {
-        return;
-      }
-      const existingPromise = inflightLayerPromisesRef.current.get(layerId);
-      if (existingPromise) {
-        return existingPromise;
-      }
-      const entry = activeManifest.layers.find((l) => l.layerId === layerId);
-      if (!entry) return;
+  const handleRetryLayer = useCallback((layerId: RegionalVectorLayerId) => {
+    void lifecycleRef.current?.retryLayer(layerId);
+  }, []);
 
-      const task = (async () => {
-        const t0 = performance.now();
-        try {
-          const res = await fetch(entry.url);
-          if (!res.ok) {
-            throw new Error(`HTTP ${res.status} loading regional layer "${layerId}"`);
-          }
-          const encoded = (await res.json()) as EncodedRegionalVectorLayerPayload;
-          const decoded: RegionalVectorFeature[] = decodeRegionalLayerPayload(encoded);
-          const olFeatures = decoded.map(regionalFeatureToOlFeature);
-
-          const src = staticSourcesRef.current?.[layerId];
-          if (src) {
-            src.clear(true);
-            src.addFeatures(olFeatures);
-          }
-
-          const elapsedMs = Number((performance.now() - t0).toFixed(2));
-          loadedLayersSetRef.current.add(layerId);
-          perfStatsRef.current.layerLoadTimesMs[layerId] = elapsedMs;
-          perfStatsRef.current.loadedFeatureCount += entry.featureCount;
-          perfStatsRef.current.loadedVertexCount += entry.vertexCount;
-          perfStatsRef.current.totalCompressedBytesLoaded += entry.compressedBytes;
-          setLoadedLayers(Array.from(loadedLayersSetRef.current));
-        } finally {
-          inflightLayerPromisesRef.current.delete(layerId);
-        }
-      })();
-
-      inflightLayerPromisesRef.current.set(layerId, task);
-      return task;
-    },
-    []
-  );
-
-  const ensureDetailLayersForResolution = useCallback(
-    (resolution: number, activeManifest: RegionalVectorMapManifest) => {
-      for (const layerId of REGIONAL_VECTOR_LAYER_IDS) {
-        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
-        if (
-          spec.maxResolutionMetersPerPx === null ||
-          resolution <= spec.maxResolutionMetersPerPx
-        ) {
-          void loadLayerIfNeeded(layerId, activeManifest);
-        }
-      }
-    },
-    [loadLayerIfNeeded]
-  );
+  const handleRetryFailedLayers = useCallback(() => {
+    void lifecycleRef.current?.retryFailedLayers();
+  }, []);
 
   const setDestinationMarker = useCallback(
     (
@@ -661,11 +696,25 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
     [setDestinationMarker]
   );
 
-  // Initialize OpenLayers map, load offline manifest & overview layers
+  // Initialize OpenLayers map, load offline manifest & overview layers (session-scoped lifecycle)
   useEffect(() => {
     let disposed = false;
+    const manifestAbortController = new AbortController();
     const container = mapContainerRef.current;
     if (!container) return;
+
+    setLoadError(null);
+    setIsReady(false);
+    isReadyRef.current = false;
+    setManifest(null);
+    manifestRef.current = null;
+    setLayerSnapshot(null);
+    perfStatsRef.current = {
+      manifestLoadMs: 0,
+      initialOverviewLoadMs: 0,
+      lastRenderMs: 0,
+      lastOverlayUpdateMs: 0,
+    };
 
     const utmProjection = ensureUtm32NOlProjection();
 
@@ -856,12 +905,20 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
     modifyZonesInteractionRef.current = modifyZones;
 
     let renderStartMs = 0;
-    extractLayer.on('prerender', () => {
-      renderStartMs = performance.now();
-    });
+    const markRenderStart = () => {
+      if (renderStartMs === 0) {
+        renderStartMs = performance.now();
+      }
+    };
+    landWaterLayer.on('prerender', markRenderStart);
+    extractLayer.on('prerender', markRenderStart);
     map.on('postrender', () => {
       if (renderStartMs > 0) {
-        perfStatsRef.current.lastRenderMs = Number((performance.now() - renderStartMs).toFixed(3));
+        const renderMs = Number((performance.now() - renderStartMs).toFixed(3));
+        perfStatsRef.current.lastRenderMs = renderMs;
+        if (renderCaptureRef.current.active) {
+          renderCaptureRef.current.samples.push(renderMs);
+        }
         renderStartMs = 0;
       }
     });
@@ -887,27 +944,55 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       const res = map.getView().getResolution();
       if (typeof res === 'number' && Number.isFinite(res)) {
         setViewResolution(res);
-        if (manifestRef.current) {
-          ensureDetailLayersForResolution(res, manifestRef.current);
+        const controller = lifecycleRef.current;
+        if (controller && !controller.isDisposed()) {
+          void controller.ensureForResolution(res);
         }
       }
     });
 
-    // Fetch offline manifest and initial overview layers
+    // Fetch offline manifest and initial overview layers with explicit abort & session isolation
     (async () => {
       try {
         const tManifest0 = performance.now();
-        const res = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/manifest`);
+        const res = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/manifest`, {
+          signal: manifestAbortController.signal,
+        });
         if (!res.ok) {
           const text = await res.text();
           throw new Error(`Manifest HTTP ${res.status}: ${text}`);
         }
         const loadedManifest = (await res.json()) as RegionalVectorMapManifest;
-        if (disposed) return;
+        if (disposed || manifestAbortController.signal.aborted) return;
 
         perfStatsRef.current.manifestLoadMs = Number((performance.now() - tManifest0).toFixed(2));
         manifestRef.current = loadedManifest;
         setManifest(loadedManifest);
+
+        const controller = new RegionalLayerLifecycleController<Feature<Geometry>[]>({
+          manifest: loadedManifest,
+          fetchLayerPayload: async (url, layerId, signal) => {
+            const layerRes = await fetch(url, { signal });
+            if (!layerRes.ok) {
+              throw new Error(`HTTP ${layerRes.status} loading regional layer "${layerId}"`);
+            }
+            return (await layerRes.json()) as EncodedRegionalVectorLayerPayload;
+          },
+          convertFeatures: (decoded) => decoded.map(regionalFeatureToOlFeature),
+          commitLayer: (layerId, olFeatures) => {
+            const src = staticSources[layerId];
+            if (!src) return;
+            src.clear(true);
+            src.addFeatures(olFeatures);
+          },
+          onStateChange: (snapshot) => {
+            if (!disposed) {
+              setLayerSnapshot(snapshot);
+            }
+          },
+        });
+        lifecycleRef.current = controller;
+        setLayerSnapshot(controller.getSnapshot());
 
         // Fit map view cleanly to the region's UTM bounds
         const b = loadedManifest.metadata.utmBounds;
@@ -931,15 +1016,23 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         setOverlayState(initialOverlays);
         syncOperationalLayersFromState(initialOverlays);
 
-        // Load overview layers in parallel (awaiting any in-flight fetches triggered by resolution change)
+        // Load overview layers in parallel (all errors captured explicitly per layer; never unhandled)
         const overviewIds: RegionalVectorLayerId[] = [
           'extract_boundary',
           'land_water_overview',
           'transport_primary',
           'settlements_major',
         ];
-        await Promise.all(overviewIds.map((id) => loadLayerIfNeeded(id, loadedManifest)));
-        if (disposed) return;
+        const outcomes = await Promise.all(overviewIds.map((id) => controller.loadLayer(id)));
+        if (disposed || controller.isDisposed()) return;
+
+        const failedOverview = outcomes.filter((o) => o.status === 'error');
+        if (failedOverview.length === overviewIds.length) {
+          setLoadError(
+            failedOverview[0]?.error ?? 'All regional overview layers failed to load.'
+          );
+          return;
+        }
 
         perfStatsRef.current.initialOverviewLoadMs = Number((performance.now() - tOv0).toFixed(2));
         isReadyRef.current = true;
@@ -947,9 +1040,11 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
 
         // Also trigger any detail layers already visible at initial resolution
         const currentRes = map.getView().getResolution() ?? 42;
-        ensureDetailLayersForResolution(currentRes, loadedManifest);
+        void controller.ensureForResolution(currentRes);
       } catch (err) {
-        if (!disposed) {
+        const isAbort =
+          err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError';
+        if (!disposed && !isAbort) {
           setLoadError(err instanceof Error ? err.message : String(err));
         }
       }
@@ -957,15 +1052,17 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
 
     return () => {
       disposed = true;
+      manifestAbortController.abort();
+      lifecycleRef.current?.dispose();
+      lifecycleRef.current = null;
       isReadyRef.current = false;
       map.setTarget(undefined);
       olMapRef.current = null;
     };
   }, [
     apiBaseUrl,
-    ensureDetailLayersForResolution,
     inspectHitAtCoordinate,
-    loadLayerIfNeeded,
+    reloadNonce,
     syncOperationalLayersFromState,
   ]);
 
@@ -1086,6 +1183,18 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       const center = view?.getCenter() ?? [0, 0];
       const m = manifestRef.current;
       const ov = overlayStateRef.current;
+      const snap = lifecycleRef.current?.getSnapshot();
+      const layerLoadTimesMs: Partial<Record<RegionalVectorLayerId, number>> = {};
+      const layerTimings: Partial<Record<RegionalVectorLayerId, RegionalLayerTimingBreakdown>> = {};
+      if (snap) {
+        for (const id of REGIONAL_VECTOR_LAYER_IDS) {
+          const timing = snap.byLayer[id]?.timing;
+          if (timing) {
+            layerLoadTimesMs[id] = timing.totalMs;
+            layerTimings[id] = timing;
+          }
+        }
+      }
       return {
         ready: isReadyRef.current,
         sourceKind: m?.sourceKind ?? null,
@@ -1095,11 +1204,14 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         fileSizeBytes: m?.fileSizeBytes ?? 0,
         manifestLoadMs: perfStatsRef.current.manifestLoadMs,
         initialOverviewLoadMs: perfStatsRef.current.initialOverviewLoadMs,
-        loadedLayers: Array.from(loadedLayersSetRef.current),
-        layerLoadTimesMs: { ...perfStatsRef.current.layerLoadTimesMs },
-        loadedFeatureCount: perfStatsRef.current.loadedFeatureCount,
-        loadedVertexCount: perfStatsRef.current.loadedVertexCount,
-        totalCompressedBytesLoaded: perfStatsRef.current.totalCompressedBytesLoaded,
+        loadedLayers: snap?.loadedLayers ?? [],
+        loadingLayers: snap?.loadingLayers ?? [],
+        failedLayers: snap?.failedLayers ?? [],
+        layerLoadTimesMs,
+        layerTimings,
+        loadedFeatureCount: snap?.loadedFeatureCount ?? 0,
+        loadedVertexCount: snap?.loadedVertexCount ?? 0,
+        totalCompressedBytesLoaded: snap?.totalCompressedBytesLoaded ?? 0,
         currentResolutionMetersPerPx: view?.getResolution() ?? 0,
         currentCenterUtm: [center[0], center[1]],
         lastRenderMs: perfStatsRef.current.lastRenderMs,
@@ -1109,11 +1221,12 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         syntheticZoneCount: ov?.zones.length ?? 0,
         syntheticIntelCount: ov?.intelSectors.length ?? 0,
         lastDestination: lastDestinationRef.current,
+        memory: readBrowserMemorySample(),
       };
     };
 
-    const waitNextFrame = (): Promise<void> =>
-      new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    const waitNextFrame = (): Promise<number> =>
+      new Promise((resolve) => requestAnimationFrame((ts) => resolve(ts)));
 
     window.__REGIONAL_VECTOR_MAP_HARNESS__ = {
       waitUntilReady: async (timeoutMs = 15_000) => {
@@ -1125,19 +1238,24 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         return buildDiagnostics();
       },
       getDiagnostics: buildDiagnostics,
-      setView: async (centerUtm, resolutionMetersPerPx) => {
+      getMemorySample: readBrowserMemorySample,
+      retryFailedLayers: async () => {
+        const controller = lifecycleRef.current;
+        if (!controller || controller.isDisposed()) return;
+        await controller.retryFailedLayers();
+        olMapRef.current?.renderSync();
+        await waitNextFrame();
+      },
+      setView: async (centerUtm, resolutionMetersPerPx, options) => {
         const map = olMapRef.current;
         if (!map) return;
         map.getView().setCenter(centerUtm);
         map.getView().setResolution(resolutionMetersPerPx);
         map.renderSync();
-        if (manifestRef.current) {
-          ensureDetailLayersForResolution(resolutionMetersPerPx, manifestRef.current);
-          // Wait for any triggered detail layer fetches to settle
-          const inflight = Array.from(inflightLayerPromisesRef.current.values());
-          if (inflight.length > 0) {
-            await Promise.all(inflight);
-          }
+        const controller = lifecycleRef.current;
+        if (controller && !controller.isDisposed() && options?.waitForDetailLayers !== false) {
+          await controller.ensureForResolution(resolutionMetersPerPx);
+          await controller.waitForInflight();
         }
         map.renderSync();
         await waitNextFrame();
@@ -1153,6 +1271,180 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         const elapsed = performance.now() - t0;
         await waitNextFrame();
         return Number(elapsed.toFixed(3));
+      },
+      runContinuousPan: async (options) => {
+        const map = olMapRef.current;
+        if (!map) {
+          return {
+            resolutionMetersPerPx: options.resolutionMetersPerPx,
+            durationMs: 0,
+            frameCount: 0,
+            frameIntervalsMs: [],
+            canvasRenderSamplesMs: [],
+            peakJsHeapUsedMiB: null,
+            memoryApiSupported: false,
+          };
+        }
+        const durationMs = Math.max(300, options.durationMs ?? 1_200);
+        const radiusMeters = options.radiusMeters ?? options.resolutionMetersPerPx * 40;
+        const view = map.getView();
+        view.setCenter(options.centerUtm);
+        view.setResolution(options.resolutionMetersPerPx);
+        const controller = lifecycleRef.current;
+        if (controller && !controller.isDisposed() && options.waitForLayersFirst !== false) {
+          await controller.ensureForResolution(options.resolutionMetersPerPx);
+          await controller.waitForInflight();
+        }
+        await waitNextFrame();
+        await waitNextFrame();
+
+        renderCaptureRef.current = { active: true, samples: [] };
+        const frameIntervalsMs: number[] = [];
+        let peakMem: number | null = null;
+        let memSupported = false;
+        const recordMem = () => {
+          const m = readBrowserMemorySample();
+          if (m.supported && m.usedJsHeapMiB !== null) {
+            memSupported = true;
+            peakMem = peakMem === null ? m.usedJsHeapMiB : Math.max(peakMem, m.usedJsHeapMiB);
+          }
+        };
+        recordMem();
+
+        const startTs = await waitNextFrame();
+        let prevTs = startTs;
+        let lastTs = startTs;
+        while (lastTs - startTs < durationMs) {
+          const progress = Math.min(1, (lastTs - startTs) / durationMs);
+          const angle = progress * Math.PI * 2;
+          view.setCenter([
+            options.centerUtm[0] + Math.cos(angle) * radiusMeters,
+            options.centerUtm[1] + Math.sin(angle) * radiusMeters * 0.7,
+          ]);
+          const nextTs = await waitNextFrame();
+          frameIntervalsMs.push(Number((nextTs - prevTs).toFixed(3)));
+          prevTs = nextTs;
+          lastTs = nextTs;
+          recordMem();
+        }
+        renderCaptureRef.current.active = false;
+
+        return {
+          resolutionMetersPerPx: options.resolutionMetersPerPx,
+          durationMs: Number((lastTs - startTs).toFixed(2)),
+          frameCount: frameIntervalsMs.length,
+          frameIntervalsMs,
+          canvasRenderSamplesMs: [...renderCaptureRef.current.samples],
+          peakJsHeapUsedMiB: peakMem,
+          memoryApiSupported: memSupported,
+        };
+      },
+      runContinuousZoomToDetail: async (options) => {
+        const map = olMapRef.current;
+        const controller = lifecycleRef.current;
+        if (!map || !controller) {
+          return {
+            startResolutionMetersPerPx: options.startResolutionMetersPerPx,
+            endResolutionMetersPerPx: options.endResolutionMetersPerPx,
+            totalWallMs: 0,
+            frameCount: 0,
+            frameIntervalsMs: [],
+            canvasRenderSamplesMs: [],
+            layersBefore: [],
+            layersAfter: [],
+            layersLoadedDuringRun: [],
+            layerTimings: {},
+            failedLayers: [],
+            peakJsHeapUsedMiB: null,
+            memoryApiSupported: false,
+          };
+        }
+
+        const durationMs = Math.max(300, options.durationMs ?? 1_000);
+        const settleTimeoutMs = Math.max(2_000, options.settleTimeoutMs ?? 10_000);
+        const view = map.getView();
+        view.setCenter(options.centerUtm);
+        view.setResolution(options.startResolutionMetersPerPx);
+        await waitNextFrame();
+        await waitNextFrame();
+
+        const beforeSnap = controller.getSnapshot();
+        const layersBefore = [...beforeSnap.loadedLayers];
+        const beforeSet = new Set(layersBefore);
+
+        renderCaptureRef.current = { active: true, samples: [] };
+        const frameIntervalsMs: number[] = [];
+        let peakMem: number | null = null;
+        let memSupported = false;
+        const recordMem = () => {
+          const m = readBrowserMemorySample();
+          if (m.supported && m.usedJsHeapMiB !== null) {
+            memSupported = true;
+            peakMem = peakMem === null ? m.usedJsHeapMiB : Math.max(peakMem, m.usedJsHeapMiB);
+          }
+        };
+        recordMem();
+
+        const logStart = Math.log(options.startResolutionMetersPerPx);
+        const logEnd = Math.log(options.endResolutionMetersPerPx);
+
+        const wallStart = performance.now();
+        const startTs = await waitNextFrame();
+        let prevTs = startTs;
+        let lastTs = startTs;
+
+        // Smooth exponential rAF zoom-in from overview to district without forcing renderSync()
+        while (lastTs - startTs < durationMs) {
+          const t = Math.min(1, (lastTs - startTs) / durationMs);
+          const res = Math.exp(logStart + (logEnd - logStart) * t);
+          view.setResolution(res);
+          const nextTs = await waitNextFrame();
+          frameIntervalsMs.push(Number((nextTs - prevTs).toFixed(3)));
+          prevTs = nextTs;
+          lastTs = nextTs;
+          recordMem();
+        }
+        view.setResolution(options.endResolutionMetersPerPx);
+
+        // Keep capturing rAF intervals while newly triggered detail layers finish decoding/committing/rendering
+        const settleDeadline = performance.now() + settleTimeoutMs;
+        let settleFramesRemaining = 4;
+        while (performance.now() < settleDeadline) {
+          const nextTs = await waitNextFrame();
+          frameIntervalsMs.push(Number((nextTs - prevTs).toFixed(3)));
+          prevTs = nextTs;
+          recordMem();
+          if (!controller.hasInflightLoads()) {
+            settleFramesRemaining -= 1;
+            if (settleFramesRemaining <= 0) break;
+          }
+        }
+        renderCaptureRef.current.active = false;
+        const totalWallMs = Number((performance.now() - wallStart).toFixed(2));
+
+        const afterSnap = controller.getSnapshot();
+        const layersLoadedDuringRun = afterSnap.loadedLayers.filter((id) => !beforeSet.has(id));
+        const layerTimings: Partial<Record<RegionalVectorLayerId, RegionalLayerTimingBreakdown>> = {};
+        for (const id of REGIONAL_VECTOR_LAYER_IDS) {
+          const timing = afterSnap.byLayer[id]?.timing;
+          if (timing) layerTimings[id] = timing;
+        }
+
+        return {
+          startResolutionMetersPerPx: options.startResolutionMetersPerPx,
+          endResolutionMetersPerPx: options.endResolutionMetersPerPx,
+          totalWallMs,
+          frameCount: frameIntervalsMs.length,
+          frameIntervalsMs,
+          canvasRenderSamplesMs: [...renderCaptureRef.current.samples],
+          layersBefore,
+          layersAfter: [...afterSnap.loadedLayers],
+          layersLoadedDuringRun,
+          layerTimings,
+          failedLayers: afterSnap.failedLayers,
+          peakJsHeapUsedMiB: peakMem,
+          memoryApiSupported: memSupported,
+        };
       },
       pickAtUtm: (utmEasting, utmNorthing) => {
         const map = olMapRef.current;
@@ -1213,7 +1505,7 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         const nextUnits: SyntheticMovingUnit[] = [];
         for (let i = 0; i < clamped; i++) {
           const template = baseUnits[i % baseUnits.length];
-          const frac = ((i * 0.137) % 1);
+          const frac = (i * 0.137) % 1;
           const dist = template.corridorLengthMeters * frac;
           nextUnits.push({
             ...template,
@@ -1237,7 +1529,7 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
     return () => {
       delete window.__REGIONAL_VECTOR_MAP_HARNESS__;
     };
-  }, [ensureDetailLayersForResolution, inspectHitAtCoordinate, syncMovingUnitsFast]);
+  }, [inspectHitAtCoordinate, syncMovingUnitsFast]);
 
   const handleZoomBy = (factor: number) => {
     const view = olMapRef.current?.getView();
@@ -1326,12 +1618,26 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-4">
           {/* Dataset Provenance */}
           <section className="space-y-1.5 border-b border-slate-800/80 pb-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Geographic Source
               </span>
-              <span className="text-[10px] font-mono tabular-nums text-slate-300 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800">
-                {manifest?.sourceKind === 'sqlite_pack' ? 'RVMAP1 SQLite' : 'Synthetic Fixture'}
+              <span
+                className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded border ${
+                  manifest?.metadata.snapshotMode === 'canonical'
+                    ? 'text-emerald-300 bg-emerald-950/50 border-emerald-700/60'
+                    : manifest?.metadata.snapshotMode === 'custom'
+                      ? 'text-sky-300 bg-sky-950/50 border-sky-700/60'
+                      : 'text-amber-300 bg-amber-950/50 border-amber-700/60'
+                }`}
+              >
+                {manifest?.metadata.snapshotMode === 'canonical'
+                  ? 'Canonical OSM'
+                  : manifest?.metadata.snapshotMode === 'custom'
+                    ? 'Custom OSM'
+                    : manifest?.sourceKind === 'sqlite_pack'
+                      ? 'Synthetic Pack'
+                      : 'Dev Synthetic'}
               </span>
             </div>
             {manifest ? (
@@ -1350,11 +1656,22 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
                 </dd>
                 <dt className="text-slate-400">Detail Tiers</dt>
                 <dd className="text-slate-200 font-mono tabular-nums text-right">
-                  {loadedLayers.length} / {REGIONAL_VECTOR_LAYER_IDS.length} loaded
+                  {layerSnapshot?.loadedLayers.length ?? 0} / {REGIONAL_VECTOR_LAYER_IDS.length} loaded
                 </dd>
               </dl>
             ) : loadError ? (
-              <p className="text-xs text-red-400">{loadError}</p>
+              <div className="space-y-2 rounded border border-red-800/70 bg-red-950/40 p-2">
+                <p className="text-[11px] text-red-300 leading-snug break-words">{loadError}</p>
+                <button
+                  type="button"
+                  data-testid="btn-retry-manifest"
+                  onClick={() => setReloadNonce((n) => n + 1)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-red-700/70 bg-red-900/50 hover:bg-red-900 text-[11px] font-medium text-red-100 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry Map Load
+                </button>
+              </div>
             ) : (
               <p className="text-xs text-slate-400">Loading offline manifest...</p>
             )}
@@ -1578,39 +1895,93 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
 
           {/* Static Geography Layers */}
           <section className="space-y-1.5">
-            <div className="flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-slate-400" />
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Static OSM Geography
-              </span>
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-slate-400" />
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Static OSM Geography
+                </span>
+              </div>
+              {layerSnapshot && layerSnapshot.failedLayers.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="btn-retry-failed-layers"
+                  onClick={handleRetryFailedLayers}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-red-700/70 bg-red-950/60 hover:bg-red-900/60 text-[10px] font-medium text-red-200 cursor-pointer"
+                >
+                  <RefreshCw className="w-2.5 h-2.5" />
+                  Retry ({layerSnapshot.failedLayers.length})
+                </button>
+              )}
             </div>
+            {layerSnapshot && layerSnapshot.failedLayers.length > 0 && (
+              <div
+                data-testid="regional-layer-error-banner"
+                className="rounded border border-red-800/70 bg-red-950/40 px-2 py-1.5 text-[11px] text-red-200 flex items-start gap-1.5"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
+                <span className="leading-snug">
+                  {layerSnapshot.failedLayers.length} detail layer
+                  {layerSnapshot.failedLayers.length > 1 ? 's' : ''} failed to load. Zooming will
+                  not spam retries; click Retry to recover.
+                </span>
+              </div>
+            )}
             <div className="space-y-1">
               {STATIC_LAYER_TOGGLES.map((layer) => {
                 const visible = staticVisibility[layer.id];
-                const isLoaded = loadedLayers.includes(layer.id);
+                const entry = layerSnapshot?.byLayer[layer.id];
+                const status = entry?.status ?? 'idle';
                 const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layer.id];
                 return (
-                  <button
-                    key={layer.id}
-                    type="button"
-                    onClick={() =>
-                      setStaticVisibility((prev) => ({ ...prev, [layer.id]: !prev[layer.id] }))
-                    }
-                    className={`w-full flex items-center justify-between px-2.5 py-1 rounded border text-[11px] cursor-pointer transition ${
-                      visible
-                        ? 'bg-slate-900/80 border-slate-800 text-slate-200'
-                        : 'bg-slate-950 border-slate-900 text-slate-500'
-                    }`}
-                  >
-                    <span className="truncate">{layer.label}</span>
-                    <span className="text-[10px] font-mono text-slate-400 shrink-0 ml-2">
-                      {!visible
-                        ? 'Hidden'
-                        : isLoaded
-                          ? spec.tier
-                          : `<= ${spec.maxResolutionMetersPerPx} m/px`}
-                    </span>
-                  </button>
+                  <div key={layer.id} className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStaticVisibility((prev) => ({ ...prev, [layer.id]: !prev[layer.id] }))
+                      }
+                      className={`flex-1 min-w-0 flex items-center justify-between px-2.5 py-1 rounded border text-[11px] cursor-pointer transition ${
+                        status === 'error'
+                          ? 'bg-red-950/30 border-red-800/70 text-red-200'
+                          : visible
+                            ? 'bg-slate-900/80 border-slate-800 text-slate-200'
+                            : 'bg-slate-950 border-slate-900 text-slate-500'
+                      }`}
+                    >
+                      <span className="truncate">{layer.label}</span>
+                      <span
+                        className={`text-[10px] font-mono shrink-0 ml-2 ${
+                          status === 'error'
+                            ? 'text-red-300'
+                            : status === 'loading'
+                              ? 'text-cyan-300'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {!visible
+                          ? 'Hidden'
+                          : status === 'error'
+                            ? 'Error'
+                            : status === 'loading'
+                              ? 'Loading...'
+                              : status === 'loaded'
+                                ? spec.tier
+                                : `<= ${spec.maxResolutionMetersPerPx} m/px`}
+                      </span>
+                    </button>
+                    {status === 'error' && (
+                      <button
+                        type="button"
+                        data-testid={`btn-retry-layer-${layer.id}`}
+                        onClick={() => handleRetryLayer(layer.id)}
+                        title={entry?.error ?? `Retry loading ${layer.label}`}
+                        aria-label={`Retry loading ${layer.label}`}
+                        className="p-1.5 rounded border border-red-800/70 bg-red-950/50 hover:bg-red-900/60 text-red-200 cursor-pointer shrink-0"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>

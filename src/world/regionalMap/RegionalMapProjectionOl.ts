@@ -2,6 +2,7 @@ import Feature from 'ol/Feature.js';
 import Point from 'ol/geom/Point.js';
 import LineString from 'ol/geom/LineString.js';
 import Polygon from 'ol/geom/Polygon.js';
+import MultiPolygon from 'ol/geom/MultiPolygon.js';
 import type Geometry from 'ol/geom/Geometry.js';
 import { addCoordinateTransforms, addProjection, get as getProjection } from 'ol/proj.js';
 import Projection from 'ol/proj/Projection.js';
@@ -58,8 +59,10 @@ export function regionalFeatureToOlFeature(
     geometry = new Point(feat.coords as [number, number]);
   } else if (feat.geomType === 'LineString') {
     geometry = new LineString(feat.coords as [number, number][]);
-  } else {
+  } else if (feat.geomType === 'Polygon') {
     geometry = new Polygon(feat.coords as [number, number][][]);
+  } else {
+    geometry = new MultiPolygon(feat.coords as [number, number][][][]);
   }
 
   const olFeature = new Feature<Geometry>({ geometry });

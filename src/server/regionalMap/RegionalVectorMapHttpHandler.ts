@@ -46,16 +46,33 @@ export function resolveRegionalVectorMapPath(
   return { packPath: null, explicitOverride: false };
 }
 
+const TRUTHY_ENV_FLAGS = new Set(['1', 'true', 'yes', 'on']);
+
+function isEnvFlagEnabled(val: string | undefined): boolean {
+  return Boolean(val && TRUTHY_ENV_FLAGS.has(val.trim().toLowerCase()));
+}
+
 export interface RegionalVectorMapHttpHandlerOptions {
   /** Explicit `.rvmap.sqlite` path; if omitted, resolves via env/auto-discovery. */
   packPath?: string | null;
-  /** If true (default when no explicit override), serves a clearly labelled synthetic Twente fixture when no `.rvmap.sqlite` exists yet. */
+  /**
+   * Whether to serve an in-memory synthetic Twente fixture when no `.rvmap.sqlite` is found.
+   * Defaults to `true` ONLY in non-production (`NODE_ENV !== 'production'`) with no explicit pack override;
+   * outside development (`NODE_ENV === 'production'`), defaults to `false` unless
+   * `OVERIJSSEL_REGIONAL_VECTOR_MAP_ALLOW_SYNTHETIC=true` is explicitly configured.
+   */
   allowSyntheticFallback?: boolean;
+  /** Explicit opt-in required to open `snapshotMode: 'synthetic'` SQLite packs (default: env flag or `false`). */
+  allowSyntheticPack?: boolean;
+  /** Explicit opt-in required to open `snapshotMode: 'custom'` SQLite packs (default: env flag or `false`). */
+  allowCustomSnapshot?: boolean;
   /** Base API URL advertised in manifest layer entries. */
   apiBaseUrl?: string;
-  /** Optional snapshot identity enforcement for canonical packs. */
+  /** Optional snapshot identity enforcement for canonical packs (defaults to canonical Overijssel snapshot). */
   expectedSnapshotId?: string;
   expectedSourceSha256?: string;
+  /** Optional process environment override for deterministic testing. */
+  env?: NodeJS.ProcessEnv;
 }
 
 interface SyntheticRuntimeCache {
@@ -150,6 +167,11 @@ export function createRegionalVectorMapHttpHandler(
   layerHandler: (req: Request, res: Response) => Promise<void>;
   close: () => void;
 } {
+  const env = options?.env ?? process.env;
+  const isProduction = (env.NODE_ENV ?? '').trim().toLowerCase() === 'production';
+  const envAllowSynthetic = isEnvFlagEnabled(env.OVERIJSSEL_REGIONAL_VECTOR_MAP_ALLOW_SYNTHETIC);
+  const envAllowCustom = isEnvFlagEnabled(env.OVERIJSSEL_ALLOW_CUSTOM_SNAPSHOT);
+
   const apiBaseUrl = options?.apiBaseUrl ?? '/api/regional-map';
   const resolvedConfig =
     options?.packPath !== undefined
@@ -157,10 +179,14 @@ export function createRegionalVectorMapHttpHandler(
           packPath: options.packPath ? path.resolve(options.packPath) : null,
           explicitOverride: Boolean(options.packPath),
         }
-      : resolveRegionalVectorMapPath();
+      : resolveRegionalVectorMapPath(env);
 
+  // Automatic synthetic fallback is restricted to development unless explicitly opted in
   const allowSyntheticFallback =
-    options?.allowSyntheticFallback ?? !resolvedConfig.explicitOverride;
+    options?.allowSyntheticFallback ??
+    (!resolvedConfig.explicitOverride && (!isProduction || envAllowSynthetic));
+  const allowSyntheticPack = options?.allowSyntheticPack ?? envAllowSynthetic;
+  const allowCustomSnapshot = options?.allowCustomSnapshot ?? envAllowCustom;
 
   let openStore: RegionalVectorMapSqliteStore | null = null;
   let syntheticCache: SyntheticRuntimeCache | null = null;
@@ -192,7 +218,8 @@ export function createRegionalVectorMapHttpHandler(
         openStore = new RegionalVectorMapSqliteStore(candidatePath, {
           expectedSnapshotId: options?.expectedSnapshotId,
           expectedSourceSha256: options?.expectedSourceSha256,
-          allowSynthetic: true,
+          allowSynthetic: allowSyntheticPack,
+          allowCustomSnapshot,
         });
         return { kind: 'sqlite', store: openStore };
       }
@@ -206,7 +233,9 @@ export function createRegionalVectorMapHttpHandler(
 
     if (!allowSyntheticFallback) {
       throw new RegionalVectorMapPackError(
-        'No regional vector map pack (.rvmap.sqlite) found. Run "npm run osm:build-regional-map" first.',
+        isProduction
+          ? 'No canonical regional vector map pack (.rvmap.sqlite) configured or found (synthetic fallback is disabled in production). Run "npm run osm:build-regional-map" and configure OVERIJSSEL_REGIONAL_VECTOR_MAP_PATH.'
+          : 'No regional vector map pack (.rvmap.sqlite) found. Run "npm run osm:build-regional-map" first.',
         'RVMAP_NOT_FOUND'
       );
     }
@@ -250,7 +279,9 @@ export function createRegionalVectorMapHttpHandler(
       res.setHeader('X-RVMAP-Format', RVMAP_FORMAT_ID);
       res.setHeader('X-RVMAP-Schema-Version', RVMAP_SCHEMA_VERSION);
       res.setHeader('X-RVMAP-Source-Kind', manifest.sourceKind);
+      res.setHeader('X-RVMAP-Snapshot-Mode', manifest.metadata.snapshotMode);
       res.setHeader('X-OSM-Snapshot-Id', manifest.metadata.snapshotId);
+      res.setHeader('X-OSM-Source-Sha256', manifest.metadata.sourceSha256);
       res.status(200).json(manifest);
     } catch (err) {
       sendUnavailable(res, err);
@@ -280,6 +311,8 @@ export function createRegionalVectorMapHttpHandler(
       let rawBuf: Buffer | null = null;
       let sha256: string;
       let snapshotId: string;
+      let snapshotMode: string;
+      let sourceSha256: string;
       let sourceKind: string;
 
       if (source.kind === 'sqlite') {
@@ -291,9 +324,12 @@ export function createRegionalVectorMapHttpHandler(
           });
           return;
         }
+        const meta = source.store.getMetadata();
         compressedBuf = blob.compressedPayload;
         sha256 = blob.sha256;
-        snapshotId = source.store.getMetadata().snapshotId;
+        snapshotId = meta.snapshotId;
+        snapshotMode = meta.snapshotMode;
+        sourceSha256 = meta.sourceSha256;
         sourceKind = 'sqlite_pack';
       } else {
         const cBuf = source.cache.compressedByLayer.get(layerId);
@@ -306,10 +342,13 @@ export function createRegionalVectorMapHttpHandler(
           });
           return;
         }
+        const meta = source.cache.manifest.metadata;
         compressedBuf = cBuf;
         rawBuf = rBuf;
         sha256 = digest;
-        snapshotId = source.cache.manifest.metadata.snapshotId;
+        snapshotId = meta.snapshotId;
+        snapshotMode = meta.snapshotMode;
+        sourceSha256 = meta.sourceSha256;
         sourceKind = 'synthetic_fallback';
       }
 
@@ -318,7 +357,9 @@ export function createRegionalVectorMapHttpHandler(
       res.setHeader('ETag', `"${sha256}"`);
       res.setHeader('X-RVMAP-Format', RVMAP_FORMAT_ID);
       res.setHeader('X-RVMAP-Source-Kind', sourceKind);
+      res.setHeader('X-RVMAP-Snapshot-Mode', snapshotMode);
       res.setHeader('X-OSM-Snapshot-Id', snapshotId);
+      res.setHeader('X-OSM-Source-Sha256', sourceSha256);
       res.setHeader('Vary', 'Accept-Encoding');
 
       if (wantsDeflate) {

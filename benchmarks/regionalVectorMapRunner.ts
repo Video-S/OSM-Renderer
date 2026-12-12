@@ -26,20 +26,64 @@ import { RegionalVectorMapSqliteStore } from '../src/server/regionalMap/Regional
 import { geoToUtm32N } from '../src/world/tiling/RegionalProjection';
 import { isPointInOverijssel } from '../src/server/osm/overijsselBoundary';
 import type { RegionalMosaicPresetId } from '../src/world/tiling/RegionalMosaicPlan';
-import type { RegionalVectorMapDiagnostics } from '../src/components/regionalMap/RegionalVectorMapView';
+import type {
+  RegionalColdDetailZoomMetrics,
+  RegionalContinuousPanMetrics,
+  RegionalMemorySample,
+  RegionalVectorMapDiagnostics,
+} from '../src/components/regionalMap/RegionalVectorMapView';
+import type { RegionalLayerTimingBreakdown } from '../src/world/regionalMap/RegionalLayerLifecycle';
 
 export interface RegionalVectorMapBenchmarkCli {
   packPath: string | null;
   synthetic: boolean;
+  allowSyntheticPack: boolean;
+  allowCustomSnapshot: boolean;
   preset: RegionalMosaicPresetId;
   viewportWidth: number;
   viewportHeight: number;
   panStepsPerScale: number;
+  continuousPanDurationMs: number;
+  coldZoomDurationMs: number;
   overlaySteps: number;
   stressUnitCount: number;
   gpuBackend: ChromiumGpuBackend;
   outputPath: string;
   markdownPath: string;
+}
+
+export interface FrameIntervalSummary {
+  sampleCount: number;
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  maxMs: number;
+  framesOver16_7ms: number;
+  framesOver33_3ms: number;
+}
+
+export interface CanvasRenderCostSummary {
+  sampleCount: number;
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  maxMs: number;
+}
+
+export interface RegionalColdDetailZoomResult {
+  startResolutionMetersPerPx: number;
+  endResolutionMetersPerPx: number;
+  totalWallMs: number;
+  layersBefore: string[];
+  layersAfter: string[];
+  layersLoadedDuringRun: string[];
+  failedLayers: Array<{ layerId: string; error: string; attempts: number }>;
+  rafFramePacing: FrameIntervalSummary;
+  asyncCanvasRenderCost: CanvasRenderCostSummary;
+  layerTimings: Record<string, RegionalLayerTimingBreakdown>;
+  peakJsHeapUsedMiB: number | null;
 }
 
 export interface RegionalScalePanResult {
@@ -48,12 +92,13 @@ export interface RegionalScalePanResult {
   loadedLayersAfterZoom: string[];
   loadedFeatureCount: number;
   loadedVertexCount: number;
-  panStepCount: number;
-  panAvgMs: number;
-  panP50Ms: number;
-  panP95Ms: number;
-  panP99Ms: number;
-  panMaxMs: number;
+  /** Actual browser rAF frame intervals during continuous smooth panning (no forced renderSync). */
+  continuousPanRafPacing: FrameIntervalSummary;
+  /** Asynchronous Canvas2D prerender->postrender durations observed during continuous panning. */
+  continuousPanCanvasRender: CanvasRenderCostSummary;
+  /** Isolated synchronous Canvas2D renderSync() step cost (CPU draw time, not frame pacing). */
+  syncRenderStepCost: CanvasRenderCostSummary;
+  peakJsHeapUsedMiB: number | null;
 }
 
 export interface RegionalCoordinateRoundTripFixtureResult {
@@ -91,6 +136,7 @@ export interface RegionalVectorMapBenchmarkReport {
     regionId: string;
     snapshotId: string;
     snapshotMode: string;
+    sourceSha256: string;
     fileSizeBytes: number;
     fileSizeKiB: number;
     totalFeatures: number;
@@ -112,8 +158,18 @@ export interface RegionalVectorMapBenchmarkReport {
     pageLoadToReadyMs: number;
     manifestLoadMs: number;
     initialOverviewLoadMs: number;
+    overviewLayerTimings: Record<string, RegionalLayerTimingBreakdown>;
     jsHeapUsedMiB: number | null;
   };
+  memory: {
+    supported: boolean;
+    postOverviewLoadMiB: number | null;
+    postColdDetailZoomMiB: number | null;
+    postContinuousPanMiB: number | null;
+    postOverlayStressMiB: number | null;
+    peakJsHeapUsedMiB: number | null;
+  };
+  coldDetailZoom: RegionalColdDetailZoomResult;
   panZoomScales: RegionalScalePanResult[];
   coordinateRoundTrip: {
     maxUtmErrorMeters: number;
@@ -141,7 +197,9 @@ export interface RegionalVectorMapBenchmarkReport {
       zeroExternalMapRequests: boolean;
       zeroPageErrors: boolean;
       packIntegrityValid: boolean;
+      coldDetailLayersTriggered: boolean;
       allDetailTiersLoadedOnZoom: boolean;
+      zeroFailedDetailLayers: boolean;
       coordinateRoundTripPassed: boolean;
     };
     reasons: string[];
@@ -158,10 +216,14 @@ export function parseRegionalVectorMapBenchmarkCli(
     env.npm_config_pack?.trim() ||
     null;
   let synthetic = packPath === null;
+  let allowSyntheticPack = false;
+  let allowCustomSnapshot = env.OVERIJSSEL_ALLOW_CUSTOM_SNAPSHOT === '1';
   let preset: RegionalMosaicPresetId = 'twente-full';
   let viewportWidth = 1280;
   let viewportHeight = 720;
   let panStepsPerScale = 18;
+  let continuousPanDurationMs = 1_200;
+  let coldZoomDurationMs = 1_000;
   let overlaySteps = 45;
   let stressUnitCount = 60;
   let gpuBackend: ChromiumGpuBackend = parseChromiumGpuBackend(
@@ -203,7 +265,12 @@ export function parseRegionalVectorMapBenchmarkCli(
       i = res.nextIdx;
     } else if (arg === '--synthetic') {
       synthetic = true;
+      allowSyntheticPack = true;
       packPath = null;
+    } else if (arg === '--allow-synthetic') {
+      allowSyntheticPack = true;
+    } else if (arg === '--allow-custom-snapshot') {
+      allowCustomSnapshot = true;
     } else if (arg === '--preset' || arg.startsWith('--preset=')) {
       const res = readVal(i, '--preset');
       if (res.value === 'twente-pilot' || res.value === 'twente-full') {
@@ -227,6 +294,11 @@ export function parseRegionalVectorMapBenchmarkCli(
       const n = Number(res.value);
       if (Number.isFinite(n) && n >= 4) panStepsPerScale = Math.round(n);
       i = res.nextIdx;
+    } else if (arg === '--pan-duration-ms' || arg.startsWith('--pan-duration-ms=')) {
+      const res = readVal(i, '--pan-duration-ms');
+      const n = Number(res.value);
+      if (Number.isFinite(n) && n >= 300) continuousPanDurationMs = Math.round(n);
+      i = res.nextIdx;
     } else if (arg === '--stress-units' || arg.startsWith('--stress-units=')) {
       const res = readVal(i, '--stress-units');
       const n = Number(res.value);
@@ -246,6 +318,8 @@ export function parseRegionalVectorMapBenchmarkCli(
       i = res.nextIdx;
     } else if (arg === '--quick') {
       panStepsPerScale = 8;
+      continuousPanDurationMs = 600;
+      coldZoomDurationMs = 500;
       overlaySteps = 20;
     }
   }
@@ -253,15 +327,60 @@ export function parseRegionalVectorMapBenchmarkCli(
   return {
     packPath,
     synthetic,
+    allowSyntheticPack: synthetic || allowSyntheticPack,
+    allowCustomSnapshot,
     preset,
     viewportWidth,
     viewportHeight,
     panStepsPerScale,
+    continuousPanDurationMs,
+    coldZoomDurationMs,
     overlaySteps,
     stressUnitCount,
     gpuBackend,
     outputPath,
     markdownPath,
+  };
+}
+
+function summarizeFrameIntervals(samples: readonly number[]): FrameIntervalSummary {
+  if (samples.length === 0) {
+    return {
+      sampleCount: 0,
+      avgMs: 0,
+      p50Ms: 0,
+      p95Ms: 0,
+      p99Ms: 0,
+      maxMs: 0,
+      framesOver16_7ms: 0,
+      framesOver33_3ms: 0,
+    };
+  }
+  const stats = computeSampleStatistics(samples);
+  return {
+    sampleCount: samples.length,
+    avgMs: Number(stats.mean.toFixed(2)),
+    p50Ms: Number(stats.median.toFixed(2)),
+    p95Ms: Number(stats.p95.toFixed(2)),
+    p99Ms: Number(stats.p99.toFixed(2)),
+    maxMs: Number(stats.max.toFixed(2)),
+    framesOver16_7ms: samples.filter((ms) => ms > 16.7).length,
+    framesOver33_3ms: samples.filter((ms) => ms > 33.3).length,
+  };
+}
+
+function summarizeCanvasRenderCost(samples: readonly number[]): CanvasRenderCostSummary {
+  if (samples.length === 0) {
+    return { sampleCount: 0, avgMs: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0 };
+  }
+  const stats = computeSampleStatistics(samples);
+  return {
+    sampleCount: samples.length,
+    avgMs: Number(stats.mean.toFixed(2)),
+    p50Ms: Number(stats.median.toFixed(2)),
+    p95Ms: Number(stats.p95.toFixed(2)),
+    p99Ms: Number(stats.p99.toFixed(2)),
+    maxMs: Number(stats.max.toFixed(2)),
   };
 }
 
@@ -291,18 +410,58 @@ export function renderRegionalVectorMapMarkdown(
     );
   }
   lines.push('');
-  lines.push('## Startup & Pan/Zoom Responsiveness');
+  lines.push('## Startup & Memory Milestones');
   lines.push('');
   lines.push(`- **Page Load → Overview Ready:** ${report.startup.pageLoadToReadyMs.toFixed(1)} ms (manifest ${report.startup.manifestLoadMs.toFixed(1)} ms, overview layers ${report.startup.initialOverviewLoadMs.toFixed(1)} ms)`);
-  if (report.startup.jsHeapUsedMiB !== null) {
-    lines.push(`- **JS Heap Used (Post-Load):** ${report.startup.jsHeapUsedMiB.toFixed(1)} MiB`);
+  if (report.memory.supported) {
+    lines.push(
+      `- **JS Heap Memory (Chromium \`performance.memory\`):** Post-Overview ${report.memory.postOverviewLoadMiB?.toFixed(1) ?? 'n/a'} MiB · Post-Cold-Zoom ${report.memory.postColdDetailZoomMiB?.toFixed(1) ?? 'n/a'} MiB · Post-Pan ${report.memory.postContinuousPanMiB?.toFixed(1) ?? 'n/a'} MiB · Post-Overlay-Stress ${report.memory.postOverlayStressMiB?.toFixed(1) ?? 'n/a'} MiB · **Peak Observed: ${report.memory.peakJsHeapUsedMiB?.toFixed(1) ?? 'n/a'} MiB**`
+    );
+  } else {
+    lines.push('- **JS Heap Memory:** `performance.memory` not exposed by browser engine.');
   }
   lines.push('');
-  lines.push('| Scale | Res (m/px) | Loaded Layers | Features | Vertices | Pan Avg (ms) | Pan P95 (ms) | Pan Max (ms) |');
-  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  lines.push('## Cold Zoom-In & First-Time Detail Layer Loading');
+  lines.push('');
+  const cz = report.coldDetailZoom;
+  lines.push(
+    `- **Transition:** ${cz.startResolutionMetersPerPx} → ${cz.endResolutionMetersPerPx} m/px over ${cz.totalWallMs.toFixed(1)} ms wall (${cz.rafFramePacing.sampleCount} rAF frames)`
+  );
+  lines.push(
+    `- **Actual rAF Frame Pacing:** Avg ${cz.rafFramePacing.avgMs.toFixed(2)} ms · P50 ${cz.rafFramePacing.p50Ms.toFixed(2)} ms · P95 ${cz.rafFramePacing.p95Ms.toFixed(2)} ms · Max ${cz.rafFramePacing.maxMs.toFixed(2)} ms (frames > 16.7 ms: ${cz.rafFramePacing.framesOver16_7ms}, > 33.3 ms: ${cz.rafFramePacing.framesOver33_3ms})`
+  );
+  lines.push(
+    `- **Async Canvas2D Render Duration:** Avg ${cz.asyncCanvasRenderCost.avgMs.toFixed(2)} ms · P95 ${cz.asyncCanvasRenderCost.p95Ms.toFixed(2)} ms · Max ${cz.asyncCanvasRenderCost.maxMs.toFixed(2)} ms`
+  );
+  lines.push(
+    `- **Detail Layers Loaded Cold During Zoom:** ${cz.layersLoadedDuringRun.length > 0 ? cz.layersLoadedDuringRun.map((l) => `\`${l}\``).join(', ') : 'none'}`
+  );
+  lines.push('');
+  lines.push('| Layer | Fetch (ms) | Decode (ms) | OL Convert (ms) | Commit (ms) | Total (ms) | Features |');
+  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const [layerId, timing] of Object.entries(cz.layerTimings)) {
+    lines.push(
+      `| \`${layerId}\` | ${timing.fetchMs.toFixed(2)} | ${timing.decodeMs.toFixed(2)} | ${timing.convertMs.toFixed(2)} | ${timing.commitMs.toFixed(2)} | ${timing.totalMs.toFixed(2)} | ${timing.featureCount.toLocaleString()} |`
+    );
+  }
+  lines.push('');
+  lines.push('## Continuous `rAF` Pan Frame Pacing (Steady State)');
+  lines.push('');
+  lines.push('| Scale | Res (m/px) | Layers | Features | rAF Frames | rAF Avg (ms) | rAF P95 (ms) | rAF Max (ms) | >16.7 ms | >33.3 ms | Async Canvas2D P95 (ms) |');
+  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const s of report.panZoomScales) {
     lines.push(
-      `| ${s.scaleId} | ${s.resolutionMetersPerPx} | ${s.loadedLayersAfterZoom.length} | ${s.loadedFeatureCount.toLocaleString()} | ${s.loadedVertexCount.toLocaleString()} | ${s.panAvgMs.toFixed(2)} | ${s.panP95Ms.toFixed(2)} | ${s.panMaxMs.toFixed(2)} |`
+      `| ${s.scaleId} | ${s.resolutionMetersPerPx} | ${s.loadedLayersAfterZoom.length} | ${s.loadedFeatureCount.toLocaleString()} | ${s.continuousPanRafPacing.sampleCount} | ${s.continuousPanRafPacing.avgMs.toFixed(2)} | ${s.continuousPanRafPacing.p95Ms.toFixed(2)} | ${s.continuousPanRafPacing.maxMs.toFixed(2)} | ${s.continuousPanRafPacing.framesOver16_7ms} | ${s.continuousPanRafPacing.framesOver33_3ms} | ${s.continuousPanCanvasRender.p95Ms.toFixed(2)} |`
+    );
+  }
+  lines.push('');
+  lines.push('## Synchronous Canvas2D `renderSync()` Cost (Isolated CPU Draw Time)');
+  lines.push('');
+  lines.push('| Scale | Res (m/px) | Steps | Sync Avg (ms) | Sync P50 (ms) | Sync P95 (ms) | Sync Max (ms) |');
+  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const s of report.panZoomScales) {
+    lines.push(
+      `| ${s.scaleId} | ${s.resolutionMetersPerPx} | ${s.syncRenderStepCost.sampleCount} | ${s.syncRenderStepCost.avgMs.toFixed(2)} | ${s.syncRenderStepCost.p50Ms.toFixed(2)} | ${s.syncRenderStepCost.p95Ms.toFixed(2)} | ${s.syncRenderStepCost.maxMs.toFixed(2)} |`
     );
   }
   lines.push('');
@@ -349,7 +508,10 @@ export async function runRegionalVectorMapBenchmark(
     });
   }
 
-  const verifyStore = new RegionalVectorMapSqliteStore(activePackPath, { allowSynthetic: true });
+  const verifyStore = new RegionalVectorMapSqliteStore(activePackPath, {
+    allowSynthetic: cli.allowSyntheticPack,
+    allowCustomSnapshot: cli.allowCustomSnapshot,
+  });
   const packIntegrity = verifyStore.verifyAllLayersIntegrity();
   const packMeta = verifyStore.getMetadata();
   const packLayers = verifyStore.listManifestLayers('/api/regional-map');
@@ -360,6 +522,8 @@ export async function runRegionalVectorMapBenchmark(
   const regionalController = createRegionalVectorMapHttpHandler({
     packPath: activePackPath,
     allowSyntheticFallback: false,
+    allowSyntheticPack: packMeta.snapshotMode === 'synthetic',
+    allowCustomSnapshot: packMeta.snapshotMode === 'custom',
   });
   app.get('/api/regional-map/manifest', regionalController.manifestHandler);
   app.get('/api/regional-map/layers/:layerId', regionalController.layerHandler);
@@ -441,36 +605,99 @@ export async function runRegionalVectorMapBenchmark(
     })) as RegionalVectorMapDiagnostics;
     const pageLoadToReadyMs = Number((performance.now() - tNav0).toFixed(2));
 
-    const jsHeapUsedMiB = await page.evaluate(() => {
-      const mem = (performance as any).memory;
-      return mem && typeof mem.usedJSHeapSize === 'number'
-        ? Number((mem.usedJSHeapSize / (1024 * 1024)).toFixed(2))
-        : null;
-    });
+    let peakJsHeapUsedMiB: number | null = null;
+    let memoryApiSupported = false;
+    const recordMemory = (val: number | null, supported: boolean) => {
+      if (supported) memoryApiSupported = true;
+      if (val !== null) {
+        peakJsHeapUsedMiB = peakJsHeapUsedMiB === null ? val : Math.max(peakJsHeapUsedMiB, val);
+      }
+    };
+    const readPageMemory = async (): Promise<RegionalMemorySample> => {
+      const m = (await page.evaluate(() =>
+        (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.getMemorySample()
+      )) as RegionalMemorySample;
+      recordMemory(m.usedJsHeapMiB, m.supported);
+      return m;
+    };
 
-    // Pan/zoom responsiveness across 3 representative scales
+    const memPostOverview = await readPageMemory();
+    const overviewLayerTimings = { ...(readyDiag.layerTimings ?? {}) };
+
     const centerE = (packMeta.utmBounds.minEasting + packMeta.utmBounds.maxEasting) * 0.5;
     const centerN = (packMeta.utmBounds.minNorthing + packMeta.utmBounds.maxNorthing) * 0.5;
+
+    // 1. Cold continuous rAF zoom from overview (42 m/px) to district (5 m/px):
+    //    Measures first-time asynchronous detail-layer fetch + decode + OL feature conversion + commit
+    //    alongside actual browser rAF frame pacing.
+    const coldZoomRaw = (await page.evaluate(
+      async ({ cx, cy, durationMs }) =>
+        await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.runContinuousZoomToDetail({
+          centerUtm: [cx, cy],
+          startResolutionMetersPerPx: 42,
+          endResolutionMetersPerPx: 5,
+          durationMs,
+        }),
+      { cx: centerE, cy: centerN, durationMs: cli.coldZoomDurationMs }
+    )) as RegionalColdDetailZoomMetrics;
+    recordMemory(coldZoomRaw.peakJsHeapUsedMiB, coldZoomRaw.memoryApiSupported);
+    const memPostColdZoom = await readPageMemory();
+
+    const coldDetailZoom: RegionalColdDetailZoomResult = {
+      startResolutionMetersPerPx: coldZoomRaw.startResolutionMetersPerPx,
+      endResolutionMetersPerPx: coldZoomRaw.endResolutionMetersPerPx,
+      totalWallMs: coldZoomRaw.totalWallMs,
+      layersBefore: coldZoomRaw.layersBefore,
+      layersAfter: coldZoomRaw.layersAfter,
+      layersLoadedDuringRun: coldZoomRaw.layersLoadedDuringRun,
+      failedLayers: coldZoomRaw.failedLayers,
+      rafFramePacing: summarizeFrameIntervals(coldZoomRaw.frameIntervalsMs),
+      asyncCanvasRenderCost: summarizeCanvasRenderCost(coldZoomRaw.canvasRenderSamplesMs),
+      layerTimings: coldZoomRaw.layerTimings as Record<string, RegionalLayerTimingBreakdown>,
+      peakJsHeapUsedMiB: coldZoomRaw.peakJsHeapUsedMiB,
+    };
+
+    // 2. Steady-state per-scale continuous rAF pan frame pacing AND isolated synchronous renderSync cost
     const scaleDefs: Array<{
       scaleId: 'overview' | 'regional' | 'district';
       resolutionMetersPerPx: number;
       stepMeters: number;
+      orbitRadiusMeters: number;
     }> = [
-      { scaleId: 'overview', resolutionMetersPerPx: 42, stepMeters: 1_800 },
-      { scaleId: 'regional', resolutionMetersPerPx: 16, stepMeters: 750 },
-      { scaleId: 'district', resolutionMetersPerPx: 5, stepMeters: 280 },
+      { scaleId: 'overview', resolutionMetersPerPx: 42, stepMeters: 1_800, orbitRadiusMeters: 3_200 },
+      { scaleId: 'regional', resolutionMetersPerPx: 16, stepMeters: 750, orbitRadiusMeters: 1_400 },
+      { scaleId: 'district', resolutionMetersPerPx: 5, stepMeters: 280, orbitRadiusMeters: 550 },
     ];
 
     const panZoomScales: RegionalScalePanResult[] = [];
     for (const s of scaleDefs) {
+      const continuousRaw = (await page.evaluate(
+        async ({ cx, cy, res, durationMs, radiusMeters }) =>
+          await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.runContinuousPan({
+            centerUtm: [cx, cy],
+            resolutionMetersPerPx: res,
+            durationMs,
+            radiusMeters,
+            waitForLayersFirst: true,
+          }),
+        {
+          cx: centerE,
+          cy: centerN,
+          res: s.resolutionMetersPerPx,
+          durationMs: cli.continuousPanDurationMs,
+          radiusMeters: s.orbitRadiusMeters,
+        }
+      )) as RegionalContinuousPanMetrics;
+      recordMemory(continuousRaw.peakJsHeapUsedMiB, continuousRaw.memoryApiSupported);
+
+      // Isolated synchronous Canvas2D renderSync() step measurement for comparison
       await page.evaluate(
         async ({ cx, cy, res }) => {
           await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setView([cx, cy], res);
         },
         { cx: centerE, cy: centerN, res: s.resolutionMetersPerPx }
       );
-
-      const samples: number[] = [];
+      const syncSamples: number[] = [];
       for (let i = 0; i < cli.panStepsPerScale; i++) {
         const angle = (i / cli.panStepsPerScale) * Math.PI * 2;
         const dx = Math.cos(angle) * s.stepMeters;
@@ -481,13 +708,13 @@ export async function runRegionalVectorMapBenchmark(
           },
           { dxm: dx, dym: dy }
         )) as number;
-        samples.push(ms);
+        syncSamples.push(ms);
       }
 
       const diagAfter = (await page.evaluate(() =>
         (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.getDiagnostics()
       )) as RegionalVectorMapDiagnostics;
-      const stats = computeSampleStatistics(samples);
+      recordMemory(diagAfter.memory.usedJsHeapMiB, diagAfter.memory.supported);
 
       panZoomScales.push({
         scaleId: s.scaleId,
@@ -495,16 +722,15 @@ export async function runRegionalVectorMapBenchmark(
         loadedLayersAfterZoom: diagAfter.loadedLayers,
         loadedFeatureCount: diagAfter.loadedFeatureCount,
         loadedVertexCount: diagAfter.loadedVertexCount,
-        panStepCount: samples.length,
-        panAvgMs: stats.mean,
-        panP50Ms: stats.median,
-        panP95Ms: stats.p95,
-        panP99Ms: stats.p99,
-        panMaxMs: stats.max,
+        continuousPanRafPacing: summarizeFrameIntervals(continuousRaw.frameIntervalsMs),
+        continuousPanCanvasRender: summarizeCanvasRenderCost(continuousRaw.canvasRenderSamplesMs),
+        syncRenderStepCost: summarizeCanvasRenderCost(syncSamples),
+        peakJsHeapUsedMiB: continuousRaw.peakJsHeapUsedMiB,
       });
     }
+    const memPostPan = await readPageMemory();
 
-    // Coordinate round-trip verification at regional scale
+    // 3. Coordinate round-trip verification at regional scale
     await page.evaluate(
       async ({ cx, cy }) => {
         await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setView([cx, cy], 32);
@@ -520,7 +746,6 @@ export async function runRegionalVectorMapBenchmark(
       { name: 'East Extract Border (DE)', lon: 7.065, lat: 52.295 },
     ];
 
-    // Tolerance accounts for sub-pixel CSS pixel quantization at 32 m/px (<= 0.05 m with float pixels)
     const coordToleranceMeters = 0.25;
     const fixtureResults: RegionalCoordinateRoundTripFixtureResult[] = [];
     let maxUtmErrorMeters = 0;
@@ -554,7 +779,7 @@ export async function runRegionalVectorMapBenchmark(
       });
     }
 
-    // Dynamic synthetic operational overlay benchmark (baseline + stressed unit count)
+    // 4. Dynamic synthetic operational overlay benchmark (baseline + stressed unit count)
     const baselineOverlay = (await page.evaluate(
       (steps) => (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.stepSyntheticOverlays(1.0, steps),
       cli.overlaySteps
@@ -570,8 +795,21 @@ export async function runRegionalVectorMapBenchmark(
       cli.overlaySteps
     )) as { avgStepMs: number; maxStepMs: number; unitCount: number };
 
+    const memPostOverlays = await readPageMemory();
+
+    const finalDiag = (await page.evaluate(() =>
+      (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.getDiagnostics()
+    )) as RegionalVectorMapDiagnostics;
+
+    const detailLayerIds = ['transport_secondary', 'settlements_minor', 'strategic_footprints'] as const;
+    const expectedColdLayers = detailLayerIds.filter((id) => !coldDetailZoom.layersBefore.includes(id));
+    const coldDetailLayersTriggered =
+      expectedColdLayers.length > 0 &&
+      expectedColdLayers.every((id) => coldDetailZoom.layersLoadedDuringRun.includes(id));
     const allDetailTiersLoadedOnZoom =
       (panZoomScales[panZoomScales.length - 1]?.loadedLayersAfterZoom.length ?? 0) === 7;
+    const zeroFailedDetailLayers =
+      coldDetailZoom.failedLayers.length === 0 && finalDiag.failedLayers.length === 0;
     const coordinateRoundTripPassed = fixtureResults.every((f) => f.passed);
     const zeroExternalMapRequests = externalMapRequestsAttempted.length === 0;
     const zeroPageErrors = pageErrors.length === 0;
@@ -582,7 +820,13 @@ export async function runRegionalVectorMapBenchmark(
     }
     if (!zeroPageErrors) reasons.push(`Page errors observed: ${pageErrors.join(' | ')}`);
     if (!packIntegrity.valid) reasons.push(`Pack integrity failed: ${packIntegrity.errors.join('; ')}`);
+    if (!coldDetailLayersTriggered) {
+      reasons.push(
+        `Cold zoom did not trigger all 3 detail layers on demand (loaded during run: ${coldDetailZoom.layersLoadedDuringRun.join(', ')})`
+      );
+    }
     if (!allDetailTiersLoadedOnZoom) reasons.push('Not all 7 regional detail layers loaded upon zooming to district scale');
+    if (!zeroFailedDetailLayers) reasons.push('One or more regional layers reported load failures');
     if (!coordinateRoundTripPassed) reasons.push(`Coordinate round-trip exceeded ${coordToleranceMeters} m tolerance`);
 
     const report: RegionalVectorMapBenchmarkReport = {
@@ -605,6 +849,7 @@ export async function runRegionalVectorMapBenchmark(
         regionId: packMeta.regionId,
         snapshotId: packMeta.snapshotId,
         snapshotMode: packMeta.snapshotMode,
+        sourceSha256: packMeta.sourceSha256,
         fileSizeBytes: packFileSizeBytes,
         fileSizeKiB: Number((packFileSizeBytes / 1024).toFixed(2)),
         totalFeatures: packMeta.totalFeatures,
@@ -629,8 +874,18 @@ export async function runRegionalVectorMapBenchmark(
         pageLoadToReadyMs,
         manifestLoadMs: readyDiag.manifestLoadMs,
         initialOverviewLoadMs: readyDiag.initialOverviewLoadMs,
-        jsHeapUsedMiB,
+        overviewLayerTimings: overviewLayerTimings as Record<string, RegionalLayerTimingBreakdown>,
+        jsHeapUsedMiB: memPostOverview.usedJsHeapMiB,
       },
+      memory: {
+        supported: memoryApiSupported,
+        postOverviewLoadMiB: memPostOverview.usedJsHeapMiB,
+        postColdDetailZoomMiB: memPostColdZoom.usedJsHeapMiB,
+        postContinuousPanMiB: memPostPan.usedJsHeapMiB,
+        postOverlayStressMiB: memPostOverlays.usedJsHeapMiB,
+        peakJsHeapUsedMiB,
+      },
+      coldDetailZoom,
       panZoomScales,
       coordinateRoundTrip: {
         maxUtmErrorMeters: Number(maxUtmErrorMeters.toFixed(5)),
@@ -658,7 +913,9 @@ export async function runRegionalVectorMapBenchmark(
           zeroExternalMapRequests,
           zeroPageErrors,
           packIntegrityValid: packIntegrity.valid,
+          coldDetailLayersTriggered,
           allDetailTiersLoadedOnZoom,
+          zeroFailedDetailLayers,
           coordinateRoundTripPassed,
         },
         reasons,
@@ -694,9 +951,10 @@ if (isMain) {
         `[bench:regional-map] Status=${report.validation.status.toUpperCase()} | ` +
           `Pack=${report.packageMetrics.fileSizeKiB} KiB | ` +
           `Ready=${report.startup.pageLoadToReadyMs} ms | ` +
-          `OverviewPanP95=${report.panZoomScales[0]?.panP95Ms.toFixed(2)} ms | ` +
-          `DistrictPanP95=${report.panZoomScales[2]?.panP95Ms.toFixed(2)} ms | ` +
-          `Overlay(${report.dynamicOverlays.stressedUnits.unitCount}u)Avg=${report.dynamicOverlays.stressedUnits.avgStepMs.toFixed(2)} ms`
+          `ColdZoomRafP95=${report.coldDetailZoom.rafFramePacing.p95Ms.toFixed(2)} ms | ` +
+          `DistrictPanRafP95=${report.panZoomScales[2]?.continuousPanRafPacing.p95Ms.toFixed(2)} ms | ` +
+          `DistrictSyncP95=${report.panZoomScales[2]?.syncRenderStepCost.p95Ms.toFixed(2)} ms | ` +
+          `PeakHeap=${report.memory.peakJsHeapUsedMiB !== null ? `${report.memory.peakJsHeapUsedMiB.toFixed(1)} MiB` : 'n/a'}`
       );
       console.log(`[bench:regional-map] JSON: ${cli.outputPath}`);
       console.log(`[bench:regional-map] Markdown: ${cli.markdownPath}`);

@@ -19,8 +19,8 @@ import { formatTileId, type GeoBBox, type UtmBox2D } from '../tiling/TileGrid';
  *   visual display simplification remains independent of future authoritative navigation graphs.
  */
 export const RVMAP_FORMAT_ID = 'RVMAP1';
-export const RVMAP_SCHEMA_VERSION = '1.0.0';
-export const RVMAP_BUILDER_VERSION = '1.0.0-tkt043';
+export const RVMAP_SCHEMA_VERSION = '1.1.0';
+export const RVMAP_BUILDER_VERSION = '1.1.0-tkt043';
 
 /** Decimeter quantization factor (10 units per meter -> <= 0.1 m quantization error). */
 export const RVMAP_COORDINATE_SCALE = 10;
@@ -42,7 +42,7 @@ export type RegionalVectorLayerId =
 
 export type RegionalVectorDetailTier = 'overview' | 'regional' | 'district';
 
-export type RegionalVectorGeomType = 'Point' | 'LineString' | 'Polygon';
+export type RegionalVectorGeomType = 'Point' | 'LineString' | 'Polygon' | 'MultiPolygon';
 
 export type RegionalOsmElementType = 'node' | 'way' | 'relation' | 'synthetic';
 
@@ -160,6 +160,9 @@ export function computeGeneralizationPolicyHash(): string {
     format: RVMAP_FORMAT_ID,
     schemaVersion: RVMAP_SCHEMA_VERSION,
     coordScale: RVMAP_COORDINATE_SCALE,
+    multipolygonHolesAndDisconnectedOuters: true,
+    transportConnectedComponentContinuity: true,
+    pinnedJunctionVertices: true,
     specs: REGIONAL_VECTOR_LAYER_SPECS,
   });
   let h1 = 0x811c9dc5;
@@ -190,8 +193,13 @@ export interface RegionalVectorFeature {
    * - Point: `[easting, northing]`
    * - LineString: `[easting, northing][]`
    * - Polygon: `[easting, northing][][]` (outer ring + optional holes)
+   * - MultiPolygon: `[easting, northing][][][]` (array of polygons, each `[outer, ...holes]`)
    */
-  coords: [number, number] | [number, number][] | [number, number][][];
+  coords:
+    | [number, number]
+    | [number, number][]
+    | [number, number][][]
+    | [number, number][][][];
   /** Representative anchor in absolute UTM EPSG:25832 meters. */
   anchorUtm: [number, number];
   name?: string;
@@ -208,9 +216,9 @@ export interface EncodedRegionalVectorFeature {
   ot: 'n' | 'w' | 'r' | 's';
   oid: number;
   k: string;
-  gt: 'P' | 'L' | 'A';
-  /** Quantized decimeter integer coordinates relative to metadata origin (flat delta-encoded for L/A). */
-  c: number[] | number[][];
+  gt: 'P' | 'L' | 'A' | 'M';
+  /** Quantized decimeter integer coordinates relative to metadata origin (flat delta-encoded per ring). */
+  c: number[] | number[][] | number[][][];
   /** Quantized decimeter anchor `[dE, dN]` relative to metadata origin. */
   a: [number, number];
   n?: string;
@@ -247,8 +255,11 @@ export interface RegionalVectorOmittedCounts {
   incidentalNodes: number;
   incidentalWays: number;
   minorRoadsOmitted: number;
+  isolatedShortTransportOmitted: number;
   smallFootprintsOmitted: number;
   smallAreasOmitted: number;
+  smallHolesOmitted: number;
+  incompleteRelationPartsOmitted: number;
   nonPhysicalRelationsOmitted: number;
 }
 
@@ -435,8 +446,8 @@ export function encodeRegionalLayerPayload(params: {
   const encoded: EncodedRegionalVectorFeature[] = [];
 
   for (const f of params.features) {
-    let c: number[] | number[][];
-    let gt: 'P' | 'L' | 'A';
+    let c: number[] | number[][] | number[][][];
+    let gt: 'P' | 'L' | 'A' | 'M';
     if (f.geomType === 'Point') {
       gt = 'P';
       const pt = f.coords as [number, number];
@@ -450,13 +461,22 @@ export function encodeRegionalLayerPayload(params: {
       const pts = f.coords as [number, number][];
       c = encodePointRingDelta(pts, params.originEasting, params.originNorthing, scale);
       vertexCount += pts.length;
-    } else {
+    } else if (f.geomType === 'Polygon') {
       gt = 'A';
       const rings = f.coords as [number, number][][];
       c = rings.map((ring) => {
         vertexCount += ring.length;
         return encodePointRingDelta(ring, params.originEasting, params.originNorthing, scale);
       });
+    } else {
+      gt = 'M';
+      const polys = f.coords as [number, number][][][];
+      c = polys.map((rings) =>
+        rings.map((ring) => {
+          vertexCount += ring.length;
+          return encodePointRingDelta(ring, params.originEasting, params.originNorthing, scale);
+        })
+      );
     }
 
     const item: EncodedRegionalVectorFeature = {
@@ -533,10 +553,17 @@ export function decodeRegionalLayerPayload(
     } else if (f.gt === 'L') {
       geomType = 'LineString';
       coords = decodePointRingDelta(f.c as number[], originEasting, originNorthing, coordScale);
-    } else {
+    } else if (f.gt === 'A') {
       geomType = 'Polygon';
       coords = (f.c as number[][]).map((ring) =>
         decodePointRingDelta(ring, originEasting, originNorthing, coordScale)
+      );
+    } else {
+      geomType = 'MultiPolygon';
+      coords = (f.c as number[][][]).map((poly) =>
+        poly.map((ring) =>
+          decodePointRingDelta(ring, originEasting, originNorthing, coordScale)
+        )
       );
     }
 
@@ -712,13 +739,63 @@ export function computePolylineLengthMeters(points: readonly [number, number][])
   return len;
 }
 
-export function computePolygonAreaSqMeters(ring: readonly [number, number][]): number {
+/**
+ * Signed area of a closed or open polygon ring in UTM (E, N) meters.
+ * Positive (> 0) indicates counter-clockwise (CCW) exterior orientation;
+ * negative (< 0) indicates clockwise (CW) interior hole orientation.
+ */
+export function computeRingSignedAreaSqMeters(ring: readonly [number, number][]): number {
   if (ring.length < 3) return 0;
   let twiceArea = 0;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     twiceArea += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
   }
-  return Math.abs(twiceArea) * 0.5;
+  return twiceArea * 0.5;
+}
+
+export function computePolygonAreaSqMeters(ring: readonly [number, number][]): number {
+  return Math.abs(computeRingSignedAreaSqMeters(ring));
+}
+
+/**
+ * Ensures consistent ring winding order for Canvas2D / GeoJSON multipolygon rendering
+ * (`ccw` for outer rings, `cw` for interior holes).
+ */
+export function ensureRingWindingUtm(
+  ring: readonly [number, number][],
+  orientation: 'ccw' | 'cw'
+): [number, number][] {
+  const signed = computeRingSignedAreaSqMeters(ring);
+  const copy = ring.map((p): [number, number] => [p[0], p[1]]);
+  const shouldReverse =
+    (orientation === 'ccw' && signed < 0) || (orientation === 'cw' && signed > 0);
+  if (shouldReverse) {
+    copy.reverse();
+  }
+  return copy;
+}
+
+/**
+ * Ray-casting point-in-polygon ring containment test in UTM coordinates.
+ */
+export function isPointInRingUtm(
+  point: readonly [number, number],
+  ring: readonly [number, number][]
+): boolean {
+  if (ring.length < 3) return false;
+  const px = point[0];
+  const py = point[1];
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersects =
+      yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
 }
 
 export function computePointsCentroid(points: readonly [number, number][]): [number, number] {
@@ -764,11 +841,13 @@ function pointToSegmentDistSq(
 
 /**
  * Iterative Douglas-Peucker polyline simplification in UTM meters.
- * Preserves first and last endpoints exactly so road/rail segments remain visually connected.
+ * Preserves first/last endpoints and any optional `pinnedIndices` (such as shared
+ * transport T-junction vertices) so simplified visual networks stay connected.
  */
 export function simplifyPolylineUtm(
   points: readonly [number, number][],
-  toleranceMeters: number
+  toleranceMeters: number,
+  pinnedIndices?: ReadonlySet<number>
 ): [number, number][] {
   if (points.length <= 2 || toleranceMeters <= 0) {
     return points.map((p) => [p[0], p[1]]);
@@ -779,7 +858,28 @@ export function simplifyPolylineUtm(
   keep[0] = 1;
   keep[n - 1] = 1;
 
-  const stack: Array<[number, number]> = [[0, n - 1]];
+  // Build initial sub-spans split at pinned interior vertices so pinned junctions are never dropped
+  const pinnedSorted: number[] = [0];
+  if (pinnedIndices && pinnedIndices.size > 0) {
+    const interior: number[] = [];
+    for (const idx of pinnedIndices) {
+      if (idx > 0 && idx < n - 1) {
+        keep[idx] = 1;
+        interior.push(idx);
+      }
+    }
+    interior.sort((a, b) => a - b);
+    for (const idx of interior) pinnedSorted.push(idx);
+  }
+  pinnedSorted.push(n - 1);
+
+  const stack: Array<[number, number]> = [];
+  for (let i = 0; i < pinnedSorted.length - 1; i++) {
+    if (pinnedSorted[i + 1] - pinnedSorted[i] > 1) {
+      stack.push([pinnedSorted[i], pinnedSorted[i + 1]]);
+    }
+  }
+
   while (stack.length > 0) {
     const [start, end] = stack.pop()!;
     let maxDistSq = -1;

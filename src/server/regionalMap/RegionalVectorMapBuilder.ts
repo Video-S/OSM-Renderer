@@ -20,7 +20,9 @@ import {
   computePointsCentroid,
   computePolygonAreaSqMeters,
   computePolylineLengthMeters,
+  ensureRingWindingUtm,
   formatOsmStableFeatureId,
+  isPointInRingUtm,
   simplifyClosedRingUtm,
   simplifyPolylineUtm,
   type RegionalVectorFeature,
@@ -166,8 +168,11 @@ function emptyOmittedCounts(): RegionalVectorOmittedCounts {
     incidentalNodes: 0,
     incidentalWays: 0,
     minorRoadsOmitted: 0,
+    isolatedShortTransportOmitted: 0,
     smallFootprintsOmitted: 0,
     smallAreasOmitted: 0,
+    smallHolesOmitted: 0,
+    incompleteRelationPartsOmitted: 0,
     nonPhysicalRelationsOmitted: 0,
   };
 }
@@ -344,7 +349,61 @@ function classifyStrategicBuilding(
   return null;
 }
 
-function stitchWayRings(segments: [number, number][][]): [number, number][][] {
+interface RingBBox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+function computeRingBBox(ring: readonly [number, number][]): RingBBox {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const [x, y] = ring[i];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function isRingContainedInOuter(
+  inner: readonly [number, number][],
+  innerBox: RingBBox,
+  outer: readonly [number, number][],
+  outerBox: RingBBox
+): boolean {
+  if (
+    innerBox.minX < outerBox.minX - 1e-3 ||
+    innerBox.maxX > outerBox.maxX + 1e-3 ||
+    innerBox.minY < outerBox.minY - 1e-3 ||
+    innerBox.maxY > outerBox.maxY + 1e-3
+  ) {
+    return false;
+  }
+  // Test multiple representative points of the inner ring to remain robust when a vertex touches the outer boundary
+  const probes: [number, number][] = [];
+  const limit = Math.min(inner.length, 6);
+  for (let i = 0; i < limit; i++) {
+    probes.push(inner[i]);
+  }
+  probes.push(computePointsCentroid(inner));
+  for (const pt of probes) {
+    if (isPointInRingUtm(pt, outer)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stitchWayRings(segments: [number, number][][]): {
+  closed: [number, number][][];
+  unclosedCount: number;
+} {
   const closed: [number, number][][] = [];
   const open: [number, number][][] = [];
 
@@ -397,7 +456,34 @@ function stitchWayRings(segments: [number, number][][]): [number, number][][] {
     }
   }
 
-  return closed;
+  return { closed, unclosedCount: open.length };
+}
+
+/**
+ * Lightweight Union-Find for visual transport network continuity (NOT a routing graph).
+ */
+class DisjointSet {
+  private readonly parent: Int32Array;
+  constructor(size: number) {
+    this.parent = new Int32Array(size);
+    for (let i = 0; i < size; i++) this.parent[i] = i;
+  }
+  find(x: number): number {
+    let r = x;
+    while (this.parent[r] !== r) r = this.parent[r];
+    let cur = x;
+    while (cur !== r) {
+      const next = this.parent[cur];
+      this.parent[cur] = r;
+      cur = next;
+    }
+    return r;
+  }
+  union(a: number, b: number): void {
+    const ra = this.find(a);
+    const rb = this.find(b);
+    if (ra !== rb) this.parent[rb] = ra;
+  }
 }
 
 export interface BuildRegionalVectorMapFromOsmOptions {
@@ -742,13 +828,16 @@ export function buildRegionalVectorMapFromOsmStore(
       }
     }
 
-    // 4. Scan multipolygon relations for large water/forest/industrial areas
+    // 4. Scan multipolygon relations for large water/forest/industrial areas & strategic buildings
     interface CandidateRelation {
       id: number;
       tags: Record<string, string>;
+      layerId: 'land_water_overview' | 'strategic_footprints';
       kind: string;
       rank: number;
+      namedStrategic?: boolean;
       outerWayIds: number[];
+      innerWayIds: number[];
     }
 
     const relRows = db
@@ -774,31 +863,60 @@ export function buildRegionalVectorMapFromOsmStore(
         continue;
       }
       const landWater = classifyLandOrWaterTags(tags);
-      if (!landWater || landWater.isLinearWaterway) {
+      const strategicBldg = !landWater ? classifyStrategicBuilding(tags) : null;
+      let targetLayer: 'land_water_overview' | 'strategic_footprints' | null = null;
+      let kind = '';
+      let rank = 0;
+      let namedStrategic = false;
+      if (landWater && !landWater.isLinearWaterway) {
+        targetLayer = 'land_water_overview';
+        kind = landWater.kind;
+        rank = landWater.rank;
+      } else if (strategicBldg) {
+        targetLayer = 'strategic_footprints';
+        kind = strategicBldg.kind;
+        rank = strategicBldg.rank;
+        namedStrategic = strategicBldg.namedStrategic;
+      } else {
         omitted.nonPhysicalRelationsOmitted += 1;
         continue;
       }
+
       const members = JSON.parse(row.members_json) as Array<{
         type: string;
         ref: number;
         role: string;
       }>;
       const outerWayIds: number[] = [];
+      const innerWayIds: number[] = [];
       for (const m of members) {
-        if (m.type === 'way' && (m.role === 'outer' || m.role === '')) {
+        if (m.type !== 'way') continue;
+        if (m.role === 'outer' || m.role === '') {
           outerWayIds.push(m.ref);
+          neededRelWayIds.add(m.ref);
+        } else if (m.role === 'inner') {
+          innerWayIds.push(m.ref);
           neededRelWayIds.add(m.ref);
         }
       }
-      if (outerWayIds.length > 0 && outerWayIds.length <= 200) {
-        candidateRelations.push({
-          id: row.id,
-          tags,
-          kind: landWater.kind,
-          rank: landWater.rank,
-          outerWayIds,
-        });
+      if (outerWayIds.length === 0) {
+        omitted.incompleteRelationPartsOmitted += 1;
+        continue;
       }
+      if (outerWayIds.length + innerWayIds.length > 5_000) {
+        omitted.incompleteRelationPartsOmitted += 1;
+        continue;
+      }
+      candidateRelations.push({
+        id: row.id,
+        tags,
+        layerId: targetLayer,
+        kind,
+        rank,
+        namedStrategic,
+        outerWayIds,
+        innerWayIds,
+      });
     }
 
     // Fetch member ways for multipolygons
@@ -857,42 +975,133 @@ export function buildRegionalVectorMapFromOsmStore(
       return pts;
     };
 
-    // 6. Generalize and emit candidate ways
+    // 6a. Resolve linear transport ways and preserve visual network continuity across short connecting segments
+    // Uses an ephemeral connected-component check on shared OSM node IDs per transport mode (road/rail/water_linear).
+    // This preserves visual continuity for short bridges, switches, roundabouts, and connectors without building a routing graph.
+    interface ResolvedLinearWay {
+      cw: CandidateWay;
+      pts: [number, number][];
+      lengthMeters: number;
+    }
+    const linearWays: ResolvedLinearWay[] = [];
+    const areaAndBuildingWays: CandidateWay[] = [];
+
     for (const cw of candidateWays) {
+      if (cw.role === 'road' || cw.role === 'rail' || cw.role === 'water_linear') {
+        const pts = resolveRefsToUtm(cw.refs);
+        if (!pts || pts.length < 2) continue;
+        linearWays.push({
+          cw,
+          pts,
+          lengthMeters: computePolylineLengthMeters(pts),
+        });
+      } else {
+        areaAndBuildingWays.push(cw);
+      }
+    }
+
+    const dsu = new DisjointSet(linearWays.length);
+    const nodeOwnerByMode = new Map<string, number>();
+    for (let i = 0; i < linearWays.length; i++) {
+      const { cw } = linearWays[i];
+      const modePrefix = cw.role;
+      for (let k = 0; k < cw.refs.length; k++) {
+        const key = `${modePrefix}:${cw.refs[k]}`;
+        const prev = nodeOwnerByMode.get(key);
+        if (prev === undefined) {
+          nodeOwnerByMode.set(key, i);
+        } else {
+          dsu.union(prev, i);
+        }
+      }
+    }
+
+    const compTotalLen = new Map<number, number>();
+    const compTouchesPrimary = new Map<number, boolean>();
+    for (let i = 0; i < linearWays.length; i++) {
+      const root = dsu.find(i);
+      compTotalLen.set(root, (compTotalLen.get(root) ?? 0) + linearWays[i].lengthMeters);
+      if (linearWays[i].cw.layerId === 'transport_primary') {
+        compTouchesPrimary.set(root, true);
+      }
+    }
+
+    const keptLinearWays: ResolvedLinearWay[] = [];
+    const sharedNodeCountByMode = new Map<string, number>();
+
+    for (let i = 0; i < linearWays.length; i++) {
+      const item = linearWays[i];
+      const { cw, lengthMeters } = item;
+      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[cw.layerId];
+      const root = dsu.find(i);
+      const componentLength = compTotalLen.get(root) ?? lengthMeters;
+      const connectedToPrimary = compTouchesPrimary.get(root) === true;
+
+      const keep =
+        cw.kind === 'motorway' ||
+        cw.kind === 'trunk' ||
+        lengthMeters >= spec.minLengthMeters ||
+        componentLength >= spec.minLengthMeters ||
+        (cw.layerId === 'transport_secondary' && connectedToPrimary);
+
+      if (!keep) {
+        omitted.isolatedShortTransportOmitted += 1;
+        continue;
+      }
+
+      keptLinearWays.push(item);
+      const seenInWay = new Set<number>();
+      for (let k = 0; k < cw.refs.length; k++) {
+        const nid = cw.refs[k];
+        if (seenInWay.has(nid)) continue;
+        seenInWay.add(nid);
+        const key = `${cw.role}:${nid}`;
+        sharedNodeCountByMode.set(key, (sharedNodeCountByMode.get(key) ?? 0) + 1);
+      }
+    }
+
+    for (const { cw, pts, lengthMeters } of keptLinearWays) {
+      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[cw.layerId];
+      const pinnedIndices = new Set<number>();
+      for (let k = 1; k < cw.refs.length - 1; k++) {
+        const key = `${cw.role}:${cw.refs[k]}`;
+        if ((sharedNodeCountByMode.get(key) ?? 0) >= 2) {
+          pinnedIndices.add(k);
+        }
+      }
+      const simplified = simplifyPolylineUtm(pts, spec.simplifyToleranceMeters, pinnedIndices);
+      if (simplified.length < 2) continue;
+      const anchorUtm = simplified[Math.floor(simplified.length / 2)];
+      const compactTags: Record<string, string> = {};
+      if (cw.tags.highway) compactTags.highway = cw.tags.highway;
+      if (cw.tags.railway) compactTags.railway = cw.tags.railway;
+      if (cw.tags.waterway) compactTags.waterway = cw.tags.waterway;
+      if (cw.tags.bridge === 'yes') compactTags.bridge = 'yes';
+      if (cw.tags.tunnel === 'yes') compactTags.tunnel = 'yes';
+      featuresByLayer[cw.layerId].push({
+        id: formatOsmStableFeatureId('way', cw.id),
+        osmType: 'way',
+        osmId: cw.id,
+        layerId: cw.layerId,
+        kind: cw.kind,
+        geomType: 'LineString',
+        coords: simplified,
+        anchorUtm,
+        ...(cw.tags.name ? { name: cw.tags.name } : {}),
+        ...(cw.tags.ref ? { ref: cw.tags.ref } : {}),
+        rank: cw.rank,
+        lengthMeters,
+        tags: compactTags,
+      });
+    }
+
+    // 6b. Generalize and emit closed area and building ways
+    for (const cw of areaAndBuildingWays) {
       const pts = resolveRefsToUtm(cw.refs);
-      if (!pts || pts.length < 2) continue;
+      if (!pts || pts.length < 4) continue;
       const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[cw.layerId];
 
-      if (cw.role === 'road' || cw.role === 'rail' || cw.role === 'water_linear') {
-        const len = computePolylineLengthMeters(pts);
-        if (len < spec.minLengthMeters && cw.kind !== 'motorway' && cw.kind !== 'trunk') {
-          continue;
-        }
-        const simplified = simplifyPolylineUtm(pts, spec.simplifyToleranceMeters);
-        if (simplified.length < 2) continue;
-        const anchorUtm = simplified[Math.floor(simplified.length / 2)];
-        const compactTags: Record<string, string> = {};
-        if (cw.tags.highway) compactTags.highway = cw.tags.highway;
-        if (cw.tags.railway) compactTags.railway = cw.tags.railway;
-        if (cw.tags.waterway) compactTags.waterway = cw.tags.waterway;
-        if (cw.tags.bridge === 'yes') compactTags.bridge = 'yes';
-        if (cw.tags.tunnel === 'yes') compactTags.tunnel = 'yes';
-        featuresByLayer[cw.layerId].push({
-          id: formatOsmStableFeatureId('way', cw.id),
-          osmType: 'way',
-          osmId: cw.id,
-          layerId: cw.layerId,
-          kind: cw.kind,
-          geomType: 'LineString',
-          coords: simplified,
-          anchorUtm,
-          ...(cw.tags.name ? { name: cw.tags.name } : {}),
-          ...(cw.tags.ref ? { ref: cw.tags.ref } : {}),
-          rank: cw.rank,
-          lengthMeters: len,
-          tags: compactTags,
-        });
-      } else if (cw.role === 'area') {
+      if (cw.role === 'area') {
         const area = computePolygonAreaSqMeters(pts);
         const minArea = cw.kind === 'water_body' ? 8_000 : spec.minAreaSqMeters;
         if (area < minArea) {
@@ -901,6 +1110,7 @@ export function buildRegionalVectorMapFromOsmStore(
         }
         const simplifiedRing = simplifyClosedRingUtm(pts, spec.simplifyToleranceMeters);
         if (!simplifiedRing) continue;
+        const orientedOuter = ensureRingWindingUtm(simplifiedRing, 'ccw');
         featuresByLayer.land_water_overview.push({
           id: formatOsmStableFeatureId('way', cw.id),
           osmType: 'way',
@@ -908,8 +1118,8 @@ export function buildRegionalVectorMapFromOsmStore(
           layerId: 'land_water_overview',
           kind: cw.kind,
           geomType: 'Polygon',
-          coords: [simplifiedRing],
-          anchorUtm: computePointsCentroid(simplifiedRing),
+          coords: [orientedOuter],
+          anchorUtm: computePointsCentroid(orientedOuter),
           ...(cw.tags.name ? { name: cw.tags.name } : {}),
           rank: cw.rank,
           areaSqMeters: area,
@@ -932,6 +1142,7 @@ export function buildRegionalVectorMapFromOsmStore(
         }
         const simplifiedRing = simplifyClosedRingUtm(pts, spec.simplifyToleranceMeters);
         if (!simplifiedRing) continue;
+        const orientedOuter = ensureRingWindingUtm(simplifiedRing, 'ccw');
         featuresByLayer.strategic_footprints.push({
           id: formatOsmStableFeatureId('way', cw.id),
           osmType: 'way',
@@ -939,8 +1150,8 @@ export function buildRegionalVectorMapFromOsmStore(
           layerId: 'strategic_footprints',
           kind: cw.kind,
           geomType: 'Polygon',
-          coords: [simplifiedRing],
-          anchorUtm: computePointsCentroid(simplifiedRing),
+          coords: [orientedOuter],
+          anchorUtm: computePointsCentroid(orientedOuter),
           ...(cw.tags.name ? { name: cw.tags.name } : {}),
           rank: cw.rank,
           areaSqMeters: area,
@@ -952,49 +1163,186 @@ export function buildRegionalVectorMapFromOsmStore(
       }
     }
 
-    // 7. Assemble and simplify multipolygon relations
-    const areaSpec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_water_overview;
+    // 7. Assemble multipolygon relations preserving all significant disconnected outer polygons & inner holes
     for (const rel of candidateRelations) {
-      const segments: [number, number][][] = [];
+      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[rel.layerId];
+      let missingOrUnresolvedMembers = 0;
+
+      const outerSegments: [number, number][][] = [];
       for (const wid of rel.outerWayIds) {
         const refs = relWayRefs.get(wid);
-        if (!refs) continue;
-        const pts = resolveRefsToUtm(refs);
-        if (pts && pts.length >= 2) segments.push(pts);
-      }
-      const rings = stitchWayRings(segments);
-      const keptRings: [number, number][][] = [];
-      let totalArea = 0;
-      for (const ring of rings) {
-        const area = computePolygonAreaSqMeters(ring);
-        const minArea = rel.kind === 'water_body' ? 8_000 : areaSpec.minAreaSqMeters;
-        if (area < minArea) continue;
-        const simp = simplifyClosedRingUtm(ring, areaSpec.simplifyToleranceMeters);
-        if (simp) {
-          keptRings.push(simp);
-          totalArea += area;
+        if (!refs) {
+          missingOrUnresolvedMembers += 1;
+          continue;
         }
+        const pts = resolveRefsToUtm(refs);
+        if (!pts || pts.length < 2) {
+          missingOrUnresolvedMembers += 1;
+          continue;
+        }
+        outerSegments.push(pts);
       }
-      if (keptRings.length === 0) {
-        omitted.smallAreasOmitted += 1;
+
+      const innerSegments: [number, number][][] = [];
+      for (const wid of rel.innerWayIds) {
+        const refs = relWayRefs.get(wid);
+        if (!refs) {
+          missingOrUnresolvedMembers += 1;
+          continue;
+        }
+        const pts = resolveRefsToUtm(refs);
+        if (!pts || pts.length < 2) {
+          missingOrUnresolvedMembers += 1;
+          continue;
+        }
+        innerSegments.push(pts);
+      }
+
+      const outerStitched = stitchWayRings(outerSegments);
+      const innerStitched = stitchWayRings(innerSegments);
+      const incompleteCount =
+        missingOrUnresolvedMembers + outerStitched.unclosedCount + innerStitched.unclosedCount;
+      if (incompleteCount > 0) {
+        omitted.incompleteRelationPartsOmitted += incompleteCount;
+      }
+
+      const minOuterArea =
+        rel.layerId === 'strategic_footprints'
+          ? rel.kind === 'building_major_complex'
+            ? 1_600
+            : rel.namedStrategic
+              ? 350
+              : spec.minAreaSqMeters
+          : rel.kind === 'water_body'
+            ? 8_000
+            : spec.minAreaSqMeters;
+
+      const minHoleArea =
+        rel.layerId === 'strategic_footprints'
+          ? Math.max(120, minOuterArea * 0.2)
+          : Math.max(2_500, minOuterArea * 0.15);
+
+      interface KeptOuterPart {
+        rawRing: [number, number][];
+        rawBox: RingBBox;
+        simplifiedOuter: [number, number][];
+        areaSqMeters: number;
+        holes: [number, number][][];
+        holeAreaSqMeters: number;
+      }
+
+      const keptOuters: KeptOuterPart[] = [];
+      for (const ring of outerStitched.closed) {
+        const area = computePolygonAreaSqMeters(ring);
+        if (area < minOuterArea) {
+          if (rel.layerId === 'strategic_footprints') {
+            omitted.smallFootprintsOmitted += 1;
+          } else {
+            omitted.smallAreasOmitted += 1;
+          }
+          continue;
+        }
+        const simp = simplifyClosedRingUtm(ring, spec.simplifyToleranceMeters);
+        if (!simp) continue;
+        keptOuters.push({
+          rawRing: ring,
+          rawBox: computeRingBBox(ring),
+          simplifiedOuter: ensureRingWindingUtm(simp, 'ccw'),
+          areaSqMeters: area,
+          holes: [],
+          holeAreaSqMeters: 0,
+        });
+      }
+
+      if (keptOuters.length === 0) {
+        if (incompleteCount === 0) {
+          if (rel.layerId === 'strategic_footprints') {
+            omitted.smallFootprintsOmitted += 1;
+          } else {
+            omitted.smallAreasOmitted += 1;
+          }
+        }
         continue;
       }
-      featuresByLayer.land_water_overview.push({
+
+      // Sort outer parts deterministically by area descending (largest first)
+      keptOuters.sort((a, b) => b.areaSqMeters - a.areaSqMeters);
+
+      // Assign each significant closed inner ring (hole) to the smallest-area containing outer ring
+      let totalKeptHoles = 0;
+      for (const innerRing of innerStitched.closed) {
+        const holeArea = computePolygonAreaSqMeters(innerRing);
+        if (holeArea < minHoleArea) {
+          omitted.smallHolesOmitted += 1;
+          continue;
+        }
+        const simpHole = simplifyClosedRingUtm(innerRing, spec.simplifyToleranceMeters);
+        if (!simpHole) {
+          omitted.smallHolesOmitted += 1;
+          continue;
+        }
+        const innerBox = computeRingBBox(innerRing);
+        let bestOwnerIdx = -1;
+        let bestOwnerArea = Infinity;
+        for (let oi = 0; oi < keptOuters.length; oi++) {
+          const outerPart = keptOuters[oi];
+          if (
+            outerPart.areaSqMeters > holeArea &&
+            outerPart.areaSqMeters < bestOwnerArea &&
+            isRingContainedInOuter(innerRing, innerBox, outerPart.rawRing, outerPart.rawBox)
+          ) {
+            bestOwnerArea = outerPart.areaSqMeters;
+            bestOwnerIdx = oi;
+          }
+        }
+        if (bestOwnerIdx >= 0) {
+          keptOuters[bestOwnerIdx].holes.push(ensureRingWindingUtm(simpHole, 'cw'));
+          keptOuters[bestOwnerIdx].holeAreaSqMeters += holeArea;
+          totalKeptHoles += 1;
+        } else {
+          omitted.incompleteRelationPartsOmitted += 1;
+        }
+      }
+
+      const assembledPolygons: [number, number][][][] = keptOuters.map((part) => [
+        part.simplifiedOuter,
+        ...part.holes,
+      ]);
+      const netAreaSqMeters = keptOuters.reduce(
+        (acc, part) => acc + Math.max(0, part.areaSqMeters - part.holeAreaSqMeters),
+        0
+      );
+
+      const compactTags: Record<string, string> = {
+        ...(rel.tags.landuse ? { landuse: rel.tags.landuse } : {}),
+        ...(rel.tags.natural ? { natural: rel.tags.natural } : {}),
+        ...(rel.tags.building ? { building: rel.tags.building } : {}),
+        ...(rel.tags.amenity ? { amenity: rel.tags.amenity } : {}),
+      };
+      if (assembledPolygons.length > 1) {
+        compactTags.parts = String(assembledPolygons.length);
+      }
+      if (totalKeptHoles > 0) {
+        compactTags.holes = String(totalKeptHoles);
+      }
+      if (incompleteCount > 0) {
+        compactTags.incomplete = 'true';
+      }
+
+      const isMulti = assembledPolygons.length > 1;
+      featuresByLayer[rel.layerId].push({
         id: formatOsmStableFeatureId('relation', rel.id),
         osmType: 'relation',
         osmId: rel.id,
-        layerId: 'land_water_overview',
+        layerId: rel.layerId,
         kind: rel.kind,
-        geomType: 'Polygon',
-        coords: [keptRings[0]],
-        anchorUtm: computePointsCentroid(keptRings[0]),
+        geomType: isMulti ? 'MultiPolygon' : 'Polygon',
+        coords: isMulti ? assembledPolygons : assembledPolygons[0],
+        anchorUtm: computePointsCentroid(keptOuters[0].simplifiedOuter),
         ...(rel.tags.name ? { name: rel.tags.name } : {}),
         rank: rel.rank,
-        areaSqMeters: totalArea,
-        tags: {
-          ...(rel.tags.landuse ? { landuse: rel.tags.landuse } : {}),
-          ...(rel.tags.natural ? { natural: rel.tags.natural } : {}),
-        },
+        areaSqMeters: netAreaSqMeters,
+        tags: compactTags,
       });
     }
   } finally {
@@ -1512,8 +1860,12 @@ export function buildSyntheticRegionalVectorMapDataset(
       totalFeatures += 1;
       if (f.geomType === 'Point') totalVertices += 1;
       else if (f.geomType === 'LineString') totalVertices += (f.coords as [number, number][]).length;
-      else {
+      else if (f.geomType === 'Polygon') {
         for (const r of f.coords as [number, number][][]) totalVertices += r.length;
+      } else {
+        for (const poly of f.coords as [number, number][][][]) {
+          for (const r of poly) totalVertices += r.length;
+        }
       }
     }
   }
@@ -1552,14 +1904,7 @@ export function buildSyntheticRegionalVectorMapDataset(
     totalVertices,
     totalRawBytes: 0,
     totalCompressedBytes: 0,
-    omittedCounts: {
-      incidentalNodes: 0,
-      incidentalWays: 0,
-      minorRoadsOmitted: 0,
-      smallFootprintsOmitted: 0,
-      smallAreasOmitted: 0,
-      nonPhysicalRelationsOmitted: 0,
-    },
+    omittedCounts: emptyOmittedCounts(),
   };
 
   return { metadata, featuresByLayer };

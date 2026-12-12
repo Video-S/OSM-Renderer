@@ -86,7 +86,7 @@ The owner explicitly questions how smooth and granular map navigation needs to b
 | Settlement | Production, infrastructure, expansion | Recognizable buildings and transport networks |
 | Regional | Trade, expeditions, supply lines, other colonies | Simplified geography, routes, settlements and threats |
 
-A possible architecture is two rendering representations: a detailed local renderer using existing baked geometry, and a lightweight regional strategic renderer driven by geographic and simulation data. Zooming could transition between these representations, or distinct camera modes could be used. Smooth movement within a local online bubble is desirable; seamless full-detail navigation across all of Overijssel is not yet a settled requirement. Regional views might show abstract agent or convoy positions without instantiating detailed movement.
+The earlier candidate architecture of two representations is now the agreed working direction (section 15): a detailed local 3D renderer and a lightweight regional 2D vector map. Explicit mode switching is acceptable; continuous zoom between representations is not required. Smooth movement within a local online bubble is desirable; seamless full-detail navigation across all of Overijssel is not yet a settled requirement. Regional views might show abstract agent or convoy positions without instantiating detailed movement.
 
 This may enable smaller local streaming units and avoid replacing equivalent detailed geometry merely to change batching resolution. This is a hypothesis, not a measured result or a decision to abandon the current renderer.
 
@@ -187,7 +187,7 @@ This section records the latest owner decisions and exploratory ideas. It refine
 - The local map has a substantially clearer purpose than the regional map: observe individual agents, buildings and operations in their detailed geographic environment.
 - Regional simulation must still respect geography. A transporter travelling between locations should have a real route through the OSM-derived network, with meaningful travel progress and cargo. A* or a similar routing algorithm is a candidate, not an algorithm commitment.
 - Local agents must visibly carry out movement and activities; abstract travel is not a substitute for local execution. The regional view may represent moving agents or transports as abstract icons driven by the same authoritative state.
-- The regional map is likely to support observation and larger-scale planning (e.g. configuring regional supply routes). Its presentation, visual detail, available information, editing controls and precise role are not settled. Avoid designing its renderer in isolation from these gameplay requirements.
+- The regional map is intended to support observation and larger-scale planning (e.g. configuring regional supply routes). A 2D vector representation has since been accepted (section 15); its precise visual detail, available information and editing controls are not settled. Avoid designing its renderer in isolation from these gameplay requirements.
 - The A-Life-inspired distinction is fidelity, not existence: the same agent, task, cargo and route must remain continuous between representations. Detailed and abstract execution must not independently advance the same activity or create inconsistent economic outcomes.
 
 ## 11. Technical feasibility and architecture implications
@@ -221,7 +221,7 @@ Keep persistent building, inventory, job, schedule and agent state independent o
 
 **Owner priority (2026-11-27):** Figure out what the game should actually do, then determine how the renderer, streamer and supporting systems must be built around those requirements. The owner expects significant further thought; technical feasibility does not settle the design. **2026-12-12 update:** the discussion now supports drafting a preliminary system architecture (sections 13–14), without requiring every game mechanic to be finalized first.
 
-The regional representation is especially uncertain because its intended gameplay has not yet been defined in sufficient detail. Do not treat the prior proposal to evaluate a lightweight regional renderer as authorization to choose a representation or start implementation now. Continue exploratory game design alongside architecture definition; the regional representation is still not selected. Preserve existing renderer work and its known limitations; the local map is comparatively well understood.
+The owner has now accepted a 2D vector map as the regional representation (section 15). Its styling, content selection, planning interactions and technical implementation still need definition. Continue exploratory game design alongside architecture definition; this is not authorization to start implementation. Preserve existing renderer work and its known limitations; the local map is comparatively well understood.
 
 Questions to refine before committing to major implementation choices (some now have a working answer in sections 13–14):
 
@@ -337,7 +337,7 @@ Candidate system responsibilities:
 | Intelligence and permissions | Authoritative knowledge tracking, player-specific filtering and safe information sharing |
 | Planning and operational feedback | Estimates, assumptions, actual outcomes, diagnostic history and unattended-operation reports |
 | Local rendering | Existing static detailed geometry plus visible dynamic agents, activities, construction and game-state overlays |
-| Regional rendering | Known geography, authorized intelligence, ongoing operations and potential large-scale planning; exact visual representation open |
+| Regional rendering | Lightweight 2D vector representation of known geography, authorized intelligence and ongoing operations; regional route, exploration and security planning; exact styling and implementation open |
 | Static asset distribution and streaming | Versioned packages, cache/residency policies, destination preparation and bounded resource usage independently of simulation progression |
 
 The server should not require visual meshes merely to advance the simulation. The client should not own authoritative economic progression or environmental outcomes. Static geometry delivery and live gameplay state have different lifetimes and consistency requirements.
@@ -354,4 +354,48 @@ The next proposed step is a preliminary whole-game architecture, grounded in the
 
 Use representative synthetic workloads and deterministic validation to establish CPU/GPU/memory headroom, server capacity, routing correctness, state continuity and networking/asset-delivery costs. Actual performance for hundreds of agents, multiple active local areas and any large environmental threat population is unproven. Real-time 1:1 progression removes accelerated game-time throughput as a current requirement but does not guarantee sufficient performance.
 
-This section does not supersede the scope guard in section 9. No code change, new bake, formal ADR, finalized regional rendering design, approved ticket or implementation authorization follows from recording this discussion.
+This section does not supersede the scope guard in section 9. No code change, new bake, formal ADR, finalized regional rendering implementation, approved ticket or implementation authorization follows from recording this discussion.
+
+## 15. Dual-map direction and streaming implications — 2026-12-12
+
+This section supersedes earlier uncertainty about the broad regional representation and the need for continuous zoom between gameplay scales. It does not choose a rendering library, tile format, tile size, numerical camera limit or implementation schedule.
+
+### 15.1 Agreed product direction
+
+| Aspect | Local map | Regional map |
+| --- | --- | --- |
+| Representation | Detailed 3D geography and visible individual agents | Lightweight 2D vector map |
+| Purpose | Observe and configure local operations | Regional observation, logistics, exploration, security planning and intelligence |
+| Navigation | Geographic panning with continued local tile streaming; bounded zoom | Regional panning and zooming |
+| Geographic detail | Existing detailed geographic environment | Selective, simplified geographic features; no need to represent bins, individual trees, small walls and similar incidental detail |
+| Dynamic information | Individual activities, construction, operations and authorized local state | Operational symbols, routes and authorized intelligence; precise presentation open |
+
+The owner explicitly clarified the local zoom requirement: the concern is the **zoomed-out limit**, not a restriction on zooming in. The player should be able to observe agents at approximately conventional RTS close-view scales (StarCraft / Company of Heroes were qualitative references). No numerical zoom limits or local coverage radius have been selected. Do not treat the local map as a fixed static patch or as a view restricted to distant neighbourhood-level observation. Ordinary local geographic streaming remains necessary.
+
+A button or keypress switching between the two map modes is acceptable. Seamless continuous zoom between them is not required. Earlier acceptance of a deliberate loading transition still applies when entering a distant local destination. Camera state, exact handoff interaction and loading/readiness UX remain to be designed.
+
+Regional planning should support defining routes between locations and planning exploration and security activities. A vector presentation does not imply a visually exposed full routing graph: display generalization and navigation connectivity are separate concerns. Roads, waterways, railways and selected building/land-use features are candidate visual layers, not a finalized schema. Rendered detail can be much lighter than the data used for route editing or authoritative routing. The known-geography / player-intelligence / actual-state distinction remains mandatory.
+
+### 15.2 Streaming direction: retain mechanisms, reconsider policy
+
+The owner suspects much of zoom-related hierarchical streaming may no longer be necessary. The discussion supports investigating retirement of automatic 1,024 / 2,048 / 4,096 m full-detail resolution switches from the main gameplay path. This is a proposed migration, not an instruction to delete code or invalidate the historical renderer.
+
+- Retain the canonical snapshot, existing geometry bakes, tiled delivery, compressed transport, asynchronous worker preparation, feature metadata/picking, resource lifetime management, cancellation/backpressure, profiling and useful frame-budgeted scheduling.
+- Retain spatial batching as an optimization candidate independently of zoom-based dataset selection. Retain ordinary runtime foliage/rail detail adjustments; these are not the same mechanism as full-viewport tile-resolution switching.
+- Reassess the usefulness and cost of incremental GPU preparation, cache sizes and pipeline concurrency for local streaming.
+- The intended simplification is to remove the gameplay dependency on multiple equivalent full-detail datasets, zoom-band prewarming, pending-resolution coverage gates and atomic full-viewport swaps. Destination-based preparation and local panning prediction remain potentially useful.
+- Preserve the existing hierarchical renderer, benchmarks and acceptance history as a reference until a replacement is validated. Existing single-resolution mode is a useful starting point, not proof that all later optimizations already work identically in that mode.
+- Render residency and resource release must be independent of authoritative simulation and player knowledge. A regional mode can release or limit retained detailed geometry; the exact retention policy should balance memory with return latency.
+
+The current hierarchy retains active detail while preparing equivalent geometry in another batching resolution, increasing transient residency. Separate visual representations may avoid this duplication and reduce streaming complexity, but no memory, frame-time or loading savings have been measured for the proposed dual-map design. Smaller tiles are not universally better: existing consolidation benchmarks demonstrate a draw-call/overfetch trade-off. Do not fix final local tile dimensions before measuring representative coverage and dynamic scene workloads.
+
+### 15.3 Remaining design and verification questions
+
+- Local camera range and visible coverage on representative screens, close-view agent readability, and performance with dynamic entities.
+- Regional vector source, data format, feature selection/generalization, rendering library, package size and planning interaction model.
+- Common snapshot identity, coordinate transformations, stable feature selection/identity and destination handoff across both maps.
+- Bounded local residency, preparation scheduling, explicit mode switches, cancellation and repeated switching without leaks or stale state.
+- Static geographic distribution/cache strategy and the relation between storage, transfer, render batching and simulation partitioning.
+- Resource headroom for gameplay, actual hardware and non-localhost asset delivery; no numerical targets have been selected.
+
+Further full-detail hierarchy optimization remains deferred. No code change, rebake, new implementation ticket or formal deprecation of ADR-0015 through ADR-0017 is authorized by this record.

@@ -36,13 +36,17 @@ import type { InstancedPickingMode } from '../../../world/InstancedSpatialIndex'
 import type { TilePreparationVariantId } from '../../../world/tiling/TilePreparationConfig';
 import type {
   HierarchicalStreamingDiagnosticsSnapshot,
+  LocalStreamingDiagnosticsSnapshot,
   StreamingFrameBudgetDiagnosticsSnapshot,
 } from '../../../world/tiling/TileStreamManager';
 import type {
   HierarchicalResolutionMode,
   HierarchicalResolutionPolicyConfig,
 } from '../../../world/tiling/HierarchicalResolutionPolicy';
-import type { HierarchicalResourceBudgetConfig } from '../../../world/tiling/HierarchicalResourceBudget';
+import type {
+  HierarchicalResourceAccountingSnapshot,
+  HierarchicalResourceBudgetConfig,
+} from '../../../world/tiling/HierarchicalResourceBudget';
 import {
   identifyStreamingF1Variant,
   type StreamingF1VariantId,
@@ -107,6 +111,9 @@ export interface DiagnosticsPanelProps {
     pendingReadyTileBytes: number;
   } | null;
   hierarchicalDiagnostics?: HierarchicalStreamingDiagnosticsSnapshot | null;
+  localStreamingDiagnostics?: LocalStreamingDiagnosticsSnapshot | null;
+  resourceAccounting?: HierarchicalResourceAccountingSnapshot | null;
+  onRetryFailedTiles?: () => void;
   hierarchicalPolicy?: HierarchicalResolutionPolicyConfig;
   hierarchicalBudget?: HierarchicalResourceBudgetConfig;
   onChangeHierarchicalPolicy?: (
@@ -180,6 +187,9 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
   onChangeTilePreparationVariant,
   tilePreparationStats = null,
   hierarchicalDiagnostics = null,
+  localStreamingDiagnostics = null,
+  resourceAccounting = null,
+  onRetryFailedTiles,
   hierarchicalPolicy,
   hierarchicalBudget,
   onChangeHierarchicalPolicy,
@@ -1420,6 +1430,181 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           </div>
         </section>
       )}
+
+      {/* 1d. TKT-042 Local Single-Resolution Streaming Baseline Diagnostics */}
+      {isM2aStreamingActive &&
+        !hierarchicalDiagnostics?.enabled &&
+        localStreamingDiagnostics && (
+          <section className="bg-slate-900/60 border border-slate-800 rounded-md p-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-200">
+                Local Single-Resolution Streaming
+              </span>
+              <span className="text-[10px] font-mono text-cyan-300">
+                {localStreamingDiagnostics.activeResolutionMeters}m fixed
+              </span>
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded p-2 space-y-1.5 text-[10px] font-mono tabular-nums">
+              <div className="flex items-center justify-between text-slate-400">
+                <span>
+                  Visible Coverage:{' '}
+                  <strong
+                    className={
+                      localStreamingDiagnostics.visibleCoverageReady
+                        ? 'text-emerald-300'
+                        : 'text-amber-300'
+                    }
+                  >
+                    {localStreamingDiagnostics.loadedVisibleTiles}/
+                    {localStreamingDiagnostics.requestedVisibleTiles}
+                  </strong>
+                  {localStreamingDiagnostics.emptyVisibleTiles > 0
+                    ? ` (+${localStreamingDiagnostics.emptyVisibleTiles} empty)`
+                    : ''}
+                </span>
+                <span>
+                  {Math.round(
+                    localStreamingDiagnostics.visibleCoverageReadinessRatio * 100
+                  )}
+                  %
+                </span>
+              </div>
+
+              {localStreamingDiagnostics.visibleWorldWidthMeters !== null &&
+                localStreamingDiagnostics.visibleWorldDepthMeters !== null && (
+                  <div className="flex items-center justify-between text-slate-400">
+                    <span>Visible World Span:</span>
+                    <span className="text-slate-200">
+                      {localStreamingDiagnostics.visibleWorldWidthMeters.toFixed(0)}m ×{' '}
+                      {localStreamingDiagnostics.visibleWorldDepthMeters.toFixed(0)}m
+                    </span>
+                  </div>
+                )}
+
+              <div className="flex items-center justify-between text-slate-400">
+                <span>
+                  Zoom Bounds:{' '}
+                  <span className="text-slate-200">
+                    {cameraZoomPolicy.minZoom.toFixed(2)}–{cameraZoomPolicy.maxZoom.toFixed(1)}
+                  </span>
+                </span>
+                <span>
+                  Margins:{' '}
+                  <span className="text-slate-200">
+                    {localStreamingDiagnostics.preloadMarginMeters}m /{' '}
+                    {localStreamingDiagnostics.retainMarginMeters}m
+                  </span>
+                </span>
+              </div>
+
+              {resourceAccounting && (
+                <div className="pt-1 border-t border-slate-800/80 space-y-0.5 text-slate-400">
+                  <div className="flex items-center justify-between">
+                    <span>
+                      Measured CPU/BVH:{' '}
+                      <strong className="text-slate-200">
+                        {formatDiagMb(resourceAccounting.totalMeasuredBytes)}
+                      </strong>
+                    </span>
+                    <span>
+                      Cap:{' '}
+                      <span className="text-slate-300">
+                        {formatDiagMb(resourceAccounting.budget.totalMemoryBudgetBytes)}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>
+                      Est. GPU:{' '}
+                      <span className="text-cyan-300">
+                        {formatDiagMb(resourceAccounting.totalEstimatedGpuBytes)}
+                      </span>
+                    </span>
+                    <span>
+                      Cache:{' '}
+                      <span className="text-slate-200">
+                        {localStreamingDiagnostics.cachedInactiveTiles}
+                      </span>{' '}
+                      (hits:{localStreamingDiagnostics.cacheHitsTotal}/ev:
+                      {localStreamingDiagnostics.cacheEvictionsTotal})
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[9px]">
+                    <span>
+                      Def Disp:{' '}
+                      <strong className="text-slate-200">
+                        {resourceAccounting.pendingDisposalTiles}
+                      </strong>{' '}
+                      ({formatDiagMb(resourceAccounting.pendingDisposalBytes)})
+                    </span>
+                    <span>
+                      Backpressure:{' '}
+                      <span
+                        className={
+                          resourceAccounting.speculativeBackpressureActive
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                        }
+                      >
+                        {resourceAccounting.speculativeBackpressureActive ? 'ACTIVE' : 'ok'}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {localStreamingDiagnostics.visibleCoverageExceedsBudget &&
+                localStreamingDiagnostics.budgetPressureReason && (
+                  <div className="mt-1 p-1.5 rounded bg-amber-950/60 border border-amber-700/60 text-[9px] text-amber-200 leading-snug">
+                    {localStreamingDiagnostics.budgetPressureReason}
+                  </div>
+                )}
+
+              {localStreamingDiagnostics.failedVisibleTiles > 0 && (
+                <div className="mt-1 flex items-center justify-between p-1.5 rounded bg-rose-950/60 border border-rose-700/60 text-[9px] text-rose-200">
+                  <span>
+                    {localStreamingDiagnostics.failedVisibleTiles} visible tile(s) failed
+                  </span>
+                  {onRetryFailedTiles && (
+                    <button
+                      type="button"
+                      onClick={onRetryFailedTiles}
+                      className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-600 text-white font-semibold"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {onChangeStreamingFrameBudget && streamingFrameBudget && (
+                <div className="pt-1 border-t border-slate-800/80 flex items-center justify-between gap-2">
+                  <span className="text-[9px] text-slate-400">Local Preset</span>
+                  <select
+                    aria-label="Local streaming preset"
+                    value={identifyStreamingF1Variant(streamingFrameBudget)}
+                    onChange={(e) => {
+                      const val = e.target.value as StreamingF1VariantId;
+                      if (val !== ('custom' as unknown as StreamingF1VariantId)) {
+                        onChangeStreamingFrameBudget(val);
+                      }
+                    }}
+                    className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-slate-200"
+                  >
+                    <option value="local_single_res">local_single_res (Bounded + LRU)</option>
+                    <option value="local_legacy_single_res">local_legacy_single_res (Legacy)</option>
+                    <option value="local_single_res_gpu_prep">local_single_res_gpu_prep (GPU Prep A/B)</option>
+                    <option value="f2_combined">f2_combined (Default Shared)</option>
+                    {identifyStreamingF1Variant(streamingFrameBudget) === 'custom' && (
+                      <option value="custom">custom</option>
+                    )}
+                  </select>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
       {/* 2. Production Engine & Road Geometry Telemetry */}
       <section className="bg-slate-900/60 border border-slate-800 rounded-md p-3 space-y-2.5">

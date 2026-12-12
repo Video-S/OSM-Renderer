@@ -23,6 +23,7 @@
     "bench:instanced-picking": "tsx benchmarks/instancedPickingRunner.ts",
     "bench:streaming-fluidity": "tsx benchmarks/streamingFluidityRunner.ts",
     "bench:hierarchical-streaming": "tsx benchmarks/hierarchicalStreamingRunner.ts",
+    "bench:local-streaming": "tsx benchmarks/localSingleResStreamingRunner.ts",
     "osm:fetch-overijssel": "tsx scripts/fetch-overijssel-pbf.ts",
     "osm:build-overijssel-index": "tsx scripts/build-overijssel-index.ts",
     "osm:build-search-index": "tsx scripts/build-overijssel-search-index.ts",

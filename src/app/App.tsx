@@ -106,15 +106,18 @@ import {
 import {
   DEFAULT_STREAMING_FRAME_BUDGET_CONFIG,
   normalizeStreamingFrameBudgetConfig,
+  parseLocalStreamingOptionsFromSearch,
   parseStreamingFrameBudgetFromSearch,
   resolveStreamingFrameBudgetConfig,
   STREAMING_F1_VARIANTS,
   type StreamingF1VariantId,
   type StreamingFrameBudgetConfig,
+  type TileStreamingMode,
 } from '../world/tiling/StreamingSchedulerConfig';
 import {
   REGIONAL_MIN_ZOOM_TILE_THRESHOLD,
   clampCameraZoom,
+  parseLocalZoomBoundsFromSearch,
   parseRegionalMinZoomFromSearch,
   resolveCameraZoomPolicy,
 } from '../scene/cameraZoomPolicy';
@@ -556,8 +559,36 @@ export default function App() {
         : null,
     []
   );
+  const urlLocalZoomBoundsOverride = useMemo(
+    () =>
+      typeof window !== 'undefined'
+        ? parseLocalZoomBoundsFromSearch(window.location.search)
+        : { minZoom: null, maxZoom: null },
+    []
+  );
+  const urlLocalStreamingOptions = useMemo(
+    () =>
+      (typeof window !== 'undefined'
+        ? parseLocalStreamingOptionsFromSearch(window.location.search)
+        : null) ?? {
+        streamingMode: 'auto' as TileStreamingMode,
+        localResolutionMeters: null,
+        preloadMarginMeters: null,
+        retainMarginMeters: null,
+      },
+    []
+  );
   const [programmaticRegionalMinZoom, setProgrammaticRegionalMinZoom] = useState<number | null>(
     null
+  );
+  const [programmaticLocalMinZoom, setProgrammaticLocalMinZoom] = useState<number | null>(
+    null
+  );
+  const [programmaticLocalMaxZoom, setProgrammaticLocalMaxZoom] = useState<number | null>(
+    null
+  );
+  const [explicitLocalStreamingActive, setExplicitLocalStreamingActive] = useState<boolean>(
+    urlLocalStreamingOptions.streamingMode === 'local_single_resolution'
   );
 
   const isRegionalZoomContext =
@@ -570,10 +601,23 @@ export default function App() {
     () =>
       resolveCameraZoomPolicy({
         isRegionalStreaming: isRegionalZoomContext,
+        isLocalSingleResolution: isM2aStreamingActive && explicitLocalStreamingActive,
         urlOverride: urlRegionalMinZoomOverride,
         programmaticOverride: programmaticRegionalMinZoom,
+        localUrlOverrides: urlLocalZoomBoundsOverride,
+        localMinZoomOverride: programmaticLocalMinZoom,
+        localMaxZoomOverride: programmaticLocalMaxZoom,
       }),
-    [isRegionalZoomContext, urlRegionalMinZoomOverride, programmaticRegionalMinZoom]
+    [
+      isRegionalZoomContext,
+      isM2aStreamingActive,
+      explicitLocalStreamingActive,
+      urlRegionalMinZoomOverride,
+      programmaticRegionalMinZoom,
+      urlLocalZoomBoundsOverride,
+      programmaticLocalMinZoom,
+      programmaticLocalMaxZoom,
+    ]
   );
   const cameraZoomPolicyRef = useRef(cameraZoomPolicy);
   cameraZoomPolicyRef.current = cameraZoomPolicy;
@@ -894,6 +938,12 @@ export default function App() {
       themeId?: string;
       target?: [number, number, number];
       regionalMinZoom?: number;
+      localMinZoom?: number;
+      localMaxZoom?: number;
+      streamingMode?: TileStreamingMode;
+      localResolutionMeters?: number | null;
+      preloadMarginMeters?: number | null;
+      retainMarginMeters?: number | null;
       tilePreparationOptions?:
         | TilePreparationVariantId
         | Partial<TilePreparationOptions>;
@@ -911,15 +961,34 @@ export default function App() {
         : selectedThemeIdRef.current;
 
     const targetApiBaseUrl = extraOptions?.apiBaseUrl ?? '/api/tiles';
+    const resolvedStreamingMode: TileStreamingMode =
+      extraOptions?.streamingMode ?? urlLocalStreamingOptions.streamingMode;
+    const resolvedLocalResolutionMeters =
+      extraOptions?.localResolutionMeters !== undefined
+        ? extraOptions.localResolutionMeters
+        : urlLocalStreamingOptions.localResolutionMeters;
+    const resolvedPreloadMarginMeters =
+      extraOptions?.preloadMarginMeters !== undefined
+        ? extraOptions.preloadMarginMeters
+        : urlLocalStreamingOptions.preloadMarginMeters;
+    const resolvedRetainMarginMeters =
+      extraOptions?.retainMarginMeters !== undefined
+        ? extraOptions.retainMarginMeters
+        : urlLocalStreamingOptions.retainMarginMeters;
+    const isExplicitLocalMode =
+      resolvedStreamingMode === 'local_single_resolution';
+
     const isExperimental1024 = targetApiBaseUrl.includes('1024m');
     const isRegionalPilot = targetApiBaseUrl.includes('tiles-region');
     const requestId = mapLoadTrackerRef.current.startLoad({
       locationId: 'hengelo_m2a_tiles',
-      locationName: isRegionalPilot
-        ? 'Twente Regional Mosaic (Bounded Shard Streaming · OSMTILE1)'
-        : isExperimental1024
-          ? 'Hengelo M2-A Baked Tile Streaming (4×4 · 1,024 m Experiment · OSMTILE1)'
-          : 'Hengelo M2-A Baked Tile Streaming (8×8 · 512 m · OSMTILE1)',
+      locationName: isExplicitLocalMode
+        ? `Local Single-Resolution Streaming (${resolvedLocalResolutionMeters ?? 1024} m · OSMTILE1)`
+        : isRegionalPilot
+          ? 'Twente Regional Mosaic (Bounded Shard Streaming · OSMTILE1)'
+          : isExperimental1024
+            ? 'Hengelo M2-A Baked Tile Streaming (4×4 · 1,024 m Experiment · OSMTILE1)'
+            : 'Hengelo M2-A Baked Tile Streaming (8×8 · 512 m · OSMTILE1)',
       radiusMeters: 2048,
       sourceType: 'fixture',
       isInitialStartupLoad,
@@ -944,8 +1013,15 @@ export default function App() {
     isM2aStreamingActiveRef.current = false;
     setIsM2aStreamingActive(false);
     disposeM2aStreamManager(false);
+    setExplicitLocalStreamingActive(isExplicitLocalMode);
     setProgrammaticRegionalMinZoom(
       typeof extraOptions?.regionalMinZoom === 'number' ? extraOptions.regionalMinZoom : null
+    );
+    setProgrammaticLocalMinZoom(
+      typeof extraOptions?.localMinZoom === 'number' ? extraOptions.localMinZoom : null
+    );
+    setProgrammaticLocalMaxZoom(
+      typeof extraOptions?.localMaxZoom === 'number' ? extraOptions.localMaxZoom : null
     );
     setActiveMosaicIdentity(createLoadingMosaicIdentity(isRegionalPilot));
     if (activeSceneRef.current) {
@@ -966,10 +1042,20 @@ export default function App() {
       const initialZoomRequested = overrideZoom ?? 1.2;
       const provisionalZoomPolicy = resolveCameraZoomPolicy({
         isRegionalStreaming: isRegionalPilot,
+        isLocalSingleResolution: isExplicitLocalMode,
         urlOverride: urlRegionalMinZoomOverride,
         programmaticOverride:
           typeof extraOptions?.regionalMinZoom === 'number'
             ? extraOptions.regionalMinZoom
+            : null,
+        localUrlOverrides: urlLocalZoomBoundsOverride,
+        localMinZoomOverride:
+          typeof extraOptions?.localMinZoom === 'number'
+            ? extraOptions.localMinZoom
+            : null,
+        localMaxZoomOverride:
+          typeof extraOptions?.localMaxZoom === 'number'
+            ? extraOptions.localMaxZoom
             : null,
       });
       const provisionalZoom = clampCameraZoom(
@@ -1029,6 +1115,10 @@ export default function App() {
         apiBaseUrl: extraOptions?.apiBaseUrl,
         preloadMarginTiles: extraOptions?.preloadMarginTiles,
         retainMarginTiles: extraOptions?.retainMarginTiles,
+        preloadMarginMeters: resolvedPreloadMarginMeters,
+        retainMarginMeters: resolvedRetainMarginMeters,
+        streamingMode: resolvedStreamingMode,
+        localResolutionMeters: resolvedLocalResolutionMeters,
         maxConcurrentFetches: extraOptions?.maxConcurrentFetches,
         maxCommitsPerFrame: extraOptions?.maxCommitsPerFrame,
         experimentSkipUnchangedViewport: extraOptions?.experimentSkipUnchangedViewport,
@@ -1097,10 +1187,20 @@ export default function App() {
         isRegionalPilot || loadedDiagnostics.totalGridTiles > REGIONAL_MIN_ZOOM_TILE_THRESHOLD;
       const resolvedZoomPolicy = resolveCameraZoomPolicy({
         isRegionalStreaming: resolvedIsRegional,
+        isLocalSingleResolution: isExplicitLocalMode,
         urlOverride: urlRegionalMinZoomOverride,
         programmaticOverride:
           typeof extraOptions?.regionalMinZoom === 'number'
             ? extraOptions.regionalMinZoom
+            : null,
+        localUrlOverrides: urlLocalZoomBoundsOverride,
+        localMinZoomOverride:
+          typeof extraOptions?.localMinZoom === 'number'
+            ? extraOptions.localMinZoom
+            : null,
+        localMaxZoomOverride:
+          typeof extraOptions?.localMaxZoom === 'number'
+            ? extraOptions.localMaxZoom
             : null,
       });
       const initialZoom = clampCameraZoom(
@@ -2782,6 +2882,12 @@ export default function App() {
         zoom?: number;
         azimuthDeg?: number;
         regionalMinZoom?: number;
+        localMinZoom?: number;
+        localMaxZoom?: number;
+        streamingMode?: TileStreamingMode;
+        localResolutionMeters?: number | null;
+        preloadMarginMeters?: number | null;
+        retainMarginMeters?: number | null;
         tilePreparationOptions?:
           | TilePreparationVariantId
           | Partial<TilePreparationOptions>;
@@ -2801,6 +2907,10 @@ export default function App() {
             apiBaseUrl: params.apiBaseUrl,
             preloadMarginTiles: params.preloadMarginTiles,
             retainMarginTiles: params.retainMarginTiles,
+            preloadMarginMeters: params.preloadMarginMeters,
+            retainMarginMeters: params.retainMarginMeters,
+            streamingMode: params.streamingMode,
+            localResolutionMeters: params.localResolutionMeters,
             maxConcurrentFetches: params.maxConcurrentFetches,
             maxCommitsPerFrame: params.maxCommitsPerFrame,
             experimentSkipUnchangedViewport: params.experimentSkipUnchangedViewport,
@@ -2808,6 +2918,8 @@ export default function App() {
             themeId: params.themeId,
             target: params.target,
             regionalMinZoom: params.regionalMinZoom,
+            localMinZoom: params.localMinZoom,
+            localMaxZoom: params.localMaxZoom,
             tilePreparationOptions: params.tilePreparationOptions,
             hierarchicalPolicy: params.hierarchicalPolicy,
             hierarchicalBudget: params.hierarchicalBudget,
@@ -2996,6 +3108,20 @@ export default function App() {
       },
       getHierarchicalDiagnostics: () =>
         tileStreamManagerRef.current?.getHierarchicalDiagnostics() ?? null,
+      getLocalStreamingDiagnostics: () =>
+        tileStreamManagerRef.current?.getLocalStreamingDiagnostics() ?? null,
+      getResourceAccounting: () =>
+        tileStreamManagerRef.current?.getDiagnostics().resources ?? null,
+      retryM2aFailedTiles: () =>
+        tileStreamManagerRef.current?.retryFailedTiles() ?? 0,
+      setLocalZoomBounds: (bounds: { minZoom?: number | null; maxZoom?: number | null }) => {
+        if (bounds.minZoom !== undefined) {
+          setProgrammaticLocalMinZoom(bounds.minZoom);
+        }
+        if (bounds.maxZoom !== undefined) {
+          setProgrammaticLocalMaxZoom(bounds.maxZoom);
+        }
+      },
       getStreamingFrameBudgetConfig: () =>
         tileStreamManagerRef.current?.getStreamingFrameBudgetConfig() ?? {
           ...streamingFrameBudgetRef.current,
@@ -3857,6 +3983,9 @@ export default function App() {
                 : null
             }
             hierarchicalDiagnostics={m2aStreamDiagnostics?.hierarchical ?? null}
+            localStreamingDiagnostics={m2aStreamDiagnostics?.localStreaming ?? null}
+            resourceAccounting={m2aStreamDiagnostics?.resources ?? null}
+            onRetryFailedTiles={() => tileStreamManagerRef.current?.retryFailedTiles()}
             hierarchicalPolicy={hierarchicalPolicy}
             hierarchicalBudget={hierarchicalBudget}
             onChangeHierarchicalPolicy={handleChangeHierarchicalPolicy}

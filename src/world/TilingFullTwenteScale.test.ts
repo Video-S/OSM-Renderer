@@ -363,7 +363,8 @@ test('TKT-034: RegionalMosaicHttpHandler caps open SQLite handles across a full 
             headers: { 'content-type': 'application/json' },
           });
         }
-        const m = url.match(/\/(\d+)\/(-?\d+)\/(-?\d+)$/);
+        const cleanUrl = url.split('?')[0];
+        const m = cleanUrl.match(/\/(\d+)\/(-?\d+)\/(-?\d+)$/);
         assert.ok(m, `Unexpected tile URL: ${url}`);
         const tileMock = invokeMockResponse();
         await handler.tilePayloadHandler(

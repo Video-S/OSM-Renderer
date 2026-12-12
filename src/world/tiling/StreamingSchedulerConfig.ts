@@ -26,6 +26,38 @@
  * Preserves TKT-040 `combined` worker preparation as default throughout.
  */
 
+/**
+ * Explicit streaming mode selector for `TileStreamManager` (TKT-042):
+ * - `'auto'` (default): uses hierarchical mode when manifest exposes `hierarchy`,
+ *   otherwise single-resolution mode.
+ * - `'local_single_resolution'`: locks streaming to a single resolution (`this.hierarchy = null`);
+ *   never switches resolutions or requests another resolution even against a hierarchical manifest.
+ * - `'hierarchical'`: multi-resolution hierarchical streaming reference mode.
+ */
+export type TileStreamingMode =
+  | 'auto'
+  | 'local_single_resolution'
+  | 'hierarchical';
+
+/**
+ * Explicit local single-resolution streaming options (TKT-042).
+ * Optional physical margins (`preloadMarginMeters` / `retainMarginMeters`) keep
+ * physical coverage identical across 1,024 m / 2,048 m / 4,096 m comparisons.
+ */
+export interface LocalStreamingOptions {
+  streamingMode: TileStreamingMode;
+  localResolutionMeters: number | null;
+  preloadMarginMeters: number | null;
+  retainMarginMeters: number | null;
+}
+
+export const DEFAULT_LOCAL_STREAMING_OPTIONS: LocalStreamingOptions = Object.freeze({
+  streamingMode: 'auto',
+  localResolutionMeters: null,
+  preloadMarginMeters: null,
+  retainMarginMeters: null,
+});
+
 export type StreamingF1VariantId =
   | 'tkt041_baseline'
   | 'scheduler_only'
@@ -38,7 +70,10 @@ export type StreamingF1VariantId =
   | 'f2_destination_scheduling'
   | 'f2_tuned_concurrency'
   | 'f2_latency_aware_prewarm'
-  | 'f2_combined';
+  | 'f2_combined'
+  | 'local_legacy_single_res'
+  | 'local_single_res'
+  | 'local_single_res_gpu_prep';
 
 export type StreamingF2VariantId =
   | 'combined_prewarm'
@@ -48,6 +83,11 @@ export type StreamingF2VariantId =
   | 'f2_latency_aware_prewarm'
   | 'f2_combined';
 
+export type StreamingLocalVariantId =
+  | 'local_legacy_single_res'
+  | 'local_single_res'
+  | 'local_single_res_gpu_prep';
+
 export const STREAMING_F2_COMPARISON_VARIANTS: readonly StreamingF2VariantId[] = [
   'combined_prewarm',
   'f2_independent_pipeline',
@@ -55,6 +95,12 @@ export const STREAMING_F2_COMPARISON_VARIANTS: readonly StreamingF2VariantId[] =
   'f2_tuned_concurrency',
   'f2_latency_aware_prewarm',
   'f2_combined',
+];
+
+export const STREAMING_LOCAL_COMPARISON_VARIANTS: readonly StreamingLocalVariantId[] = [
+  'local_legacy_single_res',
+  'local_single_res',
+  'local_single_res_gpu_prep',
 ];
 
 export interface StreamingFrameBudgetConfig {
@@ -150,6 +196,31 @@ export interface StreamingFrameBudgetConfig {
   adaptivePrewarmLeadMultiplier: number;
   /** Retain pre-warmed destination tiles across brief zoom-direction reversals when memory budget permits. */
   retainPrewarmAcrossReversals: boolean;
+
+  // --- TKT-042: Local Single-Resolution Streaming Baseline Policy ---
+  /**
+   * Enforce bounded resident-resource budgets (`enforceResourceBudgets()`),
+   * `maxPendingDecodedBytes`, `maxCommitBudgetMsPerFrame`, and speculative
+   * backpressure in single-resolution mode (without `this.hierarchy`).
+   * Disabled only in `local_legacy_single_res` to reproduce pre-TKT-042 single-resolution
+   * behavior for apples-to-apples baseline comparison.
+   */
+  singleResolutionResourceBudgetsEnabled: boolean;
+  /**
+   * Retain recently exited loaded tiles (and demoted running worker decodes) in a
+   * bounded LRU `cached_inactive` pool in single-resolution mode for fast pan
+   * reversal and revisit reuse. Enabled in `local_single_res*` presets and explicit
+   * `local_single_resolution` mode; `false` in legacy `'auto'` defaults to preserve
+   * exact eviction-count expectations of pre-existing single-resolution tests.
+   */
+  localInactiveCacheEnabled: boolean;
+  /**
+   * Opt-in incremental offscreen GPU pre-upload (`IncrementalGpuPreparer`) for
+   * ordinary local single-resolution tile commits (`ready_to_commit` -> `prepared_inactive`
+   * -> `loaded` instead of direct scene attachment). Default `false` for 1,024 m local tiles;
+   * enabled in `local_single_res_gpu_prep` for empirical A/B reassessment.
+   */
+  localCommitGpuPrepEnabled: boolean;
 }
 
 const MIB = 1024 * 1024;
@@ -173,6 +244,9 @@ const F1_PIPELINE_DEFAULTS = {
   adaptivePrewarmHorizonEnabled: false,
   adaptivePrewarmLeadMultiplier: 1.35,
   retainPrewarmAcrossReversals: false,
+  singleResolutionResourceBudgetsEnabled: true,
+  localInactiveCacheEnabled: false,
+  localCommitGpuPrepEnabled: false,
 } as const;
 
 export const STREAMING_F1_VARIANTS: Readonly<
@@ -455,6 +529,146 @@ export const STREAMING_F1_VARIANTS: Readonly<
     adaptivePrewarmHorizonEnabled: true,
     adaptivePrewarmLeadMultiplier: 1.4,
     retainPrewarmAcrossReversals: true,
+    singleResolutionResourceBudgetsEnabled: true,
+    localInactiveCacheEnabled: false,
+    localCommitGpuPrepEnabled: false,
+  },
+  /**
+   * Reproduces pre-TKT-042 single-resolution behavior for apples-to-apples baseline
+   * benchmarking: decoupled F2 retrieval/worker pipeline active, but NO single-resolution
+   * `enforceResourceBudgets()`, NO inactive LRU cache, NO running-worker-job retention on
+   * demotion, and NO speculative preload budget backpressure.
+   */
+  local_legacy_single_res: {
+    sharedSchedulerEnabled: true,
+    frameStreamingBudgetMs: 2.0,
+    incrementalGpuPrepEnabled: false,
+    maxGpuUploadBytesPerFrame: 24 * MIB,
+    maxGpuUploadUnitsPerFrame: 16,
+    deferredDisposalEnabled: true,
+    maxDeferredDisposeTilesPerFrame: 1,
+    maxPendingDisposalBytes: 128 * MIB,
+    transitionDebounceMs: 0,
+    reuseDestinationPreparation: false,
+    suppressSpeculativeDuringActiveCoverageGap: true,
+    deferHiddenBoundaryOverlayRebuild: true,
+    prioritizeDestinationOverActivePreload: false,
+    predictivePrewarmEnabled: false,
+    predictivePrewarmBandFraction: 0.25,
+    predictivePrewarmMinHeadroomRatio: 0.3,
+    independentPipelineStagesEnabled: true,
+    maxConcurrentHttpRetrievals: 8,
+    workerConcurrency: 4,
+    maxInFlightHttpReservationBytes: 384 * MIB,
+    maxRetrievedPayloadQueueBytes: 384 * MIB,
+    maxWorkerPreparationBytes: 512 * MIB,
+    maxPreparedPayloadQueueBytes: 384 * MIB,
+    maxReconstructedAwaitingGpuBytes: 512 * MIB,
+    reservedDestinationFetchSlots: 0,
+    reservedDestinationWorkerSlots: 0,
+    dynamicQueueReprioritizationEnabled: true,
+    retainRunningWorkerJobOnDemotion: false,
+    tailTilePriorityBoostEnabled: false,
+    destinationAgeEscalationMs: 200,
+    useCompressedHttpTransfer: true,
+    adaptivePrewarmHorizonEnabled: false,
+    adaptivePrewarmLeadMultiplier: 1.35,
+    retainPrewarmAcrossReversals: false,
+    singleResolutionResourceBudgetsEnabled: false,
+    localInactiveCacheEnabled: false,
+    localCommitGpuPrepEnabled: false,
+  },
+  /**
+   * Recommended TKT-042 local single-resolution streaming baseline:
+   * decoupled compressed HTTP/worker pipeline, shared frame-budgeted scheduler,
+   * bounded deferred disposal, full single-resolution `enforceResourceBudgets()` with
+   * visible-coverage protection and speculative backpressure, bounded LRU `cached_inactive`
+   * reuse, running-worker-job retention on demotion, and direct local scene attachment
+   * (without offscreen GPU pre-upload staging overhead).
+   */
+  local_single_res: {
+    sharedSchedulerEnabled: true,
+    frameStreamingBudgetMs: 2.0,
+    incrementalGpuPrepEnabled: false,
+    maxGpuUploadBytesPerFrame: 24 * MIB,
+    maxGpuUploadUnitsPerFrame: 16,
+    deferredDisposalEnabled: true,
+    maxDeferredDisposeTilesPerFrame: 1,
+    maxPendingDisposalBytes: 128 * MIB,
+    transitionDebounceMs: 0,
+    reuseDestinationPreparation: false,
+    suppressSpeculativeDuringActiveCoverageGap: true,
+    deferHiddenBoundaryOverlayRebuild: true,
+    prioritizeDestinationOverActivePreload: true,
+    predictivePrewarmEnabled: false,
+    predictivePrewarmBandFraction: 0.25,
+    predictivePrewarmMinHeadroomRatio: 0.3,
+    independentPipelineStagesEnabled: true,
+    maxConcurrentHttpRetrievals: 8,
+    workerConcurrency: 4,
+    maxInFlightHttpReservationBytes: 384 * MIB,
+    maxRetrievedPayloadQueueBytes: 384 * MIB,
+    maxWorkerPreparationBytes: 512 * MIB,
+    maxPreparedPayloadQueueBytes: 384 * MIB,
+    maxReconstructedAwaitingGpuBytes: 512 * MIB,
+    reservedDestinationFetchSlots: 0,
+    reservedDestinationWorkerSlots: 0,
+    dynamicQueueReprioritizationEnabled: true,
+    retainRunningWorkerJobOnDemotion: true,
+    tailTilePriorityBoostEnabled: false,
+    destinationAgeEscalationMs: 200,
+    useCompressedHttpTransfer: true,
+    adaptivePrewarmHorizonEnabled: false,
+    adaptivePrewarmLeadMultiplier: 1.35,
+    retainPrewarmAcrossReversals: false,
+    singleResolutionResourceBudgetsEnabled: true,
+    localInactiveCacheEnabled: true,
+    localCommitGpuPrepEnabled: false,
+  },
+  /**
+   * TKT-042 A/B variant enabling incremental offscreen GPU pre-upload
+   * (`IncrementalGpuPreparer`) for ordinary local single-resolution tile commits,
+   * allowing direct empirical measurement of readiness latency vs frame-time spikes
+   * against `local_single_res`.
+   */
+  local_single_res_gpu_prep: {
+    sharedSchedulerEnabled: true,
+    frameStreamingBudgetMs: 2.0,
+    incrementalGpuPrepEnabled: true,
+    maxGpuUploadBytesPerFrame: 24 * MIB,
+    maxGpuUploadUnitsPerFrame: 16,
+    deferredDisposalEnabled: true,
+    maxDeferredDisposeTilesPerFrame: 1,
+    maxPendingDisposalBytes: 128 * MIB,
+    transitionDebounceMs: 0,
+    reuseDestinationPreparation: false,
+    suppressSpeculativeDuringActiveCoverageGap: true,
+    deferHiddenBoundaryOverlayRebuild: true,
+    prioritizeDestinationOverActivePreload: true,
+    predictivePrewarmEnabled: false,
+    predictivePrewarmBandFraction: 0.25,
+    predictivePrewarmMinHeadroomRatio: 0.3,
+    independentPipelineStagesEnabled: true,
+    maxConcurrentHttpRetrievals: 8,
+    workerConcurrency: 4,
+    maxInFlightHttpReservationBytes: 384 * MIB,
+    maxRetrievedPayloadQueueBytes: 384 * MIB,
+    maxWorkerPreparationBytes: 512 * MIB,
+    maxPreparedPayloadQueueBytes: 384 * MIB,
+    maxReconstructedAwaitingGpuBytes: 512 * MIB,
+    reservedDestinationFetchSlots: 0,
+    reservedDestinationWorkerSlots: 0,
+    dynamicQueueReprioritizationEnabled: true,
+    retainRunningWorkerJobOnDemotion: true,
+    tailTilePriorityBoostEnabled: false,
+    destinationAgeEscalationMs: 200,
+    useCompressedHttpTransfer: true,
+    adaptivePrewarmHorizonEnabled: false,
+    adaptivePrewarmLeadMultiplier: 1.35,
+    retainPrewarmAcrossReversals: false,
+    singleResolutionResourceBudgetsEnabled: true,
+    localInactiveCacheEnabled: true,
+    localCommitGpuPrepEnabled: true,
   },
 };
 
@@ -686,6 +900,18 @@ export function normalizeStreamingFrameBudgetConfig(
       typeof src.retainPrewarmAcrossReversals === 'boolean'
         ? src.retainPrewarmAcrossReversals
         : base.retainPrewarmAcrossReversals,
+    singleResolutionResourceBudgetsEnabled:
+      typeof src.singleResolutionResourceBudgetsEnabled === 'boolean'
+        ? src.singleResolutionResourceBudgetsEnabled
+        : base.singleResolutionResourceBudgetsEnabled,
+    localInactiveCacheEnabled:
+      typeof src.localInactiveCacheEnabled === 'boolean'
+        ? src.localInactiveCacheEnabled
+        : base.localInactiveCacheEnabled,
+    localCommitGpuPrepEnabled:
+      typeof src.localCommitGpuPrepEnabled === 'boolean'
+        ? src.localCommitGpuPrepEnabled
+        : base.localCommitGpuPrepEnabled,
   };
 }
 
@@ -731,6 +957,10 @@ export function identifyStreamingF1Variant(
       config.useCompressedHttpTransfer === preset.useCompressedHttpTransfer &&
       config.adaptivePrewarmHorizonEnabled ===
         preset.adaptivePrewarmHorizonEnabled &&
+      config.singleResolutionResourceBudgetsEnabled ===
+        preset.singleResolutionResourceBudgetsEnabled &&
+      config.localInactiveCacheEnabled === preset.localInactiveCacheEnabled &&
+      config.localCommitGpuPrepEnabled === preset.localCommitGpuPrepEnabled &&
       (preset.transitionDebounceMs === 0
         ? config.transitionDebounceMs === 0
         : config.transitionDebounceMs > 0)
@@ -750,7 +980,9 @@ export function parseStreamingFrameBudgetFromSearch(
   let result: Partial<StreamingFrameBudgetConfig> = {};
 
   const variantParam =
-    params.get('streamingF2Variant') ?? params.get('streamingF1Variant');
+    params.get('streamingF2Variant') ??
+    params.get('streamingF1Variant') ??
+    params.get('streamingVariant');
   if (variantParam && variantParam in STREAMING_F1_VARIANTS) {
     result = { ...STREAMING_F1_VARIANTS[variantParam as StreamingF1VariantId] };
     found = true;
@@ -851,6 +1083,95 @@ export function parseStreamingFrameBudgetFromSearch(
     found = true;
   }
 
+  const singleResBudgets = params.get('singleResBudgets');
+  if (singleResBudgets === '0' || singleResBudgets === 'false') {
+    result.singleResolutionResourceBudgetsEnabled = false;
+    found = true;
+  } else if (singleResBudgets === '1' || singleResBudgets === 'true') {
+    result.singleResolutionResourceBudgetsEnabled = true;
+    found = true;
+  }
+
+  const localInactiveCache = params.get('localInactiveCache');
+  if (localInactiveCache === '0' || localInactiveCache === 'false') {
+    result.localInactiveCacheEnabled = false;
+    found = true;
+  } else if (localInactiveCache === '1' || localInactiveCache === 'true') {
+    result.localInactiveCacheEnabled = true;
+    found = true;
+  }
+
+  const localGpuPrep = params.get('localGpuPrep');
+  if (localGpuPrep === '0' || localGpuPrep === 'false') {
+    result.localCommitGpuPrepEnabled = false;
+    found = true;
+  } else if (localGpuPrep === '1' || localGpuPrep === 'true') {
+    result.localCommitGpuPrepEnabled = true;
+    result.incrementalGpuPrepEnabled = true;
+    found = true;
+  }
+
   return found ? result : null;
 }
+
+/**
+ * Parses explicit local single-resolution streaming options from URL search params:
+ * - `?streamingMode=local|local_single_resolution|hierarchical|auto` or `?localStreaming=1`
+ * - `?localTileSize=1024|2048|4096`
+ * - `?localPreloadMeters=1024`
+ * - `?localRetainMeters=2048`
+ */
+export function parseLocalStreamingOptionsFromSearch(
+  search: string
+): Partial<LocalStreamingOptions> | null {
+  if (!search) return null;
+  const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
+  let found = false;
+  const out: Partial<LocalStreamingOptions> = {};
+
+  const rawMode = params.get('streamingMode')?.trim().toLowerCase();
+  if (rawMode === 'local' || rawMode === 'local_single_resolution' || rawMode === 'single') {
+    out.streamingMode = 'local_single_resolution';
+    found = true;
+  } else if (rawMode === 'hierarchical' || rawMode === 'hierarchy') {
+    out.streamingMode = 'hierarchical';
+    found = true;
+  } else if (rawMode === 'auto') {
+    out.streamingMode = 'auto';
+    found = true;
+  } else if (params.get('localStreaming') === '1' || params.get('localStreaming') === 'true') {
+    out.streamingMode = 'local_single_resolution';
+    found = true;
+  }
+
+  const rawTileSize = params.get('localTileSize') ?? params.get('localResolutionMeters');
+  if (rawTileSize !== null && rawTileSize.trim().length > 0) {
+    const parsed = Number.parseInt(rawTileSize.trim(), 10);
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      out.localResolutionMeters = parsed;
+      found = true;
+    }
+  }
+
+  const rawPreloadM = params.get('localPreloadMeters');
+  if (rawPreloadM !== null && rawPreloadM.trim().length > 0) {
+    const parsed = Number(rawPreloadM.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      out.preloadMarginMeters = parsed;
+      found = true;
+    }
+  }
+
+  const rawRetainM = params.get('localRetainMeters');
+  if (rawRetainM !== null && rawRetainM.trim().length > 0) {
+    const parsed = Number(rawRetainM.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      out.retainMarginMeters = parsed;
+      found = true;
+    }
+  }
+
+  return found ? out : null;
+}
+
 

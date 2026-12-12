@@ -89,7 +89,9 @@ import {
   resolveStreamingFrameBudgetConfig,
   type StreamingF1VariantId,
   type StreamingFrameBudgetConfig,
+  type TileStreamingMode,
 } from './StreamingSchedulerConfig';
+import { computeVisibleWorldDimensions } from '../../scene/cameraZoomPolicy';
 import {
   StreamingWorkloadScheduler,
   type ScheduledWorkUnit,
@@ -300,8 +302,50 @@ export interface TileStreamDiagnosticsSnapshot {
   frameBudget: StreamingFrameBudgetDiagnosticsSnapshot;
   /** TKT-041-F2 stage-by-stage throughput, decoupled queues, byte backpressure, and adaptive prewarm snapshot. */
   throughputPipeline: StreamingThroughputPipelineSnapshot;
-  /** TKT-041 hierarchical multi-resolution streaming diagnostics (null for single-resolution packs). */
+  /** TKT-042 unified resident/in-flight resource accounting (available in both local single-resolution and hierarchical modes). */
+  resources: HierarchicalResourceAccountingSnapshot | null;
+  /** TKT-042 explicit local single-resolution streaming diagnostics (null when uninitialized). */
+  localStreaming: LocalStreamingDiagnosticsSnapshot | null;
+  /** TKT-041 hierarchical multi-resolution streaming diagnostics (null for single-resolution packs or explicit local mode). */
   hierarchical: HierarchicalStreamingDiagnosticsSnapshot | null;
+}
+
+export interface LocalStreamingDiagnosticsSnapshot {
+  mode: 'local_single_resolution' | 'hierarchical';
+  streamingModeOption: TileStreamingMode;
+  activeResolutionMeters: number;
+  preloadMarginMeters: number;
+  retainMarginMeters: number;
+  /** Non-empty tiles intersecting the current visible viewport. */
+  requestedVisibleTiles: number;
+  /** Non-empty visible tiles currently attached in the scene (`state === 'loaded'`). */
+  loadedVisibleTiles: number;
+  /** Empty manifest tiles intersecting the current visible viewport. */
+  emptyVisibleTiles: number;
+  /** Visible tiles currently in `'error'` state. */
+  failedVisibleTiles: number;
+  /** Fraction of required non-empty visible tiles currently loaded (`1` when `requestedVisibleTiles === 0` and no failures). */
+  visibleCoverageReadinessRatio: number;
+  /** True only when every required visible tile is attached and no visible tile is in `'error'` state. */
+  visibleCoverageReady: boolean;
+  /** Active tiles reconstructed off-scene awaiting incremental GPU prep before attach (`localCommitGpuPrepEnabled`). */
+  activePreparedAwaitingGpuTiles: number;
+  cachedInactiveTiles: number;
+  cacheHitsTotal: number;
+  cacheEvictionsTotal: number;
+  resourceBudgetsEnforced: boolean;
+  localInactiveCacheEnabled: boolean;
+  localCommitGpuPrepEnabled: boolean;
+  /** True when active visible tiles alone exceed the configured total memory budget (visible coverage is still protected). */
+  visibleCoverageExceedsBudget: boolean;
+  budgetPressureReason: string | null;
+  /** Visible ground-plane world width in meters at current camera zoom & viewport. */
+  visibleWorldWidthMeters: number | null;
+  /** Visible ground-plane world depth in meters at current camera zoom & viewport. */
+  visibleWorldDepthMeters: number | null;
+  cameraZoom: number;
+  viewportWidthPx: number | null;
+  viewportHeightPx: number | null;
 }
 
 export interface StreamingFrameBudgetDiagnosticsSnapshot {
@@ -591,8 +635,16 @@ export interface TileStreamManagerOptions {
   hierarchicalPolicy?: Partial<HierarchicalResolutionPolicyConfig>;
   /** TKT-041: Hierarchical memory budget, inactive LRU cache, and time-aware commit limits. */
   hierarchicalBudget?: Partial<HierarchicalResourceBudgetConfig>;
-  /** TKT-041-F1 / TKT-041-F2: Frame-budgeted streaming scheduler, decoupled pipeline, incremental GPU prep, deferred disposal, and debounce config. */
+  /** TKT-041-F1 / TKT-041-F2 / TKT-042: Frame-budgeted streaming scheduler, decoupled pipeline, incremental GPU prep, deferred disposal, and local/hierarchical preset config. */
   streamingFrameBudget?: StreamingF1VariantId | Partial<StreamingFrameBudgetConfig>;
+  /** TKT-042: Explicit streaming mode (`'auto'`, `'local_single_resolution'`, or `'hierarchical'`). Defaults to `'auto'`. */
+  streamingMode?: TileStreamingMode;
+  /** TKT-042: Fixed tile size (m) selected when `streamingMode === 'local_single_resolution'` against a hierarchical manifest (e.g. 1024, 2048, or 4096). */
+  localResolutionMeters?: number | null;
+  /** TKT-042: Optional explicit physical preload margin (meters) in single-resolution mode (overrides `preloadMarginTiles * tileSizeMeters`). */
+  preloadMarginMeters?: number | null;
+  /** TKT-042: Optional explicit physical retain margin (meters) in single-resolution mode (overrides `retainMarginTiles * tileSizeMeters`). */
+  retainMarginMeters?: number | null;
   /** Optional custom GPU upload adapter (for deterministic headless unit tests). */
   gpuUploadAdapter?: GpuPrepUploadAdapter | null;
   /** Optional monotonic clock override (milliseconds) for deterministic debounce/scheduler tests. */
@@ -1016,6 +1068,16 @@ export class TileStreamManager {
   private speculativeBackpressureActive = false;
   private workerBackpressureActive = false;
 
+  // TKT-042 explicit local single-resolution streaming mode & budget pressure surfacing
+  private readonly streamingMode: TileStreamingMode;
+  private readonly localResolutionMetersOption: number | null;
+  private readonly preloadMarginMetersOption: number | null;
+  private readonly retainMarginMetersOption: number | null;
+  private routeUsesResolutionPrefix = false;
+  private selectedHierarchyLocalLabel: string | null = null;
+  private visibleCoverageExceedsBudget = false;
+  private budgetPressureReason: string | null = null;
+
   // TKT-041-F1 subsystems & debounce/overlay state
   private readonly nowFn: () => number;
   private streamingFrameBudget: StreamingFrameBudgetConfig;
@@ -1196,11 +1258,40 @@ export class TileStreamManager {
     this.hierarchicalBudget = normalizeHierarchicalResourceBudget(
       options.hierarchicalBudget
     );
+    this.streamingMode = options.streamingMode ?? 'auto';
+    this.localResolutionMetersOption =
+      typeof options.localResolutionMeters === 'number' &&
+      Number.isFinite(options.localResolutionMeters) &&
+      options.localResolutionMeters > 0
+        ? Math.round(options.localResolutionMeters)
+        : null;
+    this.preloadMarginMetersOption =
+      typeof options.preloadMarginMeters === 'number' &&
+      Number.isFinite(options.preloadMarginMeters) &&
+      options.preloadMarginMeters >= 0
+        ? options.preloadMarginMeters
+        : null;
+    this.retainMarginMetersOption =
+      typeof options.retainMarginMeters === 'number' &&
+      Number.isFinite(options.retainMarginMeters) &&
+      options.retainMarginMeters >= 0
+        ? options.retainMarginMeters
+        : null;
     this.nowFn = options.nowFn ?? (() => performance.now());
     this.streamingFrameBudget = resolveStreamingFrameBudgetConfig(
       options.streamingFrameBudget,
       DEFAULT_MANAGER_STREAMING_FRAME_BUDGET_CONFIG
     );
+    if (
+      this.streamingMode === 'local_single_resolution' &&
+      typeof options.streamingFrameBudget !== 'string' &&
+      options.streamingFrameBudget?.localInactiveCacheEnabled === undefined
+    ) {
+      this.streamingFrameBudget = {
+        ...this.streamingFrameBudget,
+        localInactiveCacheEnabled: true,
+      };
+    }
     this.workloadScheduler = new StreamingWorkloadScheduler(this.nowFn);
     this.gpuPreparer = new IncrementalGpuPreparer({
       adapter: options.gpuUploadAdapter ?? null,
@@ -1392,6 +1483,65 @@ export class TileStreamManager {
     return this.hierarchy !== null;
   }
 
+  get isLocalSingleResolutionMode(): boolean {
+    return (
+      this.hierarchy === null &&
+      (this.streamingMode === 'local_single_resolution' ||
+        this.manifestStatus === 'loaded')
+    );
+  }
+
+  private isSingleResResourceBudgetsActive(): boolean {
+    return (
+      this.hierarchy !== null ||
+      this.streamingFrameBudget.singleResolutionResourceBudgetsEnabled
+    );
+  }
+
+  private isSingleResInactiveCacheActive(): boolean {
+    return (
+      this.hierarchy !== null ||
+      this.streamingFrameBudget.localInactiveCacheEnabled
+    );
+  }
+
+  private isLocalCommitGpuPrepActive(): boolean {
+    return (
+      this.hierarchy === null &&
+      this.streamingFrameBudget.localCommitGpuPrepEnabled &&
+      this.streamingFrameBudget.incrementalGpuPrepEnabled &&
+      this.gpuPreparer.hasAdapter &&
+      !this.gpuPreparer.isContextLost
+    );
+  }
+
+  private getWorkerUtilizationSnapshotSafe(): {
+    configuredWorkerPoolSize: number;
+    maxConcurrentWorkers: number;
+    busyWorkerCount: number;
+    idleWorkerCount: number;
+    queuedDecodeCount: number;
+    activeDestinationWorkerCount: number;
+    queuedDestinationDecodeCount: number;
+    wastedWorkerTimeMs: number;
+  } {
+    if (typeof this.decodeClient.getWorkerUtilizationSnapshot === 'function') {
+      return this.decodeClient.getWorkerUtilizationSnapshot();
+    }
+    const maxW = Math.max(1, this.streamingFrameBudget.workerConcurrency);
+    const busy = Math.min(maxW, this.activeDecodeCount);
+    return {
+      configuredWorkerPoolSize: maxW,
+      maxConcurrentWorkers: maxW,
+      busyWorkerCount: busy,
+      idleWorkerCount: Math.max(0, maxW - busy),
+      queuedDecodeCount: 0,
+      activeDestinationWorkerCount: 0,
+      queuedDestinationDecodeCount: 0,
+      wastedWorkerTimeMs: 0,
+    };
+  }
+
   private getEffectiveMaxConcurrentHttpRetrievals(): number {
     if (this.explicitMaxConcurrentFetches !== null) {
       return this.explicitMaxConcurrentFetches;
@@ -1476,14 +1626,16 @@ export class TileStreamManager {
       }
     }
     this.hierarchicalBudget = normalizeHierarchicalResourceBudget(mergedBudget);
-    if (this.hierarchy && this.manifestStatus === 'loaded') {
-      if (this.transitionState === 'deferred_budget') {
+    if (this.manifestStatus === 'loaded') {
+      if (this.hierarchy && this.transitionState === 'deferred_budget') {
         this.transitionState = 'preparing';
         this.budgetDeferralReason = null;
         this.lastDeferredViewportSignature = null;
         this.lastDeferredBudgetBytes = null;
       }
-      this.enforceResourceBudgets();
+      if (this.isSingleResResourceBudgetsActive()) {
+        this.enforceResourceBudgets();
+      }
       this.needsViewportRefresh = true;
       if (this.currentViewport) {
         this.updateViewport(this.currentViewport);
@@ -1498,6 +1650,39 @@ export class TileStreamManager {
 
   getHierarchicalDiagnostics(): HierarchicalStreamingDiagnosticsSnapshot | null {
     return this.getDiagnostics().hierarchical;
+  }
+
+  getLocalStreamingDiagnostics(): LocalStreamingDiagnosticsSnapshot | null {
+    return this.getDiagnostics().localStreaming;
+  }
+
+  /**
+   * Re-queues any tiles currently in `'error'` state within the active fetch set
+   * so transient HTTP or worker failures recover cleanly without requiring camera movement.
+   */
+  retryFailedTiles(): number {
+    if (this.isDisposed || this.manifestStatus !== 'loaded') return 0;
+    const now = this.nowFn();
+    let retried = 0;
+    const activeLevel = this.getActiveLevelState();
+    const recordSource = activeLevel ? activeLevel.tilesByKey : this.tilesByKey;
+    for (const record of recordSource.values()) {
+      if (record.state === 'error' && record.isInFetchSet) {
+        record.state = 'queued';
+        record.lastError = null;
+        record.pipeline = createEmptyTilePipelineTimings();
+        record.pipeline.queuedAtMs = now;
+        retried += 1;
+      }
+    }
+    if (retried > 0) {
+      this.lastTileError = null;
+      this.needsViewportRefresh = false;
+      this.pumpFetchQueue();
+      this.updatePeakTileCounters();
+      this.emitDiagnostics();
+    }
+    return retried;
   }
 
   getStreamingFrameBudgetConfig(): StreamingFrameBudgetConfig {
@@ -1526,7 +1711,14 @@ export class TileStreamManager {
     if (this.streamingFrameBudget.transitionDebounceMs <= 0 && this.pendingDebounceTargetResolution !== null) {
       this.evaluateDesiredResolutionInternal();
     }
-    if (this.hierarchy && this.manifestStatus === 'loaded') {
+    if (this.manifestStatus === 'loaded') {
+      if (this.isSingleResResourceBudgetsActive()) {
+        this.enforceResourceBudgets();
+      } else {
+        this.speculativeBackpressureActive = false;
+        this.visibleCoverageExceedsBudget = false;
+        this.budgetPressureReason = null;
+      }
       this.needsViewportRefresh = true;
       if (this.currentViewport) {
         this.updateViewport(this.currentViewport);
@@ -1793,6 +1985,10 @@ export class TileStreamManager {
     this.tilesByKey.clear();
     this.levelsByResolution.clear();
     this.hierarchy = null;
+    this.routeUsesResolutionPrefix = false;
+    this.selectedHierarchyLocalLabel = null;
+    this.visibleCoverageExceedsBudget = false;
+    this.budgetPressureReason = null;
     this.activeResolutionMeters = null;
     this.desiredResolutionMeters = null;
     this.pendingResolutionMeters = null;
@@ -1958,9 +2154,92 @@ export class TileStreamManager {
         Array.isArray(payload.hierarchy?.levels) &&
         payload.hierarchy!.levels.length >= 2;
 
-      if (hasHierarchy && payload.hierarchy) {
+      if (
+        hasHierarchy &&
+        payload.hierarchy &&
+        this.streamingMode === 'local_single_resolution'
+      ) {
+        // TKT-042: Explicit local single-resolution mode against a multi-resolution manifest.
+        // Select exactly one fixed resolution and never register or request any other resolution.
+        const h = payload.hierarchy;
+        const targetRes =
+          this.localResolutionMetersOption ??
+          h.defaultResolutionMeters ??
+          1024;
+        const sortedLevels = [...h.levels].sort(
+          (a, b) => a.tileSizeMeters - b.tileSizeMeters
+        );
+        const selectedLevel =
+          sortedLevels.find((lvl) => lvl.tileSizeMeters === targetRes) ??
+          sortedLevels[0];
+
+        this.hierarchy = null;
+        this.routeUsesResolutionPrefix = true;
+        this.selectedHierarchyLocalLabel = `${h.hierarchyName} (${selectedLevel.tileSizeMeters}m local)`;
+        this.metadata = selectedLevel.metadata;
+        this.activeResolutionMeters = selectedLevel.tileSizeMeters;
+        this.desiredResolutionMeters = selectedLevel.tileSizeMeters;
+        this.pendingResolutionMeters = null;
+        this.transitionState = 'idle';
+        this.budgetDeferralReason = null;
+
+        const originEasting = h.canonicalOriginEasting;
+        const originNorthing = h.canonicalOriginNorthing;
+
+        for (const entry of selectedLevel.tiles) {
+          const tileKey = formatTileId(entry.tx, entry.ty);
+          const record = this.buildTileRecord(
+            entry,
+            tileKey,
+            selectedLevel.tileSizeMeters,
+            originEasting,
+            originNorthing
+          );
+          this.tilesByKey.set(tileKey, record);
+        }
+
+        this.levelsByResolution.set(selectedLevel.tileSizeMeters, {
+          tileSizeMeters: selectedLevel.tileSizeMeters,
+          metadata: selectedLevel.metadata,
+          levelManifest: selectedLevel,
+          tilesByKey: this.tilesByKey,
+        });
+
+        const unionSpanX = h.unionBoundsUtm.maxEasting - h.unionBoundsUtm.minEasting;
+        const unionSpanZ = h.unionBoundsUtm.maxNorthing - h.unionBoundsUtm.minNorthing;
+        const regionWidth =
+          unionSpanX > 0
+            ? unionSpanX
+            : selectedLevel.metadata.gridCols * selectedLevel.tileSizeMeters;
+        const regionDepth =
+          unionSpanZ > 0
+            ? unionSpanZ
+            : selectedLevel.metadata.gridRows * selectedLevel.tileSizeMeters;
+        this.groundMesh.userData.__regionalStreamingWidthMeters = regionWidth;
+        if (regionWidth > 0 && regionDepth > 0) {
+          const oldGeometry = this.groundMesh.geometry;
+          const groundGeometry = this.regionalResources.registerGeometry(
+            new THREE.PlaneGeometry(
+              regionWidth + selectedLevel.tileSizeMeters * 2,
+              regionDepth + selectedLevel.tileSizeMeters * 2,
+              1,
+              1
+            )
+          );
+          groundGeometry.rotateX(-Math.PI / 2);
+          this.groundMesh.geometry = groundGeometry;
+          oldGeometry.dispose();
+        }
+
+        this.rebuildBoundaryOverlayFromManifest(
+          selectedLevel.metadata,
+          this.tilesByKey
+        );
+      } else if (hasHierarchy && payload.hierarchy) {
         const h = payload.hierarchy;
         this.hierarchy = h;
+        this.routeUsesResolutionPrefix = true;
+        this.selectedHierarchyLocalLabel = null;
 
         const originEasting = h.canonicalOriginEasting;
         const originNorthing = h.canonicalOriginNorthing;
@@ -2036,6 +2315,8 @@ export class TileStreamManager {
         );
       } else {
         this.hierarchy = null;
+        this.routeUsesResolutionPrefix = false;
+        this.selectedHierarchyLocalLabel = null;
         this.metadata = payload.metadata;
         this.activeResolutionMeters = payload.metadata.tileSizeMeters;
         this.desiredResolutionMeters = payload.metadata.tileSizeMeters;
@@ -2698,8 +2979,15 @@ export class TileStreamManager {
       fetchMarginMeters = margins.preloadMarginMeters;
       keepMarginMeters = margins.retainMarginMeters;
     } else {
-      fetchMarginMeters = this.preloadMarginTiles * tileSize;
-      keepMarginMeters = this.retainMarginTiles * tileSize;
+      fetchMarginMeters =
+        this.preloadMarginMetersOption !== null
+          ? this.preloadMarginMetersOption
+          : this.preloadMarginTiles * tileSize;
+      const defaultKeep =
+        this.retainMarginMetersOption !== null
+          ? this.retainMarginMetersOption
+          : this.retainMarginTiles * tileSize;
+      keepMarginMeters = Math.max(fetchMarginMeters, defaultKeep);
     }
 
     const fetchMinX = viewport.minX - fetchMarginMeters;
@@ -2917,11 +3205,11 @@ export class TileStreamManager {
           record.state === 'decoding' ||
           record.state === 'ready_to_commit'
         ) {
-          // Work Package C: If a worker decode is already running on a worker thread and memory permits,
+          // Work Package C / TKT-042: If a worker decode is already running on a worker thread and memory permits,
           // allow it to finish into cached_inactive instead of wasting worker CPU and network bytes.
           if (
             record.state === 'decoding' &&
-            this.hierarchy !== null &&
+            this.isSingleResInactiveCacheActive() &&
             this.streamingFrameBudget.retainRunningWorkerJobOnDemotion &&
             !this.speculativeBackpressureActive &&
             this.hierarchicalBudget.maxInactiveCachedTiles > 0 &&
@@ -2940,7 +3228,7 @@ export class TileStreamManager {
         } else if (record.state === 'loaded') {
           const tEvict0 = prof ? performance.now() : 0;
           if (
-            this.hierarchy &&
+            this.isSingleResInactiveCacheActive() &&
             record.reconstructed &&
             this.hierarchicalBudget.maxInactiveCachedTiles > 0 &&
             this.hierarchicalBudget.inactiveCacheBudgetBytes > 0
@@ -2963,6 +3251,7 @@ export class TileStreamManager {
         } else if (record.state === 'prepared_inactive') {
           this.gpuPreparer.cancelTile(record.tileKey, record.reconstructed, false);
           if (
+            this.isSingleResInactiveCacheActive() &&
             record.reconstructed &&
             this.hierarchicalBudget.maxInactiveCachedTiles > 0 &&
             this.hierarchicalBudget.inactiveCacheBudgetBytes > 0
@@ -2975,6 +3264,9 @@ export class TileStreamManager {
             tilesEvictedCount += 1;
           }
           anyEvictedOrCancelled = true;
+        } else if (record.state === 'error') {
+          record.state = 'unloaded';
+          record.lastError = null;
         }
       } else if (!isInFetch && record.state === 'queued') {
         // Tile drifted from fetchSet into hysteresis keep-only band before fetch even started
@@ -3007,6 +3299,14 @@ export class TileStreamManager {
             if (isPendingDestination && record.pipeline.preparedByPrewarm) {
               this.prewarmReusedOnTransitionTotal += 1;
             }
+          } else if (
+            this.isLocalCommitGpuPrepActive() &&
+            !record.manifest.isEmpty &&
+            !this.gpuPreparer.isTilePrepared(record.reconstructed)
+          ) {
+            record.reconstructed.scene.updateCameraZoom?.(this.currentCameraZoom);
+            record.reconstructed.applyFoliageRuntimeState(this.foliageRuntimeState);
+            record.state = 'prepared_inactive';
           } else {
             record.reconstructed.scene.updateCameraZoom?.(this.currentCameraZoom);
             record.reconstructed.applyFoliageRuntimeState(this.foliageRuntimeState);
@@ -3051,7 +3351,10 @@ export class TileStreamManager {
           ) {
             record.pipeline.readyAtMs = now;
           }
-        } else if (record.state === 'unloaded' || record.state === 'error') {
+        } else if (
+          record.state === 'unloaded' ||
+          (this.hierarchy !== null && record.state === 'error')
+        ) {
           if (
             isPendingDestination &&
             this.transitionState === 'deferred_budget'
@@ -3059,9 +3362,13 @@ export class TileStreamManager {
             // Do not re-queue pending tiles while deferred due to budget limits.
           } else if (
             (isPendingDestination && !isVisible && this.speculativeBackpressureActive) ||
-            (isPredictivePrewarm && this.speculativeBackpressureActive)
+            (isPredictivePrewarm && this.speculativeBackpressureActive) ||
+            (!this.hierarchy &&
+              this.isSingleResResourceBudgetsActive() &&
+              !isVisible &&
+              this.speculativeBackpressureActive)
           ) {
-            // Suppress speculative pending preload / prewarm when budget reserve is tight.
+            // Suppress speculative preload / prewarm when budget reserve is tight.
           } else {
             record.state = 'queued';
             record.lastError = null;
@@ -3120,7 +3427,6 @@ export class TileStreamManager {
     this.viewportSelectionPasses++;
 
     if (
-      this.hierarchy &&
       viewport.cameraZoom !== undefined &&
       Number.isFinite(viewport.cameraZoom) &&
       viewport.cameraZoom > 0 &&
@@ -3287,6 +3593,8 @@ export class TileStreamManager {
           ? 'ready_to_activate'
           : 'preparing';
       }
+    } else if (this.isSingleResResourceBudgetsActive()) {
+      this.enforceResourceBudgets();
     }
 
     const rawScanAndActionMs = prof ? performance.now() - tScan0 : 0;
@@ -3718,45 +4026,79 @@ export class TileStreamManager {
       }
       accum.committed += 1;
       this.enforceResourceBudgets();
-    } else {
-      record.state = 'loaded';
-      record.pipeline.readyAtMs = tReconEnd;
-      this.updateHistoricalPrepLatency(record, tReconEnd);
-      const tAttach0 = prof ? this.nowFn() : 0;
-      this.attachTileToCompositeScene(record);
-      const attachMs = prof ? Math.max(0, this.nowFn() - tAttach0) : 0;
-      if (prof) {
-        accum.totalAttachMs += attachMs;
-        const attachNowMs = this.nowFn();
-        prof.recordEvent({
-          eventType: 'attach',
-          tileKey: record.tileKey,
-          tileSizeMeters,
-          lod: record.manifest.lod,
-          timestampMs: attachNowMs,
-          payloadCompressedBytes: compressedBytes,
-          payloadRawBytes: rawBytes,
-          durationMs: attachMs,
-          queueDepths: this.getQueueDepthSnapshot(),
-          detail: {
-            meshCount: footprintSnapshot?.meshCount,
-            triangleCount: footprintSnapshot?.triangleCount,
-          },
-        });
-        prof.markTilePendingFirstRender({
-          tileKey: record.tileKey,
-          tileSizeMeters,
-          lod: record.manifest.lod,
-          triangles: reconstructed.scene.stats.totalTriangles,
-          meshes: footprintSnapshot?.meshCount ?? 0,
-          compressedBytes,
-          rawBytes,
-          attachTimestampMs: attachNowMs,
-        });
-      }
+    } else if (
+      this.isLocalCommitGpuPrepActive() &&
+      !record.manifest.isEmpty &&
+      !this.gpuPreparer.isTilePrepared(reconstructed)
+    ) {
+      // TKT-042 opt-in local GPU pre-upload staging: hold off-scene until incremental GPU slices finish.
+      record.state = 'prepared_inactive';
       accum.committed += 1;
-      accum.committedActive += 1;
+      if (this.isSingleResResourceBudgetsActive()) {
+        this.enforceResourceBudgets();
+      }
+    } else {
+      this.attachReadyActiveTile(record, tReconEnd, prof, accum);
     }
+    return true;
+  }
+
+  private attachReadyActiveTile(
+    record: ManagedTileRecord,
+    readyAtMs: number,
+    prof: StreamingProfiler | null,
+    accum: {
+      committed: number;
+      committedActive: number;
+      totalAttachMs: number;
+    }
+  ): boolean {
+    const reconstructed = record.reconstructed;
+    if (!reconstructed || !record.isInKeepSet) return false;
+    const footprintSnapshot = record.decodedFootprint;
+    const compressedBytes = record.lastCompressedBytes ?? null;
+    const rawBytes = footprintSnapshot
+      ? footprintSnapshot.cpuGeometryBytes + footprintSnapshot.bvhBytes
+      : null;
+    const tileSizeMeters = record.resolutionMeters;
+
+    record.state = 'loaded';
+    record.pipeline.readyAtMs = readyAtMs;
+    this.updateHistoricalPrepLatency(record, readyAtMs);
+    const tAttach0 = prof ? this.nowFn() : 0;
+    this.attachTileToCompositeScene(record);
+    const attachMs = prof ? Math.max(0, this.nowFn() - tAttach0) : 0;
+    if (prof) {
+      accum.totalAttachMs += attachMs;
+      const attachNowMs = this.nowFn();
+      prof.recordEvent({
+        eventType: 'attach',
+        tileKey: record.tileKey,
+        tileSizeMeters,
+        lod: record.manifest.lod,
+        timestampMs: attachNowMs,
+        payloadCompressedBytes: compressedBytes,
+        payloadRawBytes: rawBytes,
+        durationMs: attachMs,
+        queueDepths: this.getQueueDepthSnapshot(),
+        detail: {
+          meshCount: footprintSnapshot?.meshCount,
+          triangleCount: footprintSnapshot?.triangleCount,
+        },
+      });
+      prof.markTilePendingFirstRender({
+        tileKey: record.tileKey,
+        tileSizeMeters,
+        lod: record.manifest.lod,
+        triangles: reconstructed.scene.stats.totalTriangles,
+        meshes: footprintSnapshot?.meshCount ?? 0,
+        compressedBytes,
+        rawBytes,
+        attachTimestampMs: attachNowMs,
+      });
+    }
+    accum.committed += 1;
+    accum.committedActive += 1;
     return true;
   }
 
@@ -3921,6 +4263,7 @@ export class TileStreamManager {
     const tBatch0 = this.nowFn();
     const cfg = this.streamingFrameBudget;
     const gpuPrepActive = this.isIncrementalGpuPrepActive();
+    const localGpuPrepActive = this.isLocalCommitGpuPrepActive();
     const coverageGap = this.hasActiveVisibleCoverageGap();
 
     if (isUnboundedFlush) {
@@ -3932,6 +4275,38 @@ export class TileStreamManager {
       ].sort((a, b) => a.priorityScore - b.priorityScore);
       for (const rec of allReady) {
         this.commitSingleReadyTile(rec, prof, accum);
+      }
+
+      if (localGpuPrepActive && activeLevel) {
+        const activeStaged: ManagedTileRecord[] = [];
+        for (const rec of activeLevel.tilesByKey.values()) {
+          if (rec.state === 'prepared_inactive' && rec.isInKeepSet && rec.reconstructed) {
+            activeStaged.push(rec);
+          }
+        }
+        activeStaged.sort((a, b) => a.priorityScore - b.priorityScore);
+        for (const rec of activeStaged) {
+          if (!rec.reconstructed) continue;
+          if (!this.gpuPreparer.isTilePrepared(rec.reconstructed)) {
+            const tSliceStart = this.nowFn();
+            const step = this.gpuPreparer.prepareTileSlice(
+              rec.tileKey,
+              rec.reconstructed,
+              {
+                maxUnits: Number.MAX_SAFE_INTEGER,
+                maxBytes: Number.MAX_SAFE_INTEGER,
+                maxTimeMs: Number.POSITIVE_INFINITY,
+              }
+            );
+            this.recordGpuPrepStepOnTile(rec, step, tSliceStart);
+            gpuUploadSubmitMs += step.uploadSubmitMs;
+            gpuUploadedBytes += step.uploadedEstimatedBytes;
+            gpuUploadedMeshCount += step.uploadedUnits;
+          }
+          if (rec.reconstructed && this.gpuPreparer.isTilePrepared(rec.reconstructed)) {
+            this.attachReadyActiveTile(rec, this.nowFn(), prof, accum);
+          }
+        }
       }
 
       if (gpuPrepActive && pendingLevel && this.pendingResolutionMeters !== null) {
@@ -4037,6 +4412,88 @@ export class TileStreamManager {
             return did;
           },
         });
+      }
+
+      // 1b: Optional TKT-042 incremental GPU pre-upload & attach for staged active local tiles
+      if (localGpuPrepActive && activeLevel) {
+        const activeStaged: ManagedTileRecord[] = [];
+        for (const rec of activeLevel.tilesByKey.values()) {
+          if (rec.state === 'prepared_inactive' && rec.isInKeepSet && rec.reconstructed) {
+            activeStaged.push(rec);
+          }
+        }
+        activeStaged.sort((a, b) => a.priorityScore - b.priorityScore);
+        for (const rec of activeStaged) {
+          if (
+            !rec.isVisibleInViewport &&
+            cfg.suppressSpeculativeDuringActiveCoverageGap &&
+            coverageGap
+          ) {
+            continue;
+          }
+          units.push({
+            id: `gpu_prep_active:${rec.tileKey}`,
+            priority: rec.isVisibleInViewport
+              ? 'missing_active_visible'
+              : 'active_preload',
+            tieBreaker: rec.priorityScore + 1,
+            isObsolete: () =>
+              rec.state !== 'prepared_inactive' ||
+              !rec.reconstructed ||
+              !rec.isInKeepSet ||
+              (!this.gpuPreparer.isTilePrepared(rec.reconstructed) &&
+                gpuAnyUploadedThisFrame &&
+                (gpuUnitsLeft <= 0 || gpuBytesLeft <= 0)),
+            execute: (remMs) => {
+              if (!rec.reconstructed || rec.state !== 'prepared_inactive') return false;
+              let didWork = false;
+              if (!this.gpuPreparer.isTilePrepared(rec.reconstructed)) {
+                const tSliceStart = this.nowFn();
+                const step = this.gpuPreparer.prepareTileSlice(
+                  rec.tileKey,
+                  rec.reconstructed,
+                  {
+                    maxUnits: Math.max(1, gpuUnitsLeft),
+                    maxBytes: Math.max(1, gpuBytesLeft),
+                    maxTimeMs: Math.max(0.25, remMs),
+                  }
+                );
+                this.recordGpuPrepStepOnTile(rec, step, tSliceStart);
+                if (step.uploadedUnits > 0) {
+                  didWork = true;
+                  gpuAnyUploadedThisFrame = true;
+                  gpuUnitsLeft = Math.max(0, gpuUnitsLeft - step.uploadedUnits);
+                  gpuBytesLeft = Math.max(0, gpuBytesLeft - step.uploadedEstimatedBytes);
+                  gpuUploadSubmitMs += step.uploadSubmitMs;
+                  gpuUploadedBytes += step.uploadedEstimatedBytes;
+                  gpuUploadedMeshCount += step.uploadedUnits;
+                  if (prof) {
+                    prof.recordEvent({
+                      eventType: 'gpu_upload_batch',
+                      tileKey: rec.tileKey,
+                      tileSizeMeters: rec.resolutionMeters,
+                      lod: rec.manifest.lod,
+                      durationMs: step.uploadSubmitMs,
+                      queueDepths: this.getQueueDepthSnapshot(),
+                      detail: {
+                        gpuUploadedUnits: step.uploadedUnits,
+                        gpuUploadedBytes: step.uploadedEstimatedBytes,
+                        reason: step.tileCompleted
+                          ? 'local_active_gpu_prep_complete'
+                          : 'local_active_gpu_prep_slice',
+                      },
+                    });
+                  }
+                }
+              }
+              if (rec.reconstructed && this.gpuPreparer.isTilePrepared(rec.reconstructed)) {
+                this.attachReadyActiveTile(rec, this.nowFn(), prof, accum);
+                didWork = true;
+              }
+              return didWork;
+            },
+          });
+        }
       }
 
       // 2: Urgent memory-pressure disposal
@@ -4306,7 +4763,7 @@ export class TileStreamManager {
         (a, b) => a.priorityScore - b.priorityScore
       );
       const limit = Math.min(maxCommits, allReady.length);
-      const maxCommitBudgetMs = this.hierarchy
+      const maxCommitBudgetMs = this.isSingleResResourceBudgetsActive()
         ? this.hierarchicalBudget.maxCommitBudgetMsPerFrame
         : Number.POSITIVE_INFINITY;
 
@@ -4315,6 +4772,53 @@ export class TileStreamManager {
           break;
         }
         this.commitSingleReadyTile(allReady[i], prof, accum);
+      }
+
+      if (localGpuPrepActive && activeLevel) {
+        const activeStaged: ManagedTileRecord[] = [];
+        for (const rec of activeLevel.tilesByKey.values()) {
+          if (rec.state === 'prepared_inactive' && rec.isInKeepSet && rec.reconstructed) {
+            activeStaged.push(rec);
+          }
+        }
+        activeStaged.sort((a, b) => a.priorityScore - b.priorityScore);
+        let unitsLeft = cfg.maxGpuUploadUnitsPerFrame;
+        let bytesLeft = cfg.maxGpuUploadBytesPerFrame;
+        const tGpu0 = this.nowFn();
+        for (const rec of activeStaged) {
+          if (!rec.reconstructed) continue;
+          if (
+            gpuUploadedMeshCount > 0 &&
+            (unitsLeft <= 0 ||
+              bytesLeft <= 0 ||
+              this.nowFn() - tGpu0 >= cfg.frameStreamingBudgetMs)
+          ) {
+            break;
+          }
+          if (!this.gpuPreparer.isTilePrepared(rec.reconstructed)) {
+            const tSliceStart = this.nowFn();
+            const step = this.gpuPreparer.prepareTileSlice(
+              rec.tileKey,
+              rec.reconstructed,
+              {
+                maxUnits: Math.max(1, unitsLeft),
+                maxBytes: Math.max(1, bytesLeft),
+                maxTimeMs: cfg.frameStreamingBudgetMs,
+              }
+            );
+            this.recordGpuPrepStepOnTile(rec, step, tSliceStart);
+            if (step.uploadedUnits > 0) {
+              unitsLeft = Math.max(0, unitsLeft - step.uploadedUnits);
+              bytesLeft = Math.max(0, bytesLeft - step.uploadedEstimatedBytes);
+              gpuUploadSubmitMs += step.uploadSubmitMs;
+              gpuUploadedBytes += step.uploadedEstimatedBytes;
+              gpuUploadedMeshCount += step.uploadedUnits;
+            }
+          }
+          if (rec.reconstructed && this.gpuPreparer.isTilePrepared(rec.reconstructed)) {
+            this.attachReadyActiveTile(rec, this.nowFn(), prof, accum);
+          }
+        }
       }
 
       if (
@@ -4426,7 +4930,7 @@ export class TileStreamManager {
         if (prof) commitRebuildStatsMs = Math.max(0, this.nowFn() - tStats0);
       }
 
-      if (this.hierarchy) {
+      if (this.isSingleResResourceBudgetsActive()) {
         this.enforceResourceBudgets();
       }
 
@@ -5437,7 +5941,12 @@ export class TileStreamManager {
   }
 
   private enforceResourceBudgets(): void {
-    if (!this.hierarchy) return;
+    if (!this.isSingleResResourceBudgetsActive()) {
+      this.speculativeBackpressureActive = false;
+      this.visibleCoverageExceedsBudget = false;
+      this.budgetPressureReason = null;
+      return;
+    }
     const budget = this.hierarchicalBudget;
 
     // 1. Enforce inactive cache tile count & byte limits via LRU order
@@ -5559,7 +6068,9 @@ export class TileStreamManager {
         for (const record of activeLevel.tilesByKey.values()) {
           if (
             !record.isVisibleInViewport &&
-            (record.state === 'loaded' || record.state === 'ready_to_commit')
+            (record.state === 'loaded' ||
+              record.state === 'ready_to_commit' ||
+              record.state === 'prepared_inactive')
           ) {
             const bytes =
               this.computeRecordFootprintBreakdown(record).totalMeasuredBytes;
@@ -5572,6 +6083,8 @@ export class TileStreamManager {
           if (totalMeasured <= budget.totalMemoryBudgetBytes) break;
           if (item.record.state === 'ready_to_commit') {
             this.cancelInFlightTile(item.record);
+          } else if (item.record.state === 'prepared_inactive') {
+            this.disposeReconstructedTile(item.record, false, true);
           } else {
             this.evictLoadedTile(item.record, true);
             evictedAnyActive = true;
@@ -5584,10 +6097,12 @@ export class TileStreamManager {
       }
     }
 
-    // 2d. Impossible budget guard: if STILL over budget while a transition is in progress
-    // (active visible + pending required destination alone exceed budget), defer cleanly
-    // without evicting active visible coverage!
+    // 2d. Impossible budget guard:
+    // - Hierarchical: defer pending resolution transition cleanly without evicting active visible coverage.
+    // - Single-resolution (TKT-042): flush pending disposals and surface explicit budget pressure while
+    //   preserving visible coverage without deadlock or starvation.
     if (
+      this.hierarchy &&
       totalMeasured > budget.totalMemoryBudgetBytes &&
       this.pendingResolutionMeters !== null &&
       this.transitionState !== 'deferred_budget'
@@ -5606,10 +6121,30 @@ export class TileStreamManager {
       }
     }
 
-    // 3. Update speculative backpressure flag based on transition reserve
+    if (!this.hierarchy) {
+      if (totalMeasured > budget.totalMemoryBudgetBytes && this.deferredDisposalQueue.size > 0) {
+        const drained = this.deferredDisposalQueue.flushAll();
+        totalMeasured = Math.max(0, totalMeasured - drained.disposedBytes);
+      }
+      if (totalMeasured > budget.totalMemoryBudgetBytes) {
+        const measuredMb = (totalMeasured / (1024 * 1024)).toFixed(2);
+        const budgetMb = (budget.totalMemoryBudgetBytes / (1024 * 1024)).toFixed(2);
+        this.visibleCoverageExceedsBudget = true;
+        this.budgetPressureReason = `Visible local coverage (${measuredMb} MiB) exceeds total memory budget (${budgetMb} MiB); visible tiles preserved and speculative preloads suppressed.`;
+      } else {
+        this.visibleCoverageExceedsBudget = false;
+        this.budgetPressureReason = null;
+      }
+    } else {
+      this.visibleCoverageExceedsBudget = false;
+      this.budgetPressureReason = null;
+    }
+
+    // 3. Update speculative backpressure flag based on transition reserve / headroom cutoff
     const reserveCutoffBytes =
       budget.totalMemoryBudgetBytes * (1 - budget.transitionReserveRatio);
-    this.speculativeBackpressureActive = totalMeasured >= reserveCutoffBytes;
+    this.speculativeBackpressureActive =
+      this.visibleCoverageExceedsBudget || totalMeasured >= reserveCutoffBytes;
   }
 
   private computeThroughputPipelineSnapshot(): StreamingThroughputPipelineSnapshot {
@@ -5645,7 +6180,7 @@ export class TileStreamManager {
       }
     }
 
-    const workerUtil = this.decodeClient.getWorkerUtilizationSnapshot();
+    const workerUtil = this.getWorkerUtilizationSnapshotSafe();
     const httpMibPerSec =
       this.totalHttpRetrievalDurationMs > 0
         ? (this.totalNetworkTransferBytes / (1024 * 1024)) /
@@ -5886,9 +6421,122 @@ export class TileStreamManager {
     };
 
     const throughputPipeline = this.computeThroughputPipelineSnapshot();
+    const unifiedResources = isLoaded
+      ? this.computeHierarchicalResourceAccounting()
+      : null;
+
+    let localStreamingDiag: LocalStreamingDiagnosticsSnapshot | null = null;
+    if (isLoaded && this.activeResolutionMeters !== null) {
+      let requestedVisibleTiles = 0;
+      let loadedVisibleTiles = 0;
+      let emptyVisibleTiles = 0;
+      let failedVisibleTiles = 0;
+      let activePreparedAwaitingGpuTiles = 0;
+      let cachedInactiveTiles = 0;
+      for (const record of activeRecords.values()) {
+        if (record.state === 'cached_inactive') {
+          cachedInactiveTiles += 1;
+        } else if (record.state === 'prepared_inactive') {
+          activePreparedAwaitingGpuTiles += 1;
+        }
+        if (!record.isVisibleInViewport) continue;
+        if (record.manifest.isEmpty) {
+          emptyVisibleTiles += 1;
+          continue;
+        }
+        requestedVisibleTiles += 1;
+        if (record.state === 'loaded') {
+          loadedVisibleTiles += 1;
+        } else if (record.state === 'error') {
+          failedVisibleTiles += 1;
+        }
+      }
+      const visibleCoverageReadinessRatio =
+        requestedVisibleTiles > 0
+          ? Number((loadedVisibleTiles / requestedVisibleTiles).toFixed(3))
+          : failedVisibleTiles === 0
+            ? 1
+            : 0;
+      const visibleCoverageReady =
+        failedVisibleTiles === 0 &&
+        (requestedVisibleTiles === 0 || loadedVisibleTiles >= requestedVisibleTiles);
+
+      let preloadMarginMeters: number;
+      let retainMarginMeters: number;
+      if (this.hierarchy) {
+        const margins = resolvePhysicalMarginsForResolution(
+          this.activeResolutionMeters,
+          this.hierarchicalPolicy
+        );
+        preloadMarginMeters = margins.preloadMarginMeters;
+        retainMarginMeters = margins.retainMarginMeters;
+      } else {
+        preloadMarginMeters =
+          this.preloadMarginMetersOption !== null
+            ? this.preloadMarginMetersOption
+            : this.preloadMarginTiles * this.activeResolutionMeters;
+        const defaultRetain =
+          this.retainMarginMetersOption !== null
+            ? this.retainMarginMetersOption
+            : this.retainMarginTiles * this.activeResolutionMeters;
+        retainMarginMeters = Math.max(preloadMarginMeters, defaultRetain);
+      }
+
+      let visibleWorldWidthMeters: number | null = null;
+      let visibleWorldDepthMeters: number | null = null;
+      if (
+        this.currentViewportWidthPx !== null &&
+        this.currentViewportHeightPx !== null &&
+        this.currentViewportWidthPx > 0 &&
+        this.currentViewportHeightPx > 0
+      ) {
+        const dims = computeVisibleWorldDimensions({
+          zoom: this.currentCameraZoom,
+          viewportWidthPx: this.currentViewportWidthPx,
+          viewportHeightPx: this.currentViewportHeightPx,
+        });
+        visibleWorldWidthMeters = dims.visibleWorldWidthMeters;
+        visibleWorldDepthMeters = dims.visibleWorldDepthMeters;
+      } else if (this.currentViewport) {
+        visibleWorldWidthMeters = Number(
+          Math.max(0, this.currentViewport.maxX - this.currentViewport.minX).toFixed(1)
+        );
+        visibleWorldDepthMeters = Number(
+          Math.max(0, this.currentViewport.maxZ - this.currentViewport.minZ).toFixed(1)
+        );
+      }
+
+      localStreamingDiag = {
+        mode: this.hierarchy ? 'hierarchical' : 'local_single_resolution',
+        streamingModeOption: this.streamingMode,
+        activeResolutionMeters: this.activeResolutionMeters,
+        preloadMarginMeters,
+        retainMarginMeters,
+        requestedVisibleTiles,
+        loadedVisibleTiles,
+        emptyVisibleTiles,
+        failedVisibleTiles,
+        visibleCoverageReadinessRatio,
+        visibleCoverageReady,
+        activePreparedAwaitingGpuTiles,
+        cachedInactiveTiles,
+        cacheHitsTotal: this.cacheHitsTotal,
+        cacheEvictionsTotal: this.cacheEvictionsTotal,
+        resourceBudgetsEnforced: this.isSingleResResourceBudgetsActive(),
+        localInactiveCacheEnabled: this.isSingleResInactiveCacheActive(),
+        localCommitGpuPrepEnabled: this.streamingFrameBudget.localCommitGpuPrepEnabled,
+        visibleCoverageExceedsBudget: this.visibleCoverageExceedsBudget,
+        budgetPressureReason: this.budgetPressureReason,
+        visibleWorldWidthMeters,
+        visibleWorldDepthMeters,
+        cameraZoom: this.currentCameraZoom,
+        viewportWidthPx: this.currentViewportWidthPx,
+        viewportHeightPx: this.currentViewportHeightPx,
+      };
+    }
 
     let hierarchicalDiag: HierarchicalStreamingDiagnosticsSnapshot | null = null;
-    if (this.hierarchy && isLoaded && this.activeResolutionMeters !== null) {
+    if (this.hierarchy && isLoaded && this.activeResolutionMeters !== null && unifiedResources) {
       const pendingLevel = this.getPendingLevelState();
       const readiness = pendingLevel
         ? this.checkDestinationReadiness(pendingLevel)
@@ -5897,7 +6545,7 @@ export class TileStreamManager {
         this.activeResolutionMeters,
         this.hierarchicalPolicy
       );
-      const resources = this.computeHierarchicalResourceAccounting();
+      const resources = unifiedResources;
       const transitionElapsedMs =
         this.transitionStartedAtMs !== null
           ? Math.max(0, this.nowFn() - this.transitionStartedAtMs)
@@ -5996,7 +6644,8 @@ export class TileStreamManager {
       manifestError: this.manifestError,
       activeMosaicName: this.hierarchy
         ? this.hierarchy.hierarchyName
-        : deriveActiveMosaicNameFromPackPath(loadedPackPath),
+        : this.selectedHierarchyLocalLabel ??
+          deriveActiveMosaicNameFromPackPath(loadedPackPath),
       packPath: loadedPackPath,
       apiBaseUrl: this.apiBaseUrl,
       snapshotId: isLoaded ? this.metadata!.snapshotId : 'uninitialized',
@@ -6075,6 +6724,8 @@ export class TileStreamManager {
       pendingReadyTileBytes,
       frameBudget: frameBudgetDiag,
       throughputPipeline,
+      resources: unifiedResources,
+      localStreaming: localStreamingDiag,
       hierarchical: hierarchicalDiag,
     };
   }
@@ -6270,7 +6921,7 @@ export class TileStreamManager {
     }
 
     // Legacy coupled F1 pipeline (when independentPipelineStagesEnabled is false)
-    if (this.hierarchy) {
+    if (this.isSingleResResourceBudgetsActive()) {
       let queuedDecodedBytes = 0;
       const nonVisibleReadyPreloads: ManagedTileRecord[] = [];
       let hasQueuedVisibleCritical = false;
@@ -6287,7 +6938,8 @@ export class TileStreamManager {
           record.state === 'queued' &&
           record.isInFetchSet &&
           record.isVisibleInViewport &&
-          (record.resolutionMeters === this.activeResolutionMeters ||
+          (!this.hierarchy ||
+            record.resolutionMeters === this.activeResolutionMeters ||
             (record.resolutionMeters === this.pendingResolutionMeters &&
               this.transitionState !== 'deferred_budget'))
         ) {
@@ -6360,7 +7012,12 @@ export class TileStreamManager {
         if (pendingTransitionNeedsVisible && !record.isVisibleInViewport) {
           continue;
         }
-      } else if (coverageGap && !record.isVisibleInViewport) {
+      } else if (
+        !record.isVisibleInViewport &&
+        (coverageGap ||
+          (this.isSingleResResourceBudgetsActive() &&
+            this.speculativeBackpressureActive))
+      ) {
         continue;
       }
       queued.push(record);
@@ -6445,7 +7102,7 @@ export class TileStreamManager {
 
     const maxPreparedCap = Math.min(
       this.streamingFrameBudget.maxPreparedPayloadQueueBytes,
-      this.hierarchy
+      this.isSingleResResourceBudgetsActive()
         ? this.hierarchicalBudget.maxPendingDecodedBytes
         : this.streamingFrameBudget.maxPreparedPayloadQueueBytes
     );
@@ -6469,7 +7126,7 @@ export class TileStreamManager {
 
     const preparedQueueFull =
       preparedPayloadQueueBytes >= maxPreparedCap ||
-      (this.hierarchy !== null &&
+      ((this.hierarchy !== null || this.isLocalCommitGpuPrepActive()) &&
         reconstructedAwaitingGpuBytes >=
           this.streamingFrameBudget.maxReconstructedAwaitingGpuBytes);
 
@@ -6498,7 +7155,7 @@ export class TileStreamManager {
         : 0;
 
     while (retrievedCandidates.length > 0) {
-      const workerUtil = this.decodeClient.getWorkerUtilizationSnapshot();
+      const workerUtil = this.getWorkerUtilizationSnapshotSafe();
       const totalWorkerInFlightAndQueued =
         workerUtil.busyWorkerCount + workerUtil.queuedDecodeCount;
       // Keep worker queue bounded to at most 2x workerConcurrency so dynamic reprioritization stays responsive
@@ -6640,7 +7297,12 @@ export class TileStreamManager {
         if (isPendingRes && record.isVisibleInViewport) {
           hasQueuedVisibleDestination = true;
         }
-      } else if (coverageGap && !record.isVisibleInViewport) {
+      } else if (
+        !record.isVisibleInViewport &&
+        (coverageGap ||
+          (this.isSingleResResourceBudgetsActive() &&
+            this.speculativeBackpressureActive))
+      ) {
         continue;
       }
       queued.push(record);
@@ -6743,7 +7405,7 @@ export class TileStreamManager {
     const { lod, tx, ty } = record.manifest;
     const tileKey = record.tileKey;
     const tileSizeMeters = record.resolutionMeters;
-    const baseUrl = this.hierarchy
+    const baseUrl = this.routeUsesResolutionPrefix
       ? `${this.apiBaseUrl}/r/${tileSizeMeters}/${lod}/${tx}/${ty}`
       : `${this.apiBaseUrl}/${lod}/${tx}/${ty}`;
     const url = this.streamingFrameBudget.useCompressedHttpTransfer
@@ -7004,13 +7666,18 @@ export class TileStreamManager {
           !stillValidLevel;
 
         if (wasDemotedOrAborted) {
-          // Section 6.3: If a running worker job completed after demotion and we have memory headroom,
+          // Section 6.3 / TKT-042: If a running worker job completed after demotion and we have memory headroom,
           // retain the reconstructed tile in cached_inactive instead of throwing away completed worker work.
+          // Note: when evaluateLevelForViewport kept the job running on demotion without cancelling,
+          // record.state is still 'decoding' for this generation.
+          const canRetainState =
+            record.state === 'unloaded' ||
+            (record.state === 'decoding' && record.requestGeneration === generation);
           if (
-            this.hierarchy &&
+            this.isSingleResInactiveCacheActive() &&
             this.streamingFrameBudget.retainRunningWorkerJobOnDemotion &&
             !this.speculativeBackpressureActive &&
-            record.state === 'unloaded' &&
+            canRetainState &&
             this.hierarchicalBudget.maxInactiveCachedTiles > 0 &&
             this.hierarchicalBudget.inactiveCacheBudgetBytes > 0 &&
             decodeResult.decoded.lod === lod &&
@@ -7033,12 +7700,15 @@ export class TileStreamManager {
                 positionedPayload,
                 {
                   materialRegistry: this.materialRegistry,
+                  placementMode: 'study-world-mesh-offset',
+                  initialCameraZoom: this.currentCameraZoom,
                   foliagePrototypeRegistry: this.foliagePrototypeRegistry,
                   foliageRuntimeState: this.foliageRuntimeState,
                   optimizeMainThreadPrep:
                     this.tilePrepOptions.optimizeMainThreadPrep,
                 }
               );
+              record.abortController = null;
               record.reconstructed = reconstructed;
               record.decodedFootprint = fp;
               record.decodedPayload = null;
@@ -7048,6 +7718,14 @@ export class TileStreamManager {
               this.enforceResourceBudgets();
               return;
             }
+          }
+          // If the record was kept running (still 'decoding' for this generation) and we did not retain it,
+          // cleanly reset back to 'unloaded' so it is never stranded in 'decoding'.
+          if (record.state === 'decoding' && record.requestGeneration === generation) {
+            record.abortController = null;
+            record.decodedPayload = null;
+            record.decodedFootprint = null;
+            record.state = 'unloaded';
           }
           this.wastedWorkerTimeMs += decodeResult.decodeDurationMs;
           this.wastedNetworkBytes += compressedPayloadBytes;
@@ -7223,7 +7901,7 @@ export class TileStreamManager {
     const { lod, tx, ty } = record.manifest;
     const tileKey = record.tileKey;
     const tileSizeMeters = record.resolutionMeters;
-    const url = this.hierarchy
+    const url = this.routeUsesResolutionPrefix
       ? `${this.apiBaseUrl}/r/${tileSizeMeters}/${lod}/${tx}/${ty}`
       : `${this.apiBaseUrl}/${lod}/${tx}/${ty}`;
     const fetchStart = this.nowFn();
@@ -7789,7 +8467,12 @@ export class TileStreamManager {
           if (pendingTransitionNeedsVisible && !record.isVisibleInViewport) {
             continue;
           }
-        } else if (coverageGap && !record.isVisibleInViewport) {
+        } else if (
+          !record.isVisibleInViewport &&
+          (coverageGap ||
+            (this.isSingleResResourceBudgetsActive() &&
+              this.speculativeBackpressureActive))
+        ) {
           continue;
         }
         return true;
@@ -7811,6 +8494,15 @@ export class TileStreamManager {
         ) {
           continue;
         }
+        return false;
+      }
+      if (
+        !this.hierarchy &&
+        this.isLocalCommitGpuPrepActive() &&
+        record.state === 'prepared_inactive' &&
+        record.isInKeepSet &&
+        record.reconstructed !== null
+      ) {
         return false;
       }
     }

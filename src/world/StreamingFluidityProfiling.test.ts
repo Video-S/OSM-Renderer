@@ -485,6 +485,16 @@ test('TileStreamManager + StreamingProfiler records complete streaming lifecycle
           usedWebWorker: false,
         };
       },
+      getWorkerUtilizationSnapshot: () => ({
+        workerCount: 1,
+        maxConcurrentWorkers: 1,
+        busyWorkerCount: 0,
+        idleWorkerCount: 1,
+        queuedDecodeCount: 0,
+        activeDestinationWorkerCount: 0,
+        queuedDestinationDecodeCount: 0,
+        wastedWorkerTimeMs: 0,
+      }),
       dispose: () => {},
     } as any,
     profiler,

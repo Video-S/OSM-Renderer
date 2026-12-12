@@ -591,7 +591,8 @@ test('TileStreamManager shares 7 foliage prototypes, initializes newly streamed 
   };
 
   const mockFetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
+    const rawUrl = String(input);
+    const url = rawUrl.split('?')[0];
     const bytes = tilesMap.get(url);
     if (!bytes) {
       return new Response('Not Found', { status: 404 });

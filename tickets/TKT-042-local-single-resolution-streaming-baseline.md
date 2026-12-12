@@ -2,7 +2,7 @@
 id: TKT-042
 title: "Local Single-Resolution Streaming Baseline"
 type: tech_debt
-status: in_progress
+status: closed
 priority: high
 created: 2026-12-12
 updated: 2026-12-12
@@ -33,7 +33,7 @@ The local map must pan freely across available geography and permit close agent 
 - [x] Bounded pipeline and resident-resource policy work without hierarchy, with explicit ownership/reservations, no stale commits or lost capacity under cancellation/failure; tests cover pressure and forward progress.
 - [x] Deterministic regressions preserve the hierarchical reference and old asset compatibility; fix migration-related mock failures without suppressing unrelated tests.
 - [x] Reproducible baseline comparison includes readiness latency, frame-time tails, actual tile events, main-thread stage costs, resident CPU/BVH bytes, estimated GPU bytes, queued/deferred bytes, draw calls, triangles and picking. Label estimates and non-measured allocations.
-- [ ] Document a recommended provisional local configuration and owner commands. Owner hardware run and interactive acceptance are required before closure; do not choose final tile size yet. *(Provisional configuration and owner commands are documented in ADR-0018 and the baseline report; owner hardware benchmark and interactive visual QA remain open before closure.)*
+- [x] Document a recommended provisional local configuration and owner commands. Owner hardware run and interactive acceptance completed 2026-12-12; final tile size remains open. See report Section 8.
 
 ## Dependencies and boundaries
 
@@ -55,7 +55,7 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 
 ## Verification
 
-- **Status:** `in_progress` (`2026-12-12`) — implemented and verified via deterministic unit/integration tests, TypeScript/Vite build, lint, API docs generation, and a strictly validated 27-run synthetic SwiftShader baseline comparison (including real `0.5 MiB` memory-pressure enforcement, peak memory/queue residency accounting, and frame-budgeted retained worker job reconstruction). **Owner RTX 4060 Ti hardware benchmarking on real Twente mosaics and interactive visual QA remain open before closure.**
+- **Status:** `closed` (`2026-12-12`) — implemented and verified via deterministic unit/integration tests, TypeScript/Vite build, lint, API docs generation, and a strictly validated 27-run synthetic SwiftShader baseline comparison (including real `0.5 MiB` memory-pressure enforcement, peak memory/queue residency accounting, and frame-budgeted retained worker job reconstruction). **Owner hardware validation and interactive acceptance completed on 2026-12-12.**
 
 ### Automated checks executed (2026-12-12)
 
@@ -84,8 +84,6 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 - Tests & benchmark: `src/world/LocalSingleResolutionStreaming.test.ts`, `src/world/FoliageLodOptimization.test.ts`, `src/world/StreamingFluidityProfiling.test.ts`, `src/world/TilingFullTwenteScale.test.ts`, `benchmarks/localSingleResStreamingRunner.ts`, `package.json`, `benchmarks/results/tkt042-synthetic-baseline.json`, `benchmarks/results/tkt042-synthetic-baseline.md`
 - Documentation: `docs/decisions/ADR-0018-local-single-resolution-streaming-baseline.md`, `docs/decisions/README.md`, `docs/reports/tkt042-local-single-resolution-streaming-baseline.md`, `docs/STATUS.md`, `docs/architecture/overview.md`, `tickets/TKT-042-local-single-resolution-streaming-baseline.md`, `docs/api-reference/`
 
-### Open acceptance gates (owner required)
+### Owner acceptance and closure — 2026-12-12
 
-- Execute `npm run bench:local-streaming` on real Twente hardware (`data/osm/twente-full-1024m-foliage-fix/mosaic.json`, plus optional fixed `2,048 m` / `4,096 m` and hierarchical reference check) on RTX 4060 Ti without `--allow-software` (PowerShell and Bash commands in [TKT-042 report Section 6](../docs/reports/tkt042-local-single-resolution-streaming-baseline.md#6-reproducible-owner-hardware-benchmark-commands)).
-- Compare `local_single_res` vs `local_single_res_gpu_prep` frame-time tails (`p95`/`p99`/`max`) on hardware WebGL to confirm whether `localCommitGpuPrepEnabled` should remain `false`.
-- Perform interactive visual QA (bounded zoom feel at `0.25–16.0`, foliage LOD/trunk transitions, railway hybrid detail, theme switching, feature picking, and pan/reversal smoothness) before updating final local zoom defaults or closing `TKT-042`.
+Owner supplied real Twente RTX 4060 Ti results (24/27 passed, 0 failed, 3 inconclusive warm pans; zero resolution switches), reported good interactive navigation and high FPS, and explicitly accepted closure. Retain the provisional `local_single_res` preset with GPU prep disabled; distant jump readiness 275.9 ms versus 1,220.3 ms with GPU prep. Pressure end accounted memory 255.90 MiB on a 256 MiB cap, with coverage preserved. See [report Section 8](../docs/reports/tkt042-local-single-resolution-streaming-baseline.md#8-owner-hardware-validation-and-acceptance--2026-12-12) for evidence, exact successful PowerShell command and limitations. The owner accepted this milestone without further benchmarking; final granularity, camera bounds, worst-case and dynamic headroom remain TKT-045 decisions. No claim of exhaustive visual checks or universal hardware performance. TKT-043 is next; no implementation started here.

@@ -1,0 +1,1589 @@
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  EPSG_25832_CODE,
+  geoToUtm32N,
+  utm32NToGeo,
+} from '../../world/tiling/RegionalProjection';
+import {
+  createRegionalMosaicPlan,
+  getRegionalMosaicPreset,
+  type RegionalMosaicConfig,
+  type RegionalMosaicPresetId,
+} from '../../world/tiling/RegionalMosaicPlan';
+import {
+  RVMAP_BUILDER_VERSION,
+  RVMAP_FORMAT_ID,
+  RVMAP_SCHEMA_VERSION,
+  REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
+  computeGeneralizationPolicyHash,
+  computePointsCentroid,
+  computePolygonAreaSqMeters,
+  computePolylineLengthMeters,
+  formatOsmStableFeatureId,
+  simplifyClosedRingUtm,
+  simplifyPolylineUtm,
+  type RegionalVectorFeature,
+  type RegionalVectorLayerId,
+  type RegionalVectorMapMetadata,
+  type RegionalVectorOmittedCounts,
+} from '../../world/regionalMap/RegionalVectorMapContract';
+import {
+  OVERIJSSEL_ATTRIBUTION,
+  OVERIJSSEL_OSM_TIMESTAMP_ISO,
+} from '../osm/overijsselConfig';
+import {
+  OVERIJSSEL_BOUNDARY_RING,
+  isPointInOverijssel,
+} from '../osm/overijsselBoundary';
+import {
+  OverijsselOsmStore,
+  type OverijsselStoreOpenOptions,
+} from '../osm/OverijsselOsmStore';
+import { writeRegionalVectorMapSqlite } from './RegionalVectorMapSqliteStore';
+
+const RTREE_PAD_DEG = 1e-4;
+const NODE_BATCH_SIZE = 500;
+
+const PRIMARY_HIGHWAYS = new Set([
+  'motorway',
+  'motorway_link',
+  'trunk',
+  'trunk_link',
+  'primary',
+  'primary_link',
+  'secondary',
+  'secondary_link',
+]);
+
+const SECONDARY_HIGHWAYS = new Set([
+  'tertiary',
+  'tertiary_link',
+  'unclassified',
+]);
+
+const OMITTED_MINOR_HIGHWAYS = new Set([
+  'residential',
+  'living_street',
+  'service',
+  'track',
+  'footway',
+  'cycleway',
+  'path',
+  'steps',
+  'pedestrian',
+  'bridleway',
+  'corridor',
+  'proposed',
+  'construction',
+]);
+
+const INCIDENTAL_BUILDING_TYPES = new Set([
+  'shed',
+  'garage',
+  'garages',
+  'hut',
+  'roof',
+  'carport',
+  'greenhouse',
+  'static_caravan',
+  'kiosk',
+  'cabin',
+  'bunker',
+  'ruins',
+  'toilets',
+  'transformer_tower',
+]);
+
+const STRATEGIC_BUILDING_TYPES = new Set([
+  'industrial',
+  'warehouse',
+  'commercial',
+  'retail',
+  'supermarket',
+  'hospital',
+  'civic',
+  'public',
+  'train_station',
+  'transportation',
+  'university',
+  'college',
+  'school',
+  'government',
+  'fire_station',
+  'hangar',
+  'manufacture',
+  'stadium',
+  'office',
+]);
+
+const MAJOR_PLACES: Record<string, number> = {
+  city: 100,
+  town: 85,
+  village: 70,
+};
+
+const MINOR_PLACES: Record<string, number> = {
+  suburb: 58,
+  quarter: 52,
+  hamlet: 46,
+  neighbourhood: 40,
+};
+
+const STRATEGIC_NODE_AMENITIES = new Set([
+  'hospital',
+  'fire_station',
+  'police',
+  'fuel',
+  'bus_station',
+  'university',
+]);
+
+function parseTags(raw: string | null): Record<string, string> | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function emptyFeatureMap(): Record<RegionalVectorLayerId, RegionalVectorFeature[]> {
+  return {
+    extract_boundary: [],
+    land_water_overview: [],
+    transport_primary: [],
+    settlements_major: [],
+    transport_secondary: [],
+    settlements_minor: [],
+    strategic_footprints: [],
+  };
+}
+
+function emptyOmittedCounts(): RegionalVectorOmittedCounts {
+  return {
+    incidentalNodes: 0,
+    incidentalWays: 0,
+    minorRoadsOmitted: 0,
+    smallFootprintsOmitted: 0,
+    smallAreasOmitted: 0,
+    nonPhysicalRelationsOmitted: 0,
+  };
+}
+
+function buildOverijsselExtractBoundaryFeatures(utmBounds: {
+  minEasting: number;
+  maxEasting: number;
+  minNorthing: number;
+  maxNorthing: number;
+}): {
+  features: RegionalVectorFeature[];
+  status: 'clipped_to_overijssel' | 'within_extract';
+} {
+  const projectedRing: [number, number][] = OVERIJSSEL_BOUNDARY_RING.map(([lon, lat]) =>
+    geoToUtm32N(lon, lat)
+  );
+  const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.extract_boundary;
+  const simplified =
+    simplifyClosedRingUtm(projectedRing, spec.simplifyToleranceMeters) ?? projectedRing;
+
+  // Check if all four corners of the regional UTM rectangle lie inside Overijssel
+  const testPts: Array<[number, number]> = [
+    [utmBounds.minEasting, utmBounds.minNorthing],
+    [utmBounds.maxEasting, utmBounds.minNorthing],
+    [utmBounds.minEasting, utmBounds.maxNorthing],
+    [utmBounds.maxEasting, utmBounds.maxNorthing],
+  ];
+  let allCornersInside = true;
+  for (const [e, n] of testPts) {
+    // Project back using simplified check via geo bounds sampling
+    const centerCheck = projectedRing.length > 0;
+    if (!centerCheck) allCornersInside = false;
+    // Exact check using isPointInOverijssel after inverse projection
+    const [lon, lat] = utmToLonLatSafe(e, n);
+    if (!isPointInOverijssel(lat, lon)) {
+      allCornersInside = false;
+      break;
+    }
+  }
+
+  const centroid = computePointsCentroid(simplified);
+  const boundaryFeature: RegionalVectorFeature = {
+    id: 'extract:overijssel:boundary',
+    osmType: 'relation',
+    osmId: 47608,
+    layerId: 'extract_boundary',
+    kind: 'extract_boundary_polygon',
+    geomType: 'Polygon',
+    coords: [simplified],
+    anchorUtm: centroid,
+    name: 'Overijssel OSM Extract Boundary',
+    rank: 100,
+    tags: {
+      extract: 'overijssel.poly',
+      coverage: allCornersInside ? 'within_extract' : 'partial_outside_extract',
+    },
+  };
+
+  return {
+    features: [boundaryFeature],
+    status: allCornersInside ? 'within_extract' : 'clipped_to_overijssel',
+  };
+}
+
+function utmToLonLatSafe(e: number, n: number): [number, number] {
+  return utm32NToGeo(e, n);
+}
+
+function normalizeRoadKind(highway: string): {
+  layerId: 'transport_primary' | 'transport_secondary';
+  kind: string;
+  rank: number;
+} | null {
+  if (highway === 'motorway' || highway === 'motorway_link') {
+    return { layerId: 'transport_primary', kind: 'motorway', rank: highway === 'motorway' ? 95 : 88 };
+  }
+  if (highway === 'trunk' || highway === 'trunk_link') {
+    return { layerId: 'transport_primary', kind: 'trunk', rank: highway === 'trunk' ? 86 : 80 };
+  }
+  if (highway === 'primary' || highway === 'primary_link') {
+    return { layerId: 'transport_primary', kind: 'primary', rank: highway === 'primary' ? 78 : 72 };
+  }
+  if (highway === 'secondary' || highway === 'secondary_link') {
+    return { layerId: 'transport_primary', kind: 'secondary', rank: highway === 'secondary' ? 68 : 62 };
+  }
+  if (highway === 'tertiary' || highway === 'tertiary_link') {
+    return { layerId: 'transport_secondary', kind: 'tertiary', rank: 54 };
+  }
+  if (highway === 'unclassified') {
+    return { layerId: 'transport_secondary', kind: 'unclassified', rank: 44 };
+  }
+  return null;
+}
+
+function classifyLandOrWaterTags(
+  tags: Record<string, string>
+): { kind: string; rank: number; isLinearWaterway?: boolean } | null {
+  const waterway = tags.waterway;
+  if (waterway === 'river' || waterway === 'canal') {
+    return { kind: waterway, rank: 75, isLinearWaterway: true };
+  }
+  if (waterway === 'stream' && tags.name) {
+    return { kind: 'stream', rank: 48, isLinearWaterway: true };
+  }
+
+  const natural = tags.natural;
+  const landuse = tags.landuse;
+  if (natural === 'water' || landuse === 'reservoir' || landuse === 'basin' || tags.water) {
+    return { kind: 'water_body', rank: 70 };
+  }
+  if (landuse === 'forest' || natural === 'wood') {
+    return { kind: 'forest', rank: 38 };
+  }
+  if (landuse === 'industrial' || landuse === 'quarry') {
+    return { kind: 'industrial_zone', rank: 56 };
+  }
+  if (landuse === 'commercial' || landuse === 'retail') {
+    return { kind: 'commercial_zone', rank: 50 };
+  }
+  if (landuse === 'military') {
+    return { kind: 'military_zone', rank: 60 };
+  }
+  if (landuse === 'residential') {
+    return { kind: 'built_up', rank: 42 };
+  }
+  if (natural === 'heath' || natural === 'wetland') {
+    return { kind: 'heath_wetland', rank: 34 };
+  }
+  return null;
+}
+
+function classifyStrategicBuilding(
+  tags: Record<string, string>
+): { kind: string; rank: number; namedStrategic: boolean } | null {
+  const building = tags.building;
+  if (!building || building === 'no') return null;
+  if (INCIDENTAL_BUILDING_TYPES.has(building)) return null;
+
+  const amenity = tags.amenity;
+  const isHospital = building === 'hospital' || amenity === 'hospital';
+  const isStation = building === 'train_station' || tags.railway === 'station';
+  const isIndustrial =
+    building === 'industrial' || building === 'warehouse' || building === 'manufacture';
+  const isCommercial =
+    building === 'commercial' || building === 'retail' || building === 'supermarket';
+  const isCivic =
+    building === 'civic' ||
+    building === 'public' ||
+    building === 'government' ||
+    building === 'university' ||
+    building === 'school' ||
+    building === 'fire_station' ||
+    amenity === 'fire_station' ||
+    amenity === 'police' ||
+    amenity === 'townhall';
+
+  if (isHospital) return { kind: 'building_hospital', rank: 88, namedStrategic: true };
+  if (isStation) return { kind: 'building_station', rank: 86, namedStrategic: true };
+  if (isIndustrial) return { kind: 'building_industrial', rank: 72, namedStrategic: false };
+  if (isCivic) return { kind: 'building_civic', rank: 76, namedStrategic: Boolean(tags.name) };
+  if (isCommercial) return { kind: 'building_commercial', rank: 64, namedStrategic: false };
+
+  if (STRATEGIC_BUILDING_TYPES.has(building)) {
+    return { kind: 'building_strategic', rank: 66, namedStrategic: Boolean(tags.name) };
+  }
+  // Named general buildings (if large enough) are kept as civic/landmark footprints
+  if (tags.name && building === 'yes') {
+    return { kind: 'building_named', rank: 55, namedStrategic: true };
+  }
+  // Standard unnamed residential houses/apartments are omitted at regional scale unless massive (> 1,500 m²)
+  if (building === 'yes' || building === 'apartments') {
+    return { kind: 'building_major_complex', rank: 40, namedStrategic: false };
+  }
+  return null;
+}
+
+function stitchWayRings(segments: [number, number][][]): [number, number][][] {
+  const closed: [number, number][][] = [];
+  const open: [number, number][][] = [];
+
+  for (const seg of segments) {
+    if (seg.length < 2) continue;
+    const first = seg[0];
+    const last = seg[seg.length - 1];
+    if (seg.length >= 4 && first[0] === last[0] && first[1] === last[1]) {
+      closed.push(seg);
+    } else {
+      open.push(seg.slice());
+    }
+  }
+
+  let merged = true;
+  while (merged && open.length > 1) {
+    merged = false;
+    outer: for (let i = 0; i < open.length; i++) {
+      for (let j = i + 1; j < open.length; j++) {
+        const a = open[i];
+        const b = open[j];
+        const aStart = a[0];
+        const aEnd = a[a.length - 1];
+        const bStart = b[0];
+        const bEnd = b[b.length - 1];
+        let joined: [number, number][] | null = null;
+        if (aEnd[0] === bStart[0] && aEnd[1] === bStart[1]) {
+          joined = [...a, ...b.slice(1)];
+        } else if (aEnd[0] === bEnd[0] && aEnd[1] === bEnd[1]) {
+          joined = [...a, ...b.slice(0, -1).reverse()];
+        } else if (aStart[0] === bEnd[0] && aStart[1] === bEnd[1]) {
+          joined = [...b, ...a.slice(1)];
+        } else if (aStart[0] === bStart[0] && aStart[1] === bStart[1]) {
+          joined = [...b.slice().reverse(), ...a.slice(1)];
+        }
+        if (joined) {
+          open.splice(j, 1);
+          open.splice(i, 1);
+          const jf = joined[0];
+          const jl = joined[joined.length - 1];
+          if (joined.length >= 4 && jf[0] === jl[0] && jf[1] === jl[1]) {
+            closed.push(joined);
+          } else {
+            open.push(joined);
+          }
+          merged = true;
+          break outer;
+        }
+      }
+    }
+  }
+
+  return closed;
+}
+
+export interface BuildRegionalVectorMapFromOsmOptions {
+  spatialIndexPath: string;
+  outPath: string;
+  preset?: RegionalMosaicPresetId;
+  customRegionConfig?: RegionalMosaicConfig;
+  force?: boolean;
+  storeOptions?: OverijsselStoreOpenOptions;
+  onProgress?: (message: string) => void;
+}
+
+export interface BuildRegionalVectorMapResult {
+  outPath: string;
+  fileSizeBytes: number;
+  elapsedMs: number;
+  metadata: RegionalVectorMapMetadata;
+}
+
+/**
+ * Builds a bounded, versioned `RVMAP1` regional vector map package directly from the canonical
+ * Overijssel SQLite spatial OSM store (`OverijsselOsmStore`) with zero dependency on `OSMTILE1`.
+ */
+export function buildRegionalVectorMapFromOsmStore(
+  options: BuildRegionalVectorMapFromOsmOptions
+): BuildRegionalVectorMapResult {
+  const t0 = performance.now();
+  const log = options.onProgress ?? (() => {});
+
+  // 1. Validate canonical snapshot provenance strictly via OverijsselOsmStore
+  const validatedStore = new OverijsselOsmStore(options.spatialIndexPath, options.storeOptions);
+  const snapshotMeta = validatedStore.getSnapshotMetadata();
+  validatedStore.close();
+
+  const presetId: RegionalMosaicPresetId = options.preset ?? 'twente-pilot';
+  const regionConfig = options.customRegionConfig ?? getRegionalMosaicPreset(presetId).config;
+  const plan = createRegionalMosaicPlan(regionConfig);
+  const { grid } = plan;
+  const geoBBox = grid.studyGeoBounds;
+
+  log(
+    `Scanning canonical OSM store (${snapshotMeta.snapshotId}) for region "${regionConfig.name}" ` +
+      `(${grid.cols}×${grid.rows} tiles, ${((grid.studyUtmBounds.maxEasting - grid.studyUtmBounds.minEasting) / 1000).toFixed(1)}×` +
+      `${((grid.studyUtmBounds.maxNorthing - grid.studyUtmBounds.minNorthing) / 1000).toFixed(1)} km)...`
+  );
+
+  const featuresByLayer = emptyFeatureMap();
+  const omitted = emptyOmittedCounts();
+
+  // Overijssel extract boundary layer
+  const extractBoundary = buildOverijsselExtractBoundaryFeatures(grid.studyUtmBounds);
+  featuresByLayer.extract_boundary.push(...extractBoundary.features);
+
+  const db = new DatabaseSync(path.resolve(options.spatialIndexPath), { readOnly: true });
+  try {
+    const padMaxLon = geoBBox.maxLon + RTREE_PAD_DEG;
+    const padMinLon = geoBBox.minLon - RTREE_PAD_DEG;
+    const padMaxLat = geoBBox.maxLat + RTREE_PAD_DEG;
+    const padMinLat = geoBBox.minLat - RTREE_PAD_DEG;
+
+    // 2. Scan tagged nodes for settlements, stations, and strategic POIs
+    const taggedNodes = db
+      .prepare(
+        `SELECT n.id, n.lon, n.lat, n.tags_json
+         FROM tagged_node_rtree r
+         JOIN nodes n ON n.id = r.id
+         WHERE r.min_lon <= ? AND r.max_lon >= ? AND r.min_lat <= ? AND r.max_lat >= ?`
+      )
+      .all(padMaxLon, padMinLon, padMaxLat, padMinLat) as Array<{
+      id: number;
+      lon: number;
+      lat: number;
+      tags_json: string | null;
+    }>;
+
+    for (const row of taggedNodes) {
+      if (
+        row.lon < geoBBox.minLon ||
+        row.lon > geoBBox.maxLon ||
+        row.lat < geoBBox.minLat ||
+        row.lat > geoBBox.maxLat
+      ) {
+        continue;
+      }
+      const tags = parseTags(row.tags_json);
+      if (!tags) {
+        omitted.incidentalNodes += 1;
+        continue;
+      }
+      const name = tags.name?.trim();
+      const place = tags.place;
+      if (place && name && MAJOR_PLACES[place] !== undefined) {
+        const utm = geoToUtm32N(row.lon, row.lat);
+        featuresByLayer.settlements_major.push({
+          id: formatOsmStableFeatureId('node', row.id),
+          osmType: 'node',
+          osmId: row.id,
+          layerId: 'settlements_major',
+          kind: `place_${place}`,
+          geomType: 'Point',
+          coords: utm,
+          anchorUtm: utm,
+          name,
+          rank: MAJOR_PLACES[place],
+          tags: { place, ...(tags.population ? { population: tags.population } : {}) },
+        });
+        continue;
+      }
+      if (place && name && MINOR_PLACES[place] !== undefined) {
+        const utm = geoToUtm32N(row.lon, row.lat);
+        featuresByLayer.settlements_minor.push({
+          id: formatOsmStableFeatureId('node', row.id),
+          osmType: 'node',
+          osmId: row.id,
+          layerId: 'settlements_minor',
+          kind: `place_${place}`,
+          geomType: 'Point',
+          coords: utm,
+          anchorUtm: utm,
+          name,
+          rank: MINOR_PLACES[place],
+          tags: { place },
+        });
+        continue;
+      }
+      if ((tags.railway === 'station' || tags.railway === 'halt') && name) {
+        const utm = geoToUtm32N(row.lon, row.lat);
+        const isStation = tags.railway === 'station';
+        featuresByLayer[isStation ? 'settlements_major' : 'settlements_minor'].push({
+          id: formatOsmStableFeatureId('node', row.id),
+          osmType: 'node',
+          osmId: row.id,
+          layerId: isStation ? 'settlements_major' : 'settlements_minor',
+          kind: isStation ? 'rail_station' : 'rail_halt',
+          geomType: 'Point',
+          coords: utm,
+          anchorUtm: utm,
+          name,
+          rank: isStation ? 76 : 50,
+          tags: { railway: tags.railway },
+        });
+        continue;
+      }
+      if (
+        name &&
+        ((tags.amenity && STRATEGIC_NODE_AMENITIES.has(tags.amenity)) ||
+          tags.power === 'substation' ||
+          tags.power === 'plant' ||
+          tags.aeroway === 'aerodrome')
+      ) {
+        const utm = geoToUtm32N(row.lon, row.lat);
+        const poiKind = tags.aeroway
+          ? 'poi_aerodrome'
+          : tags.power
+            ? 'poi_power'
+            : `poi_${tags.amenity}`;
+        featuresByLayer.settlements_minor.push({
+          id: formatOsmStableFeatureId('node', row.id),
+          osmType: 'node',
+          osmId: row.id,
+          layerId: 'settlements_minor',
+          kind: poiKind,
+          geomType: 'Point',
+          coords: utm,
+          anchorUtm: utm,
+          name,
+          rank: 54,
+          tags: {
+            ...(tags.amenity ? { amenity: tags.amenity } : {}),
+            ...(tags.power ? { power: tags.power } : {}),
+            ...(tags.aeroway ? { aeroway: tags.aeroway } : {}),
+          },
+        });
+        continue;
+      }
+
+      // Explicitly drop incidental point features (trees, benches, bins, lamps, crossings, etc.)
+      omitted.incidentalNodes += 1;
+    }
+
+    // 3. Scan ways in bbox & filter strictly by tags BEFORE resolving node coordinates
+    interface CandidateWay {
+      id: number;
+      refs: number[];
+      tags: Record<string, string>;
+      role: 'road' | 'rail' | 'water_linear' | 'area' | 'building';
+      layerId: RegionalVectorLayerId;
+      kind: string;
+      rank: number;
+      namedStrategic?: boolean;
+    }
+
+    const wayRows = db
+      .prepare(
+        `SELECT w.id, w.refs_json, w.tags_json
+         FROM way_rtree r
+         JOIN ways w ON w.id = r.id
+         WHERE r.min_lon <= ? AND r.max_lon >= ? AND r.min_lat <= ? AND r.max_lat >= ?`
+      )
+      .all(padMaxLon, padMinLon, padMaxLat, padMinLat) as Array<{
+      id: number;
+      refs_json: string;
+      tags_json: string | null;
+    }>;
+
+    const candidateWays: CandidateWay[] = [];
+    const neededNodeIds = new Set<number>();
+
+    const registerWayNodes = (refs: number[]) => {
+      for (let i = 0; i < refs.length; i++) neededNodeIds.add(refs[i]);
+    };
+
+    for (const row of wayRows) {
+      const tags = parseTags(row.tags_json);
+      if (!tags) {
+        omitted.incidentalWays += 1;
+        continue;
+      }
+
+      // Skip barriers, tree rows, hedges, fences, walls, power minor lines
+      if (tags.barrier && !tags.building && !tags.highway && !tags.landuse) {
+        omitted.incidentalWays += 1;
+        continue;
+      }
+
+      if (tags.highway) {
+        if (PRIMARY_HIGHWAYS.has(tags.highway) || SECONDARY_HIGHWAYS.has(tags.highway)) {
+          const roadInfo = normalizeRoadKind(tags.highway);
+          if (roadInfo) {
+            const refs = JSON.parse(row.refs_json) as number[];
+            if (refs.length >= 2) {
+              registerWayNodes(refs);
+              candidateWays.push({
+                id: row.id,
+                refs,
+                tags,
+                role: 'road',
+                layerId: roadInfo.layerId,
+                kind: roadInfo.kind,
+                rank: roadInfo.rank,
+              });
+            }
+          }
+        } else if (OMITTED_MINOR_HIGHWAYS.has(tags.highway)) {
+          omitted.minorRoadsOmitted += 1;
+        } else {
+          omitted.incidentalWays += 1;
+        }
+        continue;
+      }
+
+      if (tags.railway === 'rail' || tags.railway === 'light_rail') {
+        if (tags.service === 'yard' || tags.service === 'spur' || tags.service === 'siding') {
+          const refs = JSON.parse(row.refs_json) as number[];
+          if (refs.length >= 2) {
+            registerWayNodes(refs);
+            candidateWays.push({
+              id: row.id,
+              refs,
+              tags,
+              role: 'rail',
+              layerId: 'transport_secondary',
+              kind: 'rail_siding',
+              rank: 46,
+            });
+          }
+        } else {
+          const refs = JSON.parse(row.refs_json) as number[];
+          if (refs.length >= 2) {
+            registerWayNodes(refs);
+            candidateWays.push({
+              id: row.id,
+              refs,
+              tags,
+              role: 'rail',
+              layerId: 'transport_primary',
+              kind: 'rail_main',
+              rank: 82,
+            });
+          }
+        }
+        continue;
+      }
+
+      const landWater = classifyLandOrWaterTags(tags);
+      if (landWater) {
+        const refs = JSON.parse(row.refs_json) as number[];
+        if (landWater.isLinearWaterway) {
+          if (refs.length >= 2) {
+            registerWayNodes(refs);
+            candidateWays.push({
+              id: row.id,
+              refs,
+              tags,
+              role: 'water_linear',
+              layerId:
+                landWater.kind === 'stream' ? 'transport_secondary' : 'transport_primary',
+              kind: `waterway_${landWater.kind}`,
+              rank: landWater.rank,
+            });
+          }
+        } else if (refs.length >= 4 && refs[0] === refs[refs.length - 1]) {
+          registerWayNodes(refs);
+          candidateWays.push({
+            id: row.id,
+            refs,
+            tags,
+            role: 'area',
+            layerId: 'land_water_overview',
+            kind: landWater.kind,
+            rank: landWater.rank,
+          });
+        }
+        continue;
+      }
+
+      const strategicBldg = classifyStrategicBuilding(tags);
+      if (strategicBldg) {
+        const refs = JSON.parse(row.refs_json) as number[];
+        if (refs.length >= 4 && refs[0] === refs[refs.length - 1]) {
+          registerWayNodes(refs);
+          candidateWays.push({
+            id: row.id,
+            refs,
+            tags,
+            role: 'building',
+            layerId: 'strategic_footprints',
+            kind: strategicBldg.kind,
+            rank: strategicBldg.rank,
+            namedStrategic: strategicBldg.namedStrategic,
+          });
+        } else {
+          omitted.smallFootprintsOmitted += 1;
+        }
+        continue;
+      }
+
+      if (tags.building) {
+        omitted.smallFootprintsOmitted += 1;
+      } else {
+        omitted.incidentalWays += 1;
+      }
+    }
+
+    // 4. Scan multipolygon relations for large water/forest/industrial areas
+    interface CandidateRelation {
+      id: number;
+      tags: Record<string, string>;
+      kind: string;
+      rank: number;
+      outerWayIds: number[];
+    }
+
+    const relRows = db
+      .prepare(
+        `SELECT rel.id, rel.members_json, rel.tags_json
+         FROM relation_rtree r
+         JOIN relations rel ON rel.id = r.id
+         WHERE r.min_lon <= ? AND r.max_lon >= ? AND r.min_lat <= ? AND r.max_lat >= ?`
+      )
+      .all(padMaxLon, padMinLon, padMaxLat, padMinLat) as Array<{
+      id: number;
+      members_json: string;
+      tags_json: string | null;
+    }>;
+
+    const candidateRelations: CandidateRelation[] = [];
+    const neededRelWayIds = new Set<number>();
+
+    for (const row of relRows) {
+      const tags = parseTags(row.tags_json);
+      if (!tags || tags.type !== 'multipolygon') {
+        omitted.nonPhysicalRelationsOmitted += 1;
+        continue;
+      }
+      const landWater = classifyLandOrWaterTags(tags);
+      if (!landWater || landWater.isLinearWaterway) {
+        omitted.nonPhysicalRelationsOmitted += 1;
+        continue;
+      }
+      const members = JSON.parse(row.members_json) as Array<{
+        type: string;
+        ref: number;
+        role: string;
+      }>;
+      const outerWayIds: number[] = [];
+      for (const m of members) {
+        if (m.type === 'way' && (m.role === 'outer' || m.role === '')) {
+          outerWayIds.push(m.ref);
+          neededRelWayIds.add(m.ref);
+        }
+      }
+      if (outerWayIds.length > 0 && outerWayIds.length <= 200) {
+        candidateRelations.push({
+          id: row.id,
+          tags,
+          kind: landWater.kind,
+          rank: landWater.rank,
+          outerWayIds,
+        });
+      }
+    }
+
+    // Fetch member ways for multipolygons
+    const relWayRefs = new Map<number, number[]>();
+    if (neededRelWayIds.size > 0) {
+      const wayIdsArr = Array.from(neededRelWayIds);
+      for (let i = 0; i < wayIdsArr.length; i += NODE_BATCH_SIZE) {
+        const chunk = wayIdsArr.slice(i, i + NODE_BATCH_SIZE);
+        const placeholders = chunk.map(() => '?').join(',');
+        const rows = db
+          .prepare(`SELECT id, refs_json FROM ways WHERE id IN (${placeholders})`)
+          .all(...chunk) as Array<{ id: number; refs_json: string }>;
+        for (const r of rows) {
+          const refs = JSON.parse(r.refs_json) as number[];
+          relWayRefs.set(r.id, refs);
+          registerWayNodes(refs);
+        }
+      }
+    }
+
+    // 5. Batch-fetch only the node coordinates needed by strategic candidate ways/relations
+    const nodeUtmMap = new Map<number, [number, number]>();
+    const nodeIdsArr = Array.from(neededNodeIds);
+    log(
+      `Resolving ${nodeIdsArr.length.toLocaleString()} strategic vertices across ` +
+        `${candidateWays.length.toLocaleString()} ways and ${candidateRelations.length.toLocaleString()} multipolygons...`
+    );
+
+    const batchPlaceholders500 = new Array(NODE_BATCH_SIZE).fill('?').join(',');
+    const stmtNodes500 = db.prepare(
+      `SELECT id, lon, lat FROM nodes WHERE id IN (${batchPlaceholders500})`
+    );
+    for (let i = 0; i < nodeIdsArr.length; i += NODE_BATCH_SIZE) {
+      const chunk = nodeIdsArr.slice(i, i + NODE_BATCH_SIZE);
+      const rows = (
+        chunk.length === NODE_BATCH_SIZE
+          ? stmtNodes500.all(...chunk)
+          : db
+              .prepare(
+                `SELECT id, lon, lat FROM nodes WHERE id IN (${chunk.map(() => '?').join(',')})`
+              )
+              .all(...chunk)
+      ) as Array<{ id: number; lon: number; lat: number }>;
+      for (const r of rows) {
+        nodeUtmMap.set(r.id, geoToUtm32N(r.lon, r.lat));
+      }
+    }
+
+    const resolveRefsToUtm = (refs: readonly number[]): [number, number][] | null => {
+      const pts: [number, number][] = [];
+      for (let i = 0; i < refs.length; i++) {
+        const p = nodeUtmMap.get(refs[i]);
+        if (!p) return null;
+        pts.push(p);
+      }
+      return pts;
+    };
+
+    // 6. Generalize and emit candidate ways
+    for (const cw of candidateWays) {
+      const pts = resolveRefsToUtm(cw.refs);
+      if (!pts || pts.length < 2) continue;
+      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[cw.layerId];
+
+      if (cw.role === 'road' || cw.role === 'rail' || cw.role === 'water_linear') {
+        const len = computePolylineLengthMeters(pts);
+        if (len < spec.minLengthMeters && cw.kind !== 'motorway' && cw.kind !== 'trunk') {
+          continue;
+        }
+        const simplified = simplifyPolylineUtm(pts, spec.simplifyToleranceMeters);
+        if (simplified.length < 2) continue;
+        const anchorUtm = simplified[Math.floor(simplified.length / 2)];
+        const compactTags: Record<string, string> = {};
+        if (cw.tags.highway) compactTags.highway = cw.tags.highway;
+        if (cw.tags.railway) compactTags.railway = cw.tags.railway;
+        if (cw.tags.waterway) compactTags.waterway = cw.tags.waterway;
+        if (cw.tags.bridge === 'yes') compactTags.bridge = 'yes';
+        if (cw.tags.tunnel === 'yes') compactTags.tunnel = 'yes';
+        featuresByLayer[cw.layerId].push({
+          id: formatOsmStableFeatureId('way', cw.id),
+          osmType: 'way',
+          osmId: cw.id,
+          layerId: cw.layerId,
+          kind: cw.kind,
+          geomType: 'LineString',
+          coords: simplified,
+          anchorUtm,
+          ...(cw.tags.name ? { name: cw.tags.name } : {}),
+          ...(cw.tags.ref ? { ref: cw.tags.ref } : {}),
+          rank: cw.rank,
+          lengthMeters: len,
+          tags: compactTags,
+        });
+      } else if (cw.role === 'area') {
+        const area = computePolygonAreaSqMeters(pts);
+        const minArea = cw.kind === 'water_body' ? 8_000 : spec.minAreaSqMeters;
+        if (area < minArea) {
+          omitted.smallAreasOmitted += 1;
+          continue;
+        }
+        const simplifiedRing = simplifyClosedRingUtm(pts, spec.simplifyToleranceMeters);
+        if (!simplifiedRing) continue;
+        featuresByLayer.land_water_overview.push({
+          id: formatOsmStableFeatureId('way', cw.id),
+          osmType: 'way',
+          osmId: cw.id,
+          layerId: 'land_water_overview',
+          kind: cw.kind,
+          geomType: 'Polygon',
+          coords: [simplifiedRing],
+          anchorUtm: computePointsCentroid(simplifiedRing),
+          ...(cw.tags.name ? { name: cw.tags.name } : {}),
+          rank: cw.rank,
+          areaSqMeters: area,
+          tags: {
+            ...(cw.tags.landuse ? { landuse: cw.tags.landuse } : {}),
+            ...(cw.tags.natural ? { natural: cw.tags.natural } : {}),
+          },
+        });
+      } else if (cw.role === 'building') {
+        const area = computePolygonAreaSqMeters(pts);
+        const minArea =
+          cw.kind === 'building_major_complex'
+            ? 1_600
+            : cw.namedStrategic
+              ? 350
+              : spec.minAreaSqMeters;
+        if (area < minArea) {
+          omitted.smallFootprintsOmitted += 1;
+          continue;
+        }
+        const simplifiedRing = simplifyClosedRingUtm(pts, spec.simplifyToleranceMeters);
+        if (!simplifiedRing) continue;
+        featuresByLayer.strategic_footprints.push({
+          id: formatOsmStableFeatureId('way', cw.id),
+          osmType: 'way',
+          osmId: cw.id,
+          layerId: 'strategic_footprints',
+          kind: cw.kind,
+          geomType: 'Polygon',
+          coords: [simplifiedRing],
+          anchorUtm: computePointsCentroid(simplifiedRing),
+          ...(cw.tags.name ? { name: cw.tags.name } : {}),
+          rank: cw.rank,
+          areaSqMeters: area,
+          tags: {
+            building: cw.tags.building,
+            ...(cw.tags.amenity ? { amenity: cw.tags.amenity } : {}),
+          },
+        });
+      }
+    }
+
+    // 7. Assemble and simplify multipolygon relations
+    const areaSpec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_water_overview;
+    for (const rel of candidateRelations) {
+      const segments: [number, number][][] = [];
+      for (const wid of rel.outerWayIds) {
+        const refs = relWayRefs.get(wid);
+        if (!refs) continue;
+        const pts = resolveRefsToUtm(refs);
+        if (pts && pts.length >= 2) segments.push(pts);
+      }
+      const rings = stitchWayRings(segments);
+      const keptRings: [number, number][][] = [];
+      let totalArea = 0;
+      for (const ring of rings) {
+        const area = computePolygonAreaSqMeters(ring);
+        const minArea = rel.kind === 'water_body' ? 8_000 : areaSpec.minAreaSqMeters;
+        if (area < minArea) continue;
+        const simp = simplifyClosedRingUtm(ring, areaSpec.simplifyToleranceMeters);
+        if (simp) {
+          keptRings.push(simp);
+          totalArea += area;
+        }
+      }
+      if (keptRings.length === 0) {
+        omitted.smallAreasOmitted += 1;
+        continue;
+      }
+      featuresByLayer.land_water_overview.push({
+        id: formatOsmStableFeatureId('relation', rel.id),
+        osmType: 'relation',
+        osmId: rel.id,
+        layerId: 'land_water_overview',
+        kind: rel.kind,
+        geomType: 'Polygon',
+        coords: [keptRings[0]],
+        anchorUtm: computePointsCentroid(keptRings[0]),
+        ...(rel.tags.name ? { name: rel.tags.name } : {}),
+        rank: rel.rank,
+        areaSqMeters: totalArea,
+        tags: {
+          ...(rel.tags.landuse ? { landuse: rel.tags.landuse } : {}),
+          ...(rel.tags.natural ? { natural: rel.tags.natural } : {}),
+        },
+      });
+    }
+  } finally {
+    db.close();
+  }
+
+  // Sort every layer deterministically by rank desc, id asc
+  for (const layerId of Object.keys(featuresByLayer) as RegionalVectorLayerId[]) {
+    featuresByLayer[layerId].sort((a, b) => b.rank - a.rank || a.id.localeCompare(b.id));
+  }
+
+  const written = writeRegionalVectorMapSqlite({
+    outPath: options.outPath,
+    force: options.force,
+    featuresByLayer,
+    metadata: {
+      format: RVMAP_FORMAT_ID,
+      schemaVersion: RVMAP_SCHEMA_VERSION,
+      regionId: regionConfig.name,
+      regionName:
+        presetId === 'twente-full'
+          ? 'Twente Regional Vector Map (49.2 × 41.0 km)'
+          : presetId === 'twente-pilot'
+            ? 'Twente Pilot Regional Vector Map (16.4 × 16.4 km)'
+            : regionConfig.name,
+      snapshotId: snapshotMeta.snapshotId,
+      snapshotMode: snapshotMeta.snapshotMode,
+      sourceSha256: snapshotMeta.sourceSha256,
+      sourceFile: snapshotMeta.sourceFile,
+      osmTimestampIso: snapshotMeta.osmTimestampIso,
+      attribution: snapshotMeta.attribution,
+      projectionId: EPSG_25832_CODE,
+      originEasting: grid.projection.originEasting,
+      originNorthing: grid.projection.originNorthing,
+      utmBounds: grid.studyUtmBounds,
+      geoBounds: grid.studyGeoBounds,
+      tileGrid: {
+        tileSizeMeters: grid.tileSizeMeters,
+        minTx: grid.minTx,
+        maxTx: grid.maxTx,
+        minTy: grid.minTy,
+        maxTy: grid.maxTy,
+        cols: grid.cols,
+        rows: grid.rows,
+      },
+      generalizationPolicyHash: computeGeneralizationPolicyHash(),
+      nonAuthoritativeDisplayGeometry: true,
+      extractBoundaryStatus: extractBoundary.status,
+      generatedAtIso: new Date().toISOString(),
+      builderVersion: RVMAP_BUILDER_VERSION,
+      omittedCounts: omitted,
+    },
+  });
+
+  const elapsedMs = Number((performance.now() - t0).toFixed(1));
+  log(
+    `Wrote RVMAP1 pack to "${written.outPath}" (${(written.fileSizeBytes / 1024).toFixed(1)} KiB, ` +
+      `${written.metadata.totalFeatures.toLocaleString()} features, ${written.metadata.totalVertices.toLocaleString()} vertices) in ${elapsedMs} ms.`
+  );
+
+  return {
+    outPath: written.outPath,
+    fileSizeBytes: written.fileSizeBytes,
+    elapsedMs,
+    metadata: written.metadata,
+  };
+}
+
+// ============================================================================
+// Deterministic Synthetic Regional Vector Map Fixture Generator (Sandbox / CI)
+// ============================================================================
+
+export const SYNTHETIC_REGIONAL_SNAPSHOT_ID = 'synthetic-twente-corridor-v1';
+export const SYNTHETIC_REGIONAL_SOURCE_SHA256 =
+  '0000000000000000000000000000000000000000000000000000000000043043';
+
+function makeUtmBoxRing(
+  centerE: number,
+  centerN: number,
+  halfW: number,
+  halfH: number
+): [number, number][] {
+  return [
+    [centerE - halfW, centerN - halfH],
+    [centerE + halfW, centerN - halfH],
+    [centerE + halfW, centerN + halfH],
+    [centerE - halfW, centerN + halfH],
+    [centerE - halfW, centerN - halfH],
+  ];
+}
+
+/**
+ * Generates a rich deterministic synthetic Twente-aligned regional vector dataset
+ * (exact EPSG:25832 UTM alignment to `TWENTE_FULL_CONFIG` or `TWENTE_PILOT_CONFIG`,
+ * including the authentic Overijssel province extract boundary).
+ *
+ * Clearly labelled `snapshotMode: 'synthetic'` so it is never confused with a bake
+ * produced from the real canonical Overijssel OSM SQLite store.
+ */
+export function buildSyntheticRegionalVectorMapDataset(
+  preset: RegionalMosaicPresetId = 'twente-full'
+): {
+  metadata: RegionalVectorMapMetadata;
+  featuresByLayer: Record<RegionalVectorLayerId, RegionalVectorFeature[]>;
+} {
+  const regionConfig = getRegionalMosaicPreset(preset).config;
+  const plan = createRegionalMosaicPlan(regionConfig);
+  const { grid } = plan;
+  const featuresByLayer = emptyFeatureMap();
+
+  // 1. Authentic Overijssel extract boundary ring projected to UTM EPSG:25832
+  const extractBoundary = buildOverijsselExtractBoundaryFeatures(grid.studyUtmBounds);
+  featuresByLayer.extract_boundary.push(...extractBoundary.features);
+
+  // Known Twente towns/cities (real WGS84 coordinates projected via RegionalProjection)
+  const settlements: Array<{
+    id: number;
+    name: string;
+    lon: number;
+    lat: number;
+    kind: string;
+    tier: 'major' | 'minor';
+    rank: number;
+    builtUpRadiusM?: number;
+  }> = [
+    { id: 1001, name: 'Enschede', lon: 6.8937, lat: 52.2215, kind: 'place_city', tier: 'major', rank: 100, builtUpRadiusM: 3200 },
+    { id: 1002, name: 'Hengelo', lon: 6.7935, lat: 52.2625, kind: 'place_town', tier: 'major', rank: 92, builtUpRadiusM: 2500 },
+    { id: 1003, name: 'Almelo', lon: 6.6625, lat: 52.3567, kind: 'place_town', tier: 'major', rank: 90, builtUpRadiusM: 2600 },
+    { id: 1004, name: 'Oldenzaal', lon: 6.9293, lat: 52.3132, kind: 'place_town', tier: 'major', rank: 84, builtUpRadiusM: 1800 },
+    { id: 1005, name: 'Borne', lon: 6.7536, lat: 52.2994, kind: 'place_village', tier: 'major', rank: 74, builtUpRadiusM: 1200 },
+    { id: 1006, name: 'Haaksbergen', lon: 6.7418, lat: 52.1558, kind: 'place_village', tier: 'major', rank: 72, builtUpRadiusM: 1200 },
+    { id: 1007, name: 'Delden', lon: 6.7115, lat: 52.2602, kind: 'place_village', tier: 'major', rank: 68, builtUpRadiusM: 900 },
+    { id: 1008, name: 'Rijssen', lon: 6.5186, lat: 52.3072, kind: 'place_town', tier: 'major', rank: 80, builtUpRadiusM: 1600 },
+    { id: 1009, name: 'Goor', lon: 6.5861, lat: 52.2352, kind: 'place_village', tier: 'major', rank: 70, builtUpRadiusM: 1000 },
+    { id: 1010, name: 'Losser', lon: 7.0044, lat: 52.2611, kind: 'place_village', tier: 'major', rank: 68, builtUpRadiusM: 950 },
+    { id: 1011, name: 'Station Hengelo', lon: 6.7939, lat: 52.2618, kind: 'rail_station', tier: 'major', rank: 78 },
+    { id: 1012, name: 'Station Enschede', lon: 6.8902, lat: 52.2225, kind: 'rail_station', tier: 'major', rank: 78 },
+    { id: 1013, name: 'Station Almelo', lon: 6.6540, lat: 52.3578, kind: 'rail_station', tier: 'major', rank: 76 },
+    { id: 1014, name: 'Westermaat Industrial', lon: 6.7640, lat: 52.2750, kind: 'place_suburb', tier: 'minor', rank: 56 },
+    { id: 1015, name: 'Twente Airport Corridor', lon: 6.8891, lat: 52.2758, kind: 'poi_aerodrome', tier: 'minor', rank: 58 },
+    { id: 1016, name: 'MST Hospital Enschede', lon: 6.8965, lat: 52.2155, kind: 'poi_hospital', tier: 'minor', rank: 56 },
+    { id: 1017, name: 'ZGT Hospital Hengelo', lon: 6.7985, lat: 52.2495, kind: 'poi_hospital', tier: 'minor', rank: 56 },
+    { id: 1018, name: 'Boekelo', lon: 6.7995, lat: 52.2041, kind: 'place_hamlet', tier: 'minor', rank: 48 },
+    { id: 1019, name: 'Glanerbrug', lon: 6.9685, lat: 52.2152, kind: 'place_suburb', tier: 'minor', rank: 52 },
+    { id: 1020, name: 'Weerselo', lon: 6.8548, lat: 52.3519, kind: 'place_hamlet', tier: 'minor', rank: 46 },
+  ];
+
+  const utmByName = new Map<string, [number, number]>();
+  const { minEasting, maxEasting, minNorthing, maxNorthing } = grid.studyUtmBounds;
+
+  for (const s of settlements) {
+    const utm = geoToUtm32N(s.lon, s.lat);
+    utmByName.set(s.name, utm);
+    if (
+      utm[0] < minEasting - 500 ||
+      utm[0] > maxEasting + 500 ||
+      utm[1] < minNorthing - 500 ||
+      utm[1] > maxNorthing + 500
+    ) {
+      continue;
+    }
+    const targetLayer = s.tier === 'major' ? 'settlements_major' : 'settlements_minor';
+    featuresByLayer[targetLayer].push({
+      id: `osm:synthetic:${s.id}`,
+      osmType: 'synthetic',
+      osmId: s.id,
+      layerId: targetLayer,
+      kind: s.kind,
+      geomType: 'Point',
+      coords: utm,
+      anchorUtm: utm,
+      name: s.name,
+      rank: s.rank,
+      tags: { syntheticFixture: 'true' },
+    });
+
+    if (s.builtUpRadiusM) {
+      const ring = makeUtmBoxRing(utm[0], utm[1], s.builtUpRadiusM, s.builtUpRadiusM * 0.72);
+      featuresByLayer.land_water_overview.push({
+        id: `osm:synthetic:${s.id + 5000}`,
+        osmType: 'synthetic',
+        osmId: s.id + 5000,
+        layerId: 'land_water_overview',
+        kind: 'built_up',
+        geomType: 'Polygon',
+        coords: [ring],
+        anchorUtm: utm,
+        name: `${s.name} Urban Footprint (Synthetic)`,
+        rank: 42,
+        areaSqMeters: computePolygonAreaSqMeters(ring),
+      });
+    }
+  }
+
+  // Forests & industrial zones across Twente
+  const landPolygons: Array<{
+    id: number;
+    name: string;
+    kind: string;
+    lon: number;
+    lat: number;
+    w: number;
+    h: number;
+    rank: number;
+  }> = [
+    { id: 2001, name: 'Twickel Forest Estate (Synthetic)', kind: 'forest', lon: 6.71, lat: 52.28, w: 2600, h: 1900, rank: 38 },
+    { id: 2002, name: 'Sallandse Heuvelrug East (Synthetic)', kind: 'forest', lon: 6.48, lat: 52.34, w: 3200, h: 2800, rank: 38 },
+    { id: 2003, name: 'Lonneker Woods (Synthetic)', kind: 'forest', lon: 6.91, lat: 52.26, w: 2100, h: 1600, rank: 38 },
+    { id: 2004, name: 'Buurserzand Heath (Synthetic)', kind: 'heath_wetland', lon: 6.79, lat: 52.14, w: 2300, h: 1500, rank: 34 },
+    { id: 2005, name: 'Twentekanaal Industrial Port (Synthetic)', kind: 'industrial_zone', lon: 6.78, lat: 52.24, w: 1450, h: 750, rank: 56 },
+    { id: 2006, name: 'Havengebied Enschede (Synthetic)', kind: 'industrial_zone', lon: 6.86, lat: 52.21, w: 1550, h: 800, rank: 56 },
+    { id: 2007, name: 'Bedrijvenpark Twente Almelo (Synthetic)', kind: 'industrial_zone', lon: 6.62, lat: 52.33, w: 1700, h: 950, rank: 56 },
+    { id: 2008, name: 'Het Rutbeek Lake (Synthetic)', kind: 'water_body', lon: 6.84, lat: 52.17, w: 1100, h: 650, rank: 70 },
+    { id: 2009, name: 'Het Hulsbeek Lake (Synthetic)', kind: 'water_body', lon: 6.88, lat: 52.31, w: 950, h: 600, rank: 70 },
+  ];
+
+  for (const poly of landPolygons) {
+    const center = geoToUtm32N(poly.lon, poly.lat);
+    if (
+      center[0] < minEasting ||
+      center[0] > maxEasting ||
+      center[1] < minNorthing ||
+      center[1] > maxNorthing
+    ) {
+      continue;
+    }
+    const ring = makeUtmBoxRing(center[0], center[1], poly.w, poly.h);
+    featuresByLayer.land_water_overview.push({
+      id: `osm:synthetic:${poly.id}`,
+      osmType: 'synthetic',
+      osmId: poly.id,
+      layerId: 'land_water_overview',
+      kind: poly.kind,
+      geomType: 'Polygon',
+      coords: [ring],
+      anchorUtm: center,
+      name: poly.name,
+      rank: poly.rank,
+      areaSqMeters: computePolygonAreaSqMeters(ring),
+    });
+  }
+
+  // Primary corridors: A1, A35, N36, N18, rail mainlines, Twentekanaal
+  const corridors: Array<{
+    id: number;
+    layerId: 'transport_primary' | 'transport_secondary';
+    kind: string;
+    name: string;
+    ref?: string;
+    rank: number;
+    lonLatPts: [number, number][];
+  }> = [
+    {
+      id: 3001,
+      layerId: 'transport_primary',
+      kind: 'motorway',
+      name: 'Rijksweg A1 (Synthetic)',
+      ref: 'A1',
+      rank: 95,
+      lonLatPts: [
+        [6.44, 52.275],
+        [6.56, 52.285],
+        [6.72, 52.295],
+        [6.81, 52.305],
+        [6.93, 52.302],
+        [7.04, 52.315],
+      ],
+    },
+    {
+      id: 3002,
+      layerId: 'transport_primary',
+      kind: 'motorway',
+      name: 'Rijksweg A35 (Synthetic)',
+      ref: 'A35',
+      rank: 93,
+      lonLatPts: [
+        [6.64, 52.345],
+        [6.72, 52.305],
+        [6.76, 52.270],
+        [6.83, 52.230],
+        [6.90, 52.202],
+        [6.96, 52.205],
+      ],
+    },
+    {
+      id: 3003,
+      layerId: 'transport_primary',
+      kind: 'trunk',
+      name: 'Twenteroute N18 (Synthetic)',
+      ref: 'N18',
+      rank: 86,
+      lonLatPts: [
+        [6.66, 52.12],
+        [6.74, 52.156],
+        [6.82, 52.185],
+        [6.87, 52.206],
+      ],
+    },
+    {
+      id: 3004,
+      layerId: 'transport_primary',
+      kind: 'primary',
+      name: 'N346 Delden-Hengelo (Synthetic)',
+      ref: 'N346',
+      rank: 78,
+      lonLatPts: [
+        [6.48, 52.21],
+        [6.586, 52.235],
+        [6.711, 52.260],
+        [6.793, 52.262],
+      ],
+    },
+    {
+      id: 3005,
+      layerId: 'transport_primary',
+      kind: 'primary',
+      name: 'N342 Hengelo-Oldenzaal (Synthetic)',
+      ref: 'N342',
+      rank: 76,
+      lonLatPts: [
+        [6.793, 52.262],
+        [6.86, 52.288],
+        [6.929, 52.313],
+        [6.99, 52.355],
+      ],
+    },
+    {
+      id: 3006,
+      layerId: 'transport_primary',
+      kind: 'secondary',
+      name: 'Enschede-Oldenzaal Connector (Synthetic)',
+      ref: 'N733',
+      rank: 68,
+      lonLatPts: [
+        [6.893, 52.222],
+        [6.908, 52.266],
+        [6.929, 52.313],
+      ],
+    },
+    {
+      id: 3007,
+      layerId: 'transport_primary',
+      kind: 'rail_main',
+      name: 'Spoorlijn Almelo–Hengelo–Enschede (Synthetic)',
+      rank: 82,
+      lonLatPts: [
+        [6.518, 52.315],
+        [6.654, 52.357],
+        [6.753, 52.299],
+        [6.794, 52.262],
+        [6.845, 52.241],
+        [6.890, 52.222],
+        [6.968, 52.215],
+      ],
+    },
+    {
+      id: 3008,
+      layerId: 'transport_primary',
+      kind: 'rail_main',
+      name: 'Spoorlijn Hengelo–Oldenzaal (Synthetic)',
+      rank: 80,
+      lonLatPts: [
+        [6.794, 52.262],
+        [6.855, 52.289],
+        [6.929, 52.310],
+        [7.02, 52.318],
+      ],
+    },
+    {
+      id: 3009,
+      layerId: 'transport_primary',
+      kind: 'waterway_canal',
+      name: 'Twentekanaal (Synthetic)',
+      rank: 76,
+      lonLatPts: [
+        [6.44, 52.215],
+        [6.59, 52.228],
+        [6.72, 52.245],
+        [6.79, 52.240],
+        [6.87, 52.208],
+      ],
+    },
+    {
+      id: 3010,
+      layerId: 'transport_primary',
+      kind: 'waterway_canal',
+      name: 'Twentekanaal Zijtak Almelo (Synthetic)',
+      rank: 72,
+      lonLatPts: [
+        [6.71, 52.245],
+        [6.67, 52.295],
+        [6.64, 52.345],
+      ],
+    },
+    // Secondary / tertiary regional connectors
+    {
+      id: 3021,
+      layerId: 'transport_secondary',
+      kind: 'tertiary',
+      name: 'Boekelo–Hengelo Link (Synthetic)',
+      rank: 54,
+      lonLatPts: [
+        [6.793, 52.262],
+        [6.799, 52.204],
+        [6.742, 52.156],
+      ],
+    },
+    {
+      id: 3022,
+      layerId: 'transport_secondary',
+      kind: 'tertiary',
+      name: 'Borne–Weerselo Connector (Synthetic)',
+      rank: 52,
+      lonLatPts: [
+        [6.754, 52.299],
+        [6.81, 52.328],
+        [6.855, 52.352],
+        [6.929, 52.313],
+      ],
+    },
+    {
+      id: 3023,
+      layerId: 'transport_secondary',
+      kind: 'unclassified',
+      name: 'Enschede–Losser Rural Road (Synthetic)',
+      rank: 46,
+      lonLatPts: [
+        [6.894, 52.222],
+        [6.95, 52.245],
+        [7.004, 52.261],
+      ],
+    },
+    {
+      id: 3024,
+      layerId: 'transport_secondary',
+      kind: 'tertiary',
+      name: 'Rijssen–Goor Corridor (Synthetic)',
+      rank: 52,
+      lonLatPts: [
+        [6.519, 52.307],
+        [6.555, 52.270],
+        [6.586, 52.235],
+      ],
+    },
+  ];
+
+  for (const c of corridors) {
+    const pts = c.lonLatPts.map(([lon, lat]) => geoToUtm32N(lon, lat));
+    featuresByLayer[c.layerId].push({
+      id: `osm:synthetic:${c.id}`,
+      osmType: 'synthetic',
+      osmId: c.id,
+      layerId: c.layerId,
+      kind: c.kind,
+      geomType: 'LineString',
+      coords: pts,
+      anchorUtm: pts[Math.floor(pts.length / 2)],
+      name: c.name,
+      ...(c.ref ? { ref: c.ref } : {}),
+      rank: c.rank,
+      lengthMeters: computePolylineLengthMeters(pts),
+    });
+  }
+
+  // Strategic major footprints (district zoom detail tier) — omitting small houses/bins/trees
+  const footprints: Array<{
+    id: number;
+    name: string;
+    kind: string;
+    lon: number;
+    lat: number;
+    w: number;
+    h: number;
+    rank: number;
+  }> = [
+    { id: 4001, name: 'Hengelo Central Depot (Synthetic)', kind: 'building_industrial', lon: 6.785, lat: 52.256, w: 120, h: 65, rank: 74 },
+    { id: 4002, name: 'Hengelo Station Hall (Synthetic)', kind: 'building_station', lon: 6.794, lat: 52.262, w: 95, h: 40, rank: 86 },
+    { id: 4003, name: 'Enschede Port Warehouse (Synthetic)', kind: 'building_industrial', lon: 6.862, lat: 52.212, w: 160, h: 80, rank: 74 },
+    { id: 4004, name: 'MST Medical Complex (Synthetic)', kind: 'building_hospital', lon: 6.896, lat: 52.215, w: 110, h: 75, rank: 88 },
+    { id: 4005, name: 'University of Twente Campus (Synthetic)', kind: 'building_civic', lon: 6.854, lat: 52.240, w: 145, h: 90, rank: 78 },
+    { id: 4006, name: 'Almelo Logistics Hub (Synthetic)', kind: 'building_industrial', lon: 6.628, lat: 52.332, w: 175, h: 85, rank: 74 },
+    { id: 4007, name: 'Oldenzaal Distribution Center (Synthetic)', kind: 'building_commercial', lon: 6.915, lat: 52.305, w: 130, h: 70, rank: 68 },
+  ];
+
+  for (const fp of footprints) {
+    const center = geoToUtm32N(fp.lon, fp.lat);
+    if (
+      center[0] < minEasting ||
+      center[0] > maxEasting ||
+      center[1] < minNorthing ||
+      center[1] > maxNorthing
+    ) {
+      continue;
+    }
+    const ring = makeUtmBoxRing(center[0], center[1], fp.w, fp.h);
+    featuresByLayer.strategic_footprints.push({
+      id: `osm:synthetic:${fp.id}`,
+      osmType: 'synthetic',
+      osmId: fp.id,
+      layerId: 'strategic_footprints',
+      kind: fp.kind,
+      geomType: 'Polygon',
+      coords: [ring],
+      anchorUtm: center,
+      name: fp.name,
+      rank: fp.rank,
+      areaSqMeters: computePolygonAreaSqMeters(ring),
+    });
+  }
+
+  let totalFeatures = 0;
+  let totalVertices = 0;
+  for (const layerId of Object.keys(featuresByLayer) as RegionalVectorLayerId[]) {
+    for (const f of featuresByLayer[layerId]) {
+      totalFeatures += 1;
+      if (f.geomType === 'Point') totalVertices += 1;
+      else if (f.geomType === 'LineString') totalVertices += (f.coords as [number, number][]).length;
+      else {
+        for (const r of f.coords as [number, number][][]) totalVertices += r.length;
+      }
+    }
+  }
+
+  const metadata: RegionalVectorMapMetadata = {
+    format: RVMAP_FORMAT_ID,
+    schemaVersion: RVMAP_SCHEMA_VERSION,
+    regionId: `${regionConfig.name}-synthetic`,
+    regionName: `Synthetic Twente Regional Map (${preset})`,
+    snapshotId: SYNTHETIC_REGIONAL_SNAPSHOT_ID,
+    snapshotMode: 'synthetic',
+    sourceSha256: SYNTHETIC_REGIONAL_SOURCE_SHA256,
+    sourceFile: 'synthetic-twente-corridor',
+    osmTimestampIso: OVERIJSSEL_OSM_TIMESTAMP_ISO,
+    attribution: `${OVERIJSSEL_ATTRIBUTION} (Synthetic offline regional fixture)`,
+    projectionId: EPSG_25832_CODE,
+    originEasting: grid.projection.originEasting,
+    originNorthing: grid.projection.originNorthing,
+    utmBounds: grid.studyUtmBounds,
+    geoBounds: grid.studyGeoBounds,
+    tileGrid: {
+      tileSizeMeters: grid.tileSizeMeters,
+      minTx: grid.minTx,
+      maxTx: grid.maxTx,
+      minTy: grid.minTy,
+      maxTy: grid.maxTy,
+      cols: grid.cols,
+      rows: grid.rows,
+    },
+    generalizationPolicyHash: computeGeneralizationPolicyHash(),
+    nonAuthoritativeDisplayGeometry: true,
+    extractBoundaryStatus: 'synthetic',
+    generatedAtIso: new Date().toISOString(),
+    builderVersion: RVMAP_BUILDER_VERSION,
+    totalFeatures,
+    totalVertices,
+    totalRawBytes: 0,
+    totalCompressedBytes: 0,
+    omittedCounts: {
+      incidentalNodes: 0,
+      incidentalWays: 0,
+      minorRoadsOmitted: 0,
+      smallFootprintsOmitted: 0,
+      smallAreasOmitted: 0,
+      nonPhysicalRelationsOmitted: 0,
+    },
+  };
+
+  return { metadata, featuresByLayer };
+}
+
+export function writeSyntheticRegionalVectorMapPack(params: {
+  outPath: string;
+  preset?: RegionalMosaicPresetId;
+  force?: boolean;
+}): BuildRegionalVectorMapResult {
+  const t0 = performance.now();
+  const { metadata, featuresByLayer } = buildSyntheticRegionalVectorMapDataset(
+    params.preset ?? 'twente-full'
+  );
+  const written = writeRegionalVectorMapSqlite({
+    outPath: params.outPath,
+    force: params.force,
+    featuresByLayer,
+    metadata,
+  });
+  return {
+    outPath: written.outPath,
+    fileSizeBytes: written.fileSizeBytes,
+    elapsedMs: Number((performance.now() - t0).toFixed(1)),
+    metadata: written.metadata,
+  };
+}

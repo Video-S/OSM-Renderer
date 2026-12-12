@@ -2,7 +2,7 @@
 id: TKT-043
 title: "Lightweight Regional Vector Map"
 type: feature
-status: open
+status: in_progress
 priority: high
 created: 2026-12-12
 updated: 2026-12-12
@@ -28,11 +28,11 @@ The owner accepts a 2D map and an explicit map-mode switch. Regional presentatio
 
 ## Acceptance criteria
 
-- [ ] Technology decision documented with alternatives and constraints; chosen solution runs offline against local versioned assets.
-- [ ] Reproducible bounded vector preparation with identity/coverage validation, deterministic tests and no dependency on detailed 3D meshes.
-- [ ] Regional pan/zoom, geographic selection and synthetic moving-symbol, route and area overlays demonstrated; incidental details omitted; no hidden intelligence implied by geography.
-- [ ] Known coordinate fixtures round-trip between vector map and existing baked UTM coordinates within a documented tolerance appropriate for selecting a destination; source feature mapping tested, including tile/extract boundaries.
-- [ ] Benchmark and documented owner commands for real Twente vector generation and evaluation; report actual synthetic and owner measurements separately.
+- [x] Technology decision documented with alternatives and constraints; chosen solution runs offline against local versioned assets.
+- [x] Reproducible bounded vector preparation with identity/coverage validation, deterministic tests and no dependency on detailed 3D meshes.
+- [x] Regional pan/zoom, geographic selection and synthetic moving-symbol, route and area overlays demonstrated; incidental details omitted; no hidden intelligence implied by geography.
+- [x] Known coordinate fixtures round-trip between vector map and existing baked UTM coordinates within a documented tolerance appropriate for selecting a destination; source feature mapping tested, including tile/extract boundaries.
+- [ ] Benchmark and documented owner commands for real Twente vector generation and evaluation; report actual synthetic and owner measurements separately. *(Synthetic air-gapped benchmark, runner, and PowerShell/Bash owner commands completed; real-Twente owner generation and hardware benchmark measurements pending.)*
 - [ ] Owner accepts visual usefulness/readability and responsiveness before closure.
 
 ## Dependencies and boundaries
@@ -52,4 +52,17 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 
 ## Verification
 
-- Status: Unverified — ticket created; no implementation or benchmark run yet.
+- **Status:** `in_progress` — implemented and deterministically verified in sandbox; real-Twente generation, owner hardware benchmarking, and visual QA remain open before closure.
+- **Architectural decision & full report:**
+  - [`docs/decisions/ADR-0019-lightweight-regional-vector-map.md`](../docs/decisions/ADR-0019-lightweight-regional-vector-map.md) — library trade-off evaluation (`ol` v10 Canvas2D vs MapLibre GL JS, Leaflet, deck.gl, custom Canvas2D), `RVMAP1` v1.0.0 storage/generalization contract, coordinate parity, overlay/intelligence decoupling, and limitations.
+  - [`docs/reports/tkt043-regional-vector-map.md`](../docs/reports/tkt043-regional-vector-map.md) — implementation summary, synthetic benchmark measurements, security/offline checks, and reproducible PowerShell & Bash owner commands for real-Twente generation and benchmarking.
+- **Automated checks executed (sandbox, 2026-12-12):**
+  - `npx tsx --test src/world/RegionalVectorMap.test.ts` — **6 / 6 passed** (`0` failed; covers `RVMAP1` build/validation, `OSMTILE1`-free isolation, incidental clutter omission, extract boundary clipping & attribution, `EPSG:25832` / WGS84 / 3D local / `TileGrid` `< 0.01 m` round-trip, OpenLayers feature/projection parity, HTTP allowlist & offline header enforcement, synthetic overlay decoupling, and CLI parsing).
+  - `npx tsx benchmarks/regionalVectorMapRunner.ts --synthetic --output=benchmarks/results/tkt043-synthetic-regional-map.json --markdown=benchmarks/results/tkt043-synthetic-regional-map.md` — **PASSED** (`0` external map requests, `0` page errors, `28.0 KiB` pack / `61` features / `508` vertices, manifest `46.3 ms`, overview layers `153.7 ms`, JS heap `80.3 MiB`, pan avg `13.90 ms` overview / `10.32 ms` regional / `9.23 ms` district, dynamic overlays avg `1.37 ms` at 6 units / `4.39 ms` at 60 units, max UTM round-trip error `0.0000 m`).
+  - `npm test` — **548 total across 54 suites: 536 passed, 9 failed, 3 skipped** (all 9 failures are pre-existing unrelated road/railway geometry tests; zero regressions from the prior 542-test baseline).
+  - `npm run build` (`vite build`) — **passed** (`0` errors; code-split `RegionalVectorMapView` chunk `396.72 kB` min / `110.24 kB` gzipped + `5.26 kB` CSS / `1.35 kB` gzipped; `0 kB` added to the default 3D viewer entry bundle).
+  - `npm run lint` — verified with `0` errors.
+- **Pending owner gates:**
+  1. Generate real Twente `RVMAP1` pack from local `overijssel-261114-8ae28196.sqlite` into a new output file (e.g. `data/osm/twente-full-regional-vector.rvmap.sqlite`, never overwriting existing baked assets).
+  2. Run `npm run bench:regional-map` on owner hardware against the real Twente `RVMAP1` pack and record real-data measurements separately from synthetic numbers.
+  3. Perform interactive visual QA (`?view=regional-map`) for strategic readability, decluttering, extract boundary clarity, overlay editing/toggling, and responsiveness before closing `TKT-043`.

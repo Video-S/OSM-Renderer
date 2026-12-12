@@ -19,6 +19,7 @@ import {
   createRegionalMosaicHttpHandler,
   resolveRegionalMosaicIndexPath,
 } from './src/server/tiles/RegionalMosaicHttpHandler';
+import { createRegionalVectorMapHttpHandler } from './src/server/regionalMap/RegionalVectorMapHttpHandler';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -91,6 +92,8 @@ const regionalMosaicController = createRegionalMosaicHttpHandler({
 const searchController = createSearchDataHandler({
   getMosaicCoverage: regionalMosaicController.getCoverageSnapshot,
 });
+// TKT-043 Lightweight Regional Vector Map API (RVMAP1, 100% offline local pack or explicit synthetic fixture)
+const regionalVectorMapController = createRegionalVectorMapHttpHandler();
 
 // 1. Offline local SQLite FTS5 search endpoints (zero external network fallback)
 app.get('/api/search', searchController.searchHandler);
@@ -126,6 +129,10 @@ app.get(
   '/api/tiles-1024m/:snapshotId/:schemaVersion/:lod/:tx/:ty',
   tilePack1024Controller.tilePayloadHandler
 );
+
+// 4. TKT-043 Lightweight Regional Vector Map API (RVMAP1)
+app.get('/api/regional-map/manifest', regionalVectorMapController.manifestHandler);
+app.get('/api/regional-map/layers/:layerId', regionalVectorMapController.layerHandler);
 
 // Vite middleware in development or static hosting in production
 async function startServer() {
@@ -185,6 +192,7 @@ async function startServer() {
     tilePackController.close();
     tilePack1024Controller.close();
     regionalMosaicController.close();
+    regionalVectorMapController.close();
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);

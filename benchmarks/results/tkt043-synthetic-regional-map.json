@@ -1,0 +1,269 @@
+{
+  "ticket": "TKT-043",
+  "generatedAtIso": "2026-12-12T16:11:36.244Z",
+  "environment": {
+    "platform": "linux",
+    "arch": "x64",
+    "nodeVersion": "v22.23.5",
+    "gpuBackend": "auto",
+    "viewport": {
+      "width": 1280,
+      "height": 720
+    },
+    "executionContext": "synthetic_harness",
+    "offlineAirGappedVerified": true,
+    "externalMapRequestsAttempted": [],
+    "externalFontOrOtherRequestsBlocked": [
+      "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    ],
+    "pageErrors": []
+  },
+  "packageMetrics": {
+    "packPath": "/tmp/tkt043-rvmap-bench-oPeRcw/twente-full-synthetic.rvmap.sqlite",
+    "regionId": "twente-full-1024m-synthetic",
+    "snapshotId": "synthetic-twente-corridor-v1",
+    "snapshotMode": "synthetic",
+    "fileSizeBytes": 28672,
+    "fileSizeKiB": 28,
+    "totalFeatures": 61,
+    "totalVertices": 508,
+    "totalRawBytes": 17020,
+    "totalCompressedBytes": 6581,
+    "compressionRatio": 2.59,
+    "omittedCounts": {
+      "incidentalNodes": 0,
+      "incidentalWays": 0,
+      "minorRoadsOmitted": 0,
+      "smallFootprintsOmitted": 0,
+      "smallAreasOmitted": 0,
+      "nonPhysicalRelationsOmitted": 0
+    },
+    "layers": [
+      {
+        "layerId": "extract_boundary",
+        "tier": "overview",
+        "featureCount": 1,
+        "vertexCount": 299,
+        "rawBytes": 3805,
+        "compressedBytes": 1951
+      },
+      {
+        "layerId": "land_water_overview",
+        "tier": "overview",
+        "featureCount": 19,
+        "vertexCount": 95,
+        "rawBytes": 4203,
+        "compressedBytes": 1253
+      },
+      {
+        "layerId": "transport_primary",
+        "tier": "overview",
+        "featureCount": 10,
+        "vertexCount": 46,
+        "rawBytes": 2432,
+        "compressedBytes": 995
+      },
+      {
+        "layerId": "settlements_major",
+        "tier": "overview",
+        "featureCount": 13,
+        "vertexCount": 13,
+        "rawBytes": 2420,
+        "compressedBytes": 640
+      },
+      {
+        "layerId": "transport_secondary",
+        "tier": "regional",
+        "featureCount": 4,
+        "vertexCount": 13,
+        "rawBytes": 1017,
+        "compressedBytes": 534
+      },
+      {
+        "layerId": "settlements_minor",
+        "tier": "regional",
+        "featureCount": 7,
+        "vertexCount": 7,
+        "rawBytes": 1447,
+        "compressedBytes": 515
+      },
+      {
+        "layerId": "strategic_footprints",
+        "tier": "district",
+        "featureCount": 7,
+        "vertexCount": 35,
+        "rawBytes": 1696,
+        "compressedBytes": 693
+      }
+    ]
+  },
+  "startup": {
+    "pageLoadToReadyMs": 3886.07,
+    "manifestLoadMs": 46.3,
+    "initialOverviewLoadMs": 153.7,
+    "jsHeapUsedMiB": 80.32
+  },
+  "panZoomScales": [
+    {
+      "scaleId": "overview",
+      "resolutionMetersPerPx": 42,
+      "loadedLayersAfterZoom": [
+        "extract_boundary",
+        "land_water_overview",
+        "transport_primary",
+        "settlements_major"
+      ],
+      "loadedFeatureCount": 43,
+      "loadedVertexCount": 453,
+      "panStepCount": 18,
+      "panAvgMs": 13.9,
+      "panP50Ms": 11.65,
+      "panP95Ms": 27.765,
+      "panP99Ms": 42.113,
+      "panMaxMs": 45.7
+    },
+    {
+      "scaleId": "regional",
+      "resolutionMetersPerPx": 16,
+      "loadedLayersAfterZoom": [
+        "extract_boundary",
+        "land_water_overview",
+        "transport_primary",
+        "settlements_major",
+        "transport_secondary",
+        "settlements_minor"
+      ],
+      "loadedFeatureCount": 54,
+      "loadedVertexCount": 473,
+      "panStepCount": 18,
+      "panAvgMs": 10.317,
+      "panP50Ms": 9.7,
+      "panP95Ms": 12.975,
+      "panP99Ms": 16.035,
+      "panMaxMs": 16.8
+    },
+    {
+      "scaleId": "district",
+      "resolutionMetersPerPx": 5,
+      "loadedLayersAfterZoom": [
+        "extract_boundary",
+        "land_water_overview",
+        "transport_primary",
+        "settlements_major",
+        "transport_secondary",
+        "settlements_minor",
+        "strategic_footprints"
+      ],
+      "loadedFeatureCount": 61,
+      "loadedVertexCount": 508,
+      "panStepCount": 18,
+      "panAvgMs": 9.228,
+      "panP50Ms": 9.25,
+      "panP95Ms": 11.225,
+      "panP99Ms": 12.245,
+      "panMaxMs": 12.5
+    }
+  ],
+  "coordinateRoundTrip": {
+    "maxUtmErrorMeters": 0,
+    "toleranceMeters": 0.25,
+    "allPassed": true,
+    "fixtures": [
+      {
+        "name": "Hengelo Center",
+        "inputLon": 6.7935,
+        "inputLat": 52.2625,
+        "expectedUtmEasting": 349419.4904503463,
+        "expectedUtmNorthing": 5792528.3367301375,
+        "roundTripUtmEasting": 349419.4904503463,
+        "roundTripUtmNorthing": 5792528.3367301375,
+        "utmErrorMeters": 0,
+        "expectedWithinExtract": true,
+        "destinationTileId": "tx_341_ty_5656",
+        "withinRegionGrid": true,
+        "passed": true
+      },
+      {
+        "name": "Enschede Center",
+        "inputLon": 6.8937,
+        "inputLat": 52.2215,
+        "expectedUtmEasting": 356124.1762180552,
+        "expectedUtmNorthing": 5787765.182315938,
+        "roundTripUtmEasting": 356124.1762180552,
+        "roundTripUtmNorthing": 5787765.182315938,
+        "utmErrorMeters": 0,
+        "expectedWithinExtract": true,
+        "destinationTileId": "tx_347_ty_5652",
+        "withinRegionGrid": true,
+        "passed": true
+      },
+      {
+        "name": "Almelo Center",
+        "inputLon": 6.6625,
+        "inputLat": 52.3567,
+        "expectedUtmEasting": 340819.10471178364,
+        "expectedUtmNorthing": 5803284.345732727,
+        "roundTripUtmEasting": 340819.10471178364,
+        "roundTripUtmNorthing": 5803284.345732727,
+        "utmErrorMeters": 0,
+        "expectedWithinExtract": true,
+        "destinationTileId": "tx_332_ty_5667",
+        "withinRegionGrid": true,
+        "passed": true
+      },
+      {
+        "name": "Oldenzaal Center",
+        "inputLon": 6.9293,
+        "inputLat": 52.3132,
+        "expectedUtmEasting": 358847.2641265187,
+        "expectedUtmNorthing": 5797893.031580517,
+        "roundTripUtmEasting": 358847.2641265187,
+        "roundTripUtmNorthing": 5797893.031580517,
+        "utmErrorMeters": 0,
+        "expectedWithinExtract": true,
+        "destinationTileId": "tx_350_ty_5662",
+        "withinRegionGrid": true,
+        "passed": true
+      },
+      {
+        "name": "East Extract Border (DE)",
+        "inputLon": 7.065,
+        "inputLat": 52.295,
+        "expectedUtmEasting": 368042.45543319,
+        "expectedUtmNorthing": 5795612.991374827,
+        "roundTripUtmEasting": 368042.45543319,
+        "roundTripUtmNorthing": 5795612.991374827,
+        "utmErrorMeters": 0,
+        "expectedWithinExtract": false,
+        "destinationTileId": "tx_359_ty_5659",
+        "withinRegionGrid": true,
+        "passed": true
+      }
+    ]
+  },
+  "dynamicOverlays": {
+    "baselineUnits": {
+      "unitCount": 6,
+      "steps": 45,
+      "avgStepMs": 1.367,
+      "maxStepMs": 5.5
+    },
+    "stressedUnits": {
+      "unitCount": 60,
+      "steps": 45,
+      "avgStepMs": 4.391,
+      "maxStepMs": 9.5
+    }
+  },
+  "validation": {
+    "status": "passed",
+    "checks": {
+      "zeroExternalMapRequests": true,
+      "zeroPageErrors": true,
+      "packIntegrityValid": true,
+      "allDetailTiersLoadedOnZoom": true,
+      "coordinateRoundTripPassed": true
+    },
+    "reasons": []
+  }
+}

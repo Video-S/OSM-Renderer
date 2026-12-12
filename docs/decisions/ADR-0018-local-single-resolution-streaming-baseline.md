@@ -1,6 +1,6 @@
 # ADR-0018: Local Single-Resolution Streaming Baseline (`TKT-042`)
 
-- **Status:** Accepted for TKT-042 implementation (`in_progress` pending owner hardware benchmarks and interactive visual acceptance)
+- **Status:** Accepted (`TKT-042` closed 2026-12-12 after owner hardware and interactive acceptance)
 - **Date:** 2026-12-12
 - **Ticket:** [TKT-042](../../tickets/TKT-042-local-single-resolution-streaming-baseline.md)
 - **Related ADRs:** [ADR-0011](ADR-0011-baked-tiles-and-runtime-streaming.md), [ADR-0012](ADR-0012-bounded-regional-mosaics.md), [ADR-0013](ADR-0013-regional-camera-zoom-policy.md), [ADR-0014](ADR-0014-spatially-accelerated-instanced-feature-picking.md), [ADR-0015](ADR-0015-hierarchical-tile-streaming.md), [ADR-0016](ADR-0016-frame-budgeted-streaming-and-incremental-gpu-prep.md), [ADR-0017](ADR-0017-decoupled-streaming-pipeline-and-adaptive-prewarm.md)
@@ -94,10 +94,10 @@ Extend `src/scene/cameraZoomPolicy.ts` with `mode: 'local_single_resolution'`:
 - Fixed bugs in running-worker-job demotion retention, single-res zoom propagation, and 60 Hz failed-tile retry loops.
 - Repaired pre-existing F2-migration test mocks in `FoliageLodOptimization.test.ts`, `StreamingFluidityProfiling.test.ts`, and `TilingFullTwenteScale.test.ts` without suppressing any unrelated test failures.
 
-### Known Limitations & Open Owner Gates
+### Known Limitations and Deferred Decisions
 - **No real hardware GPU or real Twente dataset run in sandbox:** Sandbox verification used a synthetic 8×8 multi-shard `1,024 m` SQLite mosaic under headless SwiftShader. Frame-time distributions on SwiftShader do **not** represent RTX 4060 Ti performance.
 - **GPU memory accounting is estimated:** CPU geometry + BVH + spatial index bytes are measured from typed arrays; WebGL GPU driver/VRAM allocations are reported as labeled estimates (`estimatedGpuBytes`).
-- **Provisional camera limits & tile size:** `localMinZoom = 0.25` and `1,024 m` are provisional baseline settings pending owner hardware benchmarks and interactive acceptance on real Twente mosaics.
+- **Provisional camera limits & tile size:** `localMinZoom = 0.25` and `1,024 m` are accepted provisional baseline settings; final camera limits and tile granularity remain TKT-045 decisions.
 - **Unrelated pre-existing test failures remain untouched:** 9 pre-existing tests in road/railway geometry modules (`ElevationAndZIndex.test.ts`, `JunctionAndTopology.test.ts`, `PlanarAndRoadSpatialIndex.test.ts`, `RailwayNetworkTopology.test.ts`, `RoadNetworkTopology.test.ts`) were not modified or hidden.
 
 ---
@@ -113,3 +113,7 @@ Extend `src/scene/cameraZoomPolicy.ts` with `mode: 'local_single_resolution'`:
 | Local zoom bounds (provisional) | `minZoom: 0.25`, `maxZoom: 16.0` | `?localMinZoom=0.25&localMaxZoom=16` |
 | Desktop CPU/BVH memory budget | `1,536 MiB` total / `40%` (capped `512 MiB`, `48` tiles) inactive LRU cache | `hierarchicalBudget` / `DiagnosticsPanel` |
 | Transfer & preparation | `?compressed=1`, `4` workers, `CompactTileTransport`, worker BVHs, `2.0 ms` scheduler budget, deferred disposal | `StreamingSchedulerConfig.ts` |
+
+## 6. Owner validation and decision (2026-12-12)
+
+The owner accepted the local baseline after real Twente RTX 4060 Ti benchmarking and interactive testing. Retain `local_single_res` with `localCommitGpuPrepEnabled: false`: measured distant-jump readiness 275.9 ms without versus 1,220.3 ms with GPU prep, while sampled cold-pan maxima were both 16.8 ms. The GPU prep variant reduced the sampled zoom maximum from 33.3 to 16.8 ms, but its coverage settling was substantially slower and end poses were not identical. Retain the opt-in variant for future investigation under TKT-045, rather than remove it. The application auto/hierarchical reference default remains unchanged. See [hardware report Section 8](../reports/tkt042-local-single-resolution-streaming-baseline.md#8-owner-hardware-validation-and-acceptance--2026-12-12) for measurement scope and accepted limitations. This is not a final local tile-size or camera-limit decision.

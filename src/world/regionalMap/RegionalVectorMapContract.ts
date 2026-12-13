@@ -15,15 +15,36 @@ import { formatTileId, type GeoBBox, type UtmBox2D } from '../tiling/TileGrid';
  * - Uses exact ETRS89 / UTM Zone 32N (`EPSG:25832`) coordinates aligned to `RegionalProjection`
  *   and `RegionalMosaicPlan` so feature selection and destinations round-trip cleanly with the
  *   existing 3D local renderer.
+ * - Includes ALL valid physical OSM building footprints regardless of semantic classification
+ *   or assumed strategic importance; scale-dependent tiering (`buildings_major` vs spatially
+ *   chunked `buildings_detail`) is grounded strictly in geometric footprint area (visual pixel
+ *   significance) and computational/memory cost.
  * - Generalized vector geometry is explicitly marked non-authoritative for routing/simulation:
  *   visual display simplification remains independent of future authoritative navigation graphs.
  */
 export const RVMAP_FORMAT_ID = 'RVMAP1';
-export const RVMAP_SCHEMA_VERSION = '1.1.0';
-export const RVMAP_BUILDER_VERSION = '1.1.0-tkt043';
+export const RVMAP_SCHEMA_VERSION = '1.2.0';
+export const RVMAP_BUILDER_VERSION = '1.2.0-tkt043';
 
 /** Decimeter quantization factor (10 units per meter -> <= 0.1 m quantization error). */
 export const RVMAP_COORDINATE_SCALE = 10;
+
+/**
+ * Aligned spatial chunk size (meters) for dense close-zoom layers (`buildings_detail`).
+ * Matches the 4 × 1,024 m regional shard footprint used across `RegionalMosaicPlan`.
+ */
+export const RVMAP_DEFAULT_CHUNK_SIZE_METERS = 4_096;
+
+/**
+ * Footprint area threshold (m²) separating `buildings_major` (visible at district scale `<= 14 m/px`)
+ * from `buildings_detail` (all smaller valid physical buildings `< 400 m²`, spatially chunked and
+ * streamed on demand at local scale `<= 6 m/px`). Grounded purely in visual pixel size: at `14 m/px`,
+ * a `400 m²` (`~20×20 m`) footprint spans `~1.4×1.4 px`; smaller buildings are sub-pixel until zoomed in.
+ */
+export const RVMAP_MAJOR_BUILDING_MIN_AREA_SQM = 400;
+
+/** Minimum non-degenerate polygon area (m²) for retaining a physical building footprint. */
+export const RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM = 1.0;
 
 /** Documented maximum round-trip tolerance (meters) for quantized regional vector anchors. */
 export const RVMAP_QUANTIZED_ANCHOR_TOLERANCE_METERS = 0.15;
@@ -38,9 +59,12 @@ export type RegionalVectorLayerId =
   | 'settlements_major'
   | 'transport_secondary'
   | 'settlements_minor'
-  | 'strategic_footprints';
+  | 'buildings_major'
+  | 'buildings_detail';
 
-export type RegionalVectorDetailTier = 'overview' | 'regional' | 'district';
+export type RegionalVectorDetailTier = 'overview' | 'regional' | 'district' | 'local';
+
+export type RegionalVectorLayerDeliveryMode = 'monolithic' | 'chunked';
 
 export type RegionalVectorGeomType = 'Point' | 'LineString' | 'Polygon' | 'MultiPolygon';
 
@@ -50,6 +74,10 @@ export interface RegionalVectorLayerSpec {
   id: RegionalVectorLayerId;
   label: string;
   tier: RegionalVectorDetailTier;
+  /** Whether the layer is fetched as one whole-region blob or streamed via aligned UTM spatial chunks. */
+  deliveryMode: RegionalVectorLayerDeliveryMode;
+  /** Chunk size in UTM meters when `deliveryMode === 'chunked'`; null for monolithic layers. */
+  chunkSizeMeters: number | null;
   /** Maximum map resolution (meters per pixel) at which this layer is fetched & rendered; null = always active. */
   maxResolutionMetersPerPx: number | null;
   /** Minimum map resolution (meters per pixel); null = visible down to closest regional zoom. */
@@ -67,6 +95,8 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
     id: 'extract_boundary',
     label: 'Extract Boundary',
     tier: 'overview',
+    deliveryMode: 'monolithic',
+    chunkSizeMeters: null,
     maxResolutionMetersPerPx: null,
     minResolutionMetersPerPx: null,
     simplifyToleranceMeters: 25,
@@ -77,6 +107,8 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
     id: 'land_water_overview',
     label: 'Land & Water',
     tier: 'overview',
+    deliveryMode: 'monolithic',
+    chunkSizeMeters: null,
     maxResolutionMetersPerPx: null,
     minResolutionMetersPerPx: null,
     simplifyToleranceMeters: 22,
@@ -87,6 +119,8 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
     id: 'transport_primary',
     label: 'Primary Roads & Rail',
     tier: 'overview',
+    deliveryMode: 'monolithic',
+    chunkSizeMeters: null,
     maxResolutionMetersPerPx: null,
     minResolutionMetersPerPx: null,
     simplifyToleranceMeters: 14,
@@ -97,6 +131,8 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
     id: 'settlements_major',
     label: 'Settlements & Stations',
     tier: 'overview',
+    deliveryMode: 'monolithic',
+    chunkSizeMeters: null,
     maxResolutionMetersPerPx: null,
     minResolutionMetersPerPx: null,
     simplifyToleranceMeters: 0,
@@ -107,6 +143,8 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
     id: 'transport_secondary',
     label: 'Secondary Connectors',
     tier: 'regional',
+    deliveryMode: 'monolithic',
+    chunkSizeMeters: null,
     maxResolutionMetersPerPx: 28,
     minResolutionMetersPerPx: null,
     simplifyToleranceMeters: 6,
@@ -115,8 +153,10 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
   },
   {
     id: 'settlements_minor',
-    label: 'Districts & Strategic POIs',
+    label: 'Districts & POIs',
     tier: 'regional',
+    deliveryMode: 'monolithic',
+    chunkSizeMeters: null,
     maxResolutionMetersPerPx: 24,
     minResolutionMetersPerPx: null,
     simplifyToleranceMeters: 0,
@@ -124,13 +164,27 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
     minLengthMeters: 0,
   },
   {
-    id: 'strategic_footprints',
-    label: 'Major Footprints',
+    id: 'buildings_major',
+    label: 'Buildings (≥ 400 m²)',
     tier: 'district',
-    maxResolutionMetersPerPx: 12,
+    deliveryMode: 'monolithic',
+    chunkSizeMeters: null,
+    maxResolutionMetersPerPx: 14,
     minResolutionMetersPerPx: null,
-    simplifyToleranceMeters: 2.5,
-    minAreaSqMeters: 600,
+    simplifyToleranceMeters: 1.5,
+    minAreaSqMeters: RVMAP_MAJOR_BUILDING_MIN_AREA_SQM,
+    minLengthMeters: 0,
+  },
+  {
+    id: 'buildings_detail',
+    label: 'All Buildings (< 400 m²)',
+    tier: 'local',
+    deliveryMode: 'chunked',
+    chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
+    maxResolutionMetersPerPx: 6,
+    minResolutionMetersPerPx: null,
+    simplifyToleranceMeters: 0.6,
+    minAreaSqMeters: RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM,
     minLengthMeters: 0,
   },
 ]);
@@ -151,6 +205,33 @@ export const REGIONAL_VECTOR_LAYER_SPEC_BY_ID: Readonly<
   )
 );
 
+export function formatRegionalChunkKey(cx: number, cy: number): string {
+  return `${cx}:${cy}`;
+}
+
+export function utmToRegionalChunkCoord(
+  utmEasting: number,
+  utmNorthing: number,
+  chunkSizeMeters: number = RVMAP_DEFAULT_CHUNK_SIZE_METERS
+): { cx: number; cy: number } {
+  return {
+    cx: Math.floor(utmEasting / chunkSizeMeters),
+    cy: Math.floor(utmNorthing / chunkSizeMeters),
+  };
+}
+
+export function utmBoundsToRegionalChunkRange(
+  bounds: UtmBox2D,
+  chunkSizeMeters: number = RVMAP_DEFAULT_CHUNK_SIZE_METERS
+): { minCx: number; maxCx: number; minCy: number; maxCy: number } {
+  return {
+    minCx: Math.floor(bounds.minEasting / chunkSizeMeters),
+    maxCx: Math.floor(bounds.maxEasting / chunkSizeMeters),
+    minCy: Math.floor(bounds.minNorthing / chunkSizeMeters),
+    maxCy: Math.floor(bounds.maxNorthing / chunkSizeMeters),
+  };
+}
+
 /**
  * Deterministic policy fingerprint covering feature selection & generalization tolerances.
  * Pure JS FNV-1a + structural serialization so both browser and server can verify parity.
@@ -160,6 +241,10 @@ export function computeGeneralizationPolicyHash(): string {
     format: RVMAP_FORMAT_ID,
     schemaVersion: RVMAP_SCHEMA_VERSION,
     coordScale: RVMAP_COORDINATE_SCALE,
+    completePhysicalBuildingRepresentation: true,
+    majorBuildingMinAreaSqm: RVMAP_MAJOR_BUILDING_MIN_AREA_SQM,
+    minPhysicalBuildingAreaSqm: RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM,
+    chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
     multipolygonHolesAndDisconnectedOuters: true,
     transportConnectedComponentContinuity: true,
     pinnedJunctionVertices: true,
@@ -185,7 +270,7 @@ export interface RegionalVectorFeature {
   osmType: RegionalOsmElementType;
   osmId: number;
   layerId: RegionalVectorLayerId;
-  /** Semantic classification used for cartographic styling & strategic inspection. */
+  /** Factual geographic classification used for neutral cartographic styling & inspection. */
   kind: string;
   geomType: RegionalVectorGeomType;
   /**
@@ -229,6 +314,12 @@ export interface EncodedRegionalVectorFeature {
   t?: Record<string, string>;
 }
 
+export interface RegionalVectorChunkDescriptor {
+  cx: number;
+  cy: number;
+  chunkSizeMeters: number;
+}
+
 export interface EncodedRegionalVectorLayerPayload {
   format: typeof RVMAP_FORMAT_ID;
   schemaVersion: typeof RVMAP_SCHEMA_VERSION;
@@ -238,12 +329,27 @@ export interface EncodedRegionalVectorLayerPayload {
   originEasting: number;
   originNorthing: number;
   coordScale: number;
+  /** Present when this payload represents a single spatial chunk of a chunked layer. */
+  chunk?: RegionalVectorChunkDescriptor;
   features: EncodedRegionalVectorFeature[];
+}
+
+export interface RegionalVectorChunkManifestSummary {
+  cx: number;
+  cy: number;
+  featureCount: number;
+  vertexCount: number;
+  rawBytes: number;
+  compressedBytes: number;
+  sha256: string;
 }
 
 export interface RegionalVectorLayerStats {
   layerId: RegionalVectorLayerId;
   tier: RegionalVectorDetailTier;
+  deliveryMode: RegionalVectorLayerDeliveryMode;
+  chunkSizeMeters: number | null;
+  chunkCount: number;
   featureCount: number;
   vertexCount: number;
   rawBytes: number;
@@ -256,7 +362,8 @@ export interface RegionalVectorOmittedCounts {
   incidentalWays: number;
   minorRoadsOmitted: number;
   isolatedShortTransportOmitted: number;
-  smallFootprintsOmitted: number;
+  nonPhysicalBuildingsOmitted: number;
+  degenerateBuildingsOmitted: number;
   smallAreasOmitted: number;
   smallHolesOmitted: number;
   incompleteRelationPartsOmitted: number;
@@ -303,10 +410,16 @@ export interface RegionalVectorMapMetadata {
   omittedCounts: RegionalVectorOmittedCounts;
 }
 
+/** Compact tuple describing an available chunk in the manifest: `[cx, cy, featureCount, compressedBytes]`. */
+export type RegionalVectorChunkIndexTuple = [number, number, number, number];
+
 export interface RegionalVectorLayerManifestEntry {
   layerId: RegionalVectorLayerId;
   label: string;
   tier: RegionalVectorDetailTier;
+  deliveryMode: RegionalVectorLayerDeliveryMode;
+  chunkSizeMeters: number | null;
+  chunkCount: number;
   maxResolutionMetersPerPx: number | null;
   minResolutionMetersPerPx: number | null;
   featureCount: number;
@@ -314,7 +427,12 @@ export interface RegionalVectorLayerManifestEntry {
   rawBytes: number;
   compressedBytes: number;
   sha256: string;
-  url: string;
+  /** Whole-layer endpoint for monolithic layers; null when `deliveryMode === 'chunked'`. */
+  url: string | null;
+  /** URL template with `{cx}` and `{cy}` placeholders when `deliveryMode === 'chunked'`. */
+  chunkUrlTemplate: string | null;
+  /** Non-empty spatial chunks available for streaming (`[cx, cy, featureCount, compressedBytes]`). */
+  availableChunks?: RegionalVectorChunkIndexTuple[];
 }
 
 export interface RegionalVectorMapManifest {
@@ -436,6 +554,7 @@ export function encodeRegionalLayerPayload(params: {
   originNorthing: number;
   features: readonly RegionalVectorFeature[];
   coordScale?: number;
+  chunk?: RegionalVectorChunkDescriptor;
 }): {
   payload: EncodedRegionalVectorLayerPayload;
   vertexCount: number;
@@ -516,6 +635,7 @@ export function encodeRegionalLayerPayload(params: {
       originEasting: params.originEasting,
       originNorthing: params.originNorthing,
       coordScale: scale,
+      ...(params.chunk ? { chunk: params.chunk } : {}),
       features: encoded,
     },
     vertexCount,

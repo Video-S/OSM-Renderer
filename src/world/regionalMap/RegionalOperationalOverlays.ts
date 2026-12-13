@@ -111,6 +111,13 @@ export interface OperationalOverlayVisibility {
 }
 
 export const DEFAULT_OVERLAY_VISIBILITY: OperationalOverlayVisibility = {
+  showUnits: false,
+  showRoutes: false,
+  showZones: false,
+  showIntel: false,
+};
+
+export const ALL_OVERLAYS_VISIBLE: OperationalOverlayVisibility = {
   showUnits: true,
   showRoutes: true,
   showZones: true,

@@ -3,9 +3,16 @@
  *
  * Evaluates the standalone offline Regional Vector Map (`?view=regional-map`) under
  * air-gapped network conditions (all non-localhost requests aborted and audited):
- * - Package disk size, raw/compressed layer payload sizes, feature/vertex counts
- * - Manifest & initial overview startup latency
- * - Pan & zoom responsiveness across overview (42 m/px), regional (16 m/px), and district (5 m/px) scales
+ * - Package disk size, raw/compressed layer payload sizes, feature/vertex counts, spatial chunks
+ * - Manifest & initial overview startup latency (with clean default geography / demo overlays off)
+ * - Cold continuous zoom from overview (42 m/px) to local (3 m/px), loading all 4 detail layers
+ *   including spatially chunked `buildings_detail`
+ * - Genuine Playwright pointer drag (`DragPan` / `ViewHint.INTERACTING`) at regional scale (16 m/px)
+ * - Steady-state pan across overview (42), regional (16), district (5), and local (2.5 m/px),
+ *   explicitly distinguishing:
+ *     (a) interactive drag (`ViewHint.INTERACTING` offscreen blit) + settled post-drag re-rasterization
+ *     (b) uncached per-frame full Canvas2D re-rasterization (programmatic pan without interaction hint)
+ *     (c) isolated synchronous `renderSync()` CPU draw cost
  * - Coordinate round-trip accuracy between OpenLayers EPSG:25832 and RegionalProjection / TileGrid
  * - Dynamic synthetic operational overlay update cost (baseline & stressed unit counts)
  */
@@ -32,7 +39,10 @@ import type {
   RegionalMemorySample,
   RegionalVectorMapDiagnostics,
 } from '../src/components/regionalMap/RegionalVectorMapView';
-import type { RegionalLayerTimingBreakdown } from '../src/world/regionalMap/RegionalLayerLifecycle';
+import type {
+  RegionalLayerChunkStats,
+  RegionalLayerTimingBreakdown,
+} from '../src/world/regionalMap/RegionalLayerLifecycle';
 
 export interface RegionalVectorMapBenchmarkCli {
   packPath: string | null;
@@ -79,6 +89,9 @@ export interface RegionalColdDetailZoomResult {
   layersBefore: string[];
   layersAfter: string[];
   layersLoadedDuringRun: string[];
+  loadedChunkCount: number;
+  evictedChunkCount: number;
+  chunkStatsByLayer: Record<string, RegionalLayerChunkStats>;
   failedLayers: Array<{ layerId: string; error: string; attempts: number }>;
   rafFramePacing: FrameIntervalSummary;
   asyncCanvasRenderCost: CanvasRenderCostSummary;
@@ -86,15 +99,38 @@ export interface RegionalColdDetailZoomResult {
   peakJsHeapUsedMiB: number | null;
 }
 
+export interface RegionalPointerDragResult {
+  scaleId: 'regional';
+  resolutionMetersPerPx: number;
+  dragPixelsX: number;
+  dragPixelsY: number;
+  pointerMoveSteps: number;
+  rafFramePacing: FrameIntervalSummary;
+  asyncCanvasRenderCost: CanvasRenderCostSummary;
+  peakJsHeapUsedMiB: number | null;
+}
+
 export interface RegionalScalePanResult {
-  scaleId: 'overview' | 'regional' | 'district';
+  scaleId: 'overview' | 'regional' | 'district' | 'local';
   resolutionMetersPerPx: number;
   loadedLayersAfterZoom: string[];
   loadedFeatureCount: number;
   loadedVertexCount: number;
-  /** Actual browser rAF frame intervals during continuous smooth panning (no forced renderSync). */
+  loadedChunkCount: number;
+  evictedChunkCount: number;
+  /** Interactive drag rAF frame intervals with OpenLayers `ViewHint.INTERACTING` active. */
+  interactiveDragRafPacing: FrameIntervalSummary;
+  /** Canvas2D render durations during interactive drag (cached offscreen bitmap blit). */
+  interactiveDragCanvasRender: CanvasRenderCostSummary;
+  /** Post-interaction settled full Canvas2D re-rasterization latency (ms) after drag ends. */
+  settledRerenderMs: number | null;
+  /** Uncached programmatic pan rAF frame intervals (forces full 2D re-rasterization every frame). */
+  uncachedRerenderRafPacing: FrameIntervalSummary;
+  /** Canvas2D render durations during uncached programmatic pan. */
+  uncachedRerenderCanvasRender: CanvasRenderCostSummary;
+  /** Backward-compatible alias equal to `interactiveDragRafPacing`. */
   continuousPanRafPacing: FrameIntervalSummary;
-  /** Asynchronous Canvas2D prerender->postrender durations observed during continuous panning. */
+  /** Backward-compatible alias equal to `interactiveDragCanvasRender`. */
   continuousPanCanvasRender: CanvasRenderCostSummary;
   /** Isolated synchronous Canvas2D renderSync() step cost (CPU draw time, not frame pacing). */
   syncRenderStepCost: CanvasRenderCostSummary;
@@ -133,6 +169,7 @@ export interface RegionalVectorMapBenchmarkReport {
   };
   packageMetrics: {
     packPath: string;
+    schemaVersion: string;
     regionId: string;
     snapshotId: string;
     snapshotMode: string;
@@ -144,10 +181,13 @@ export interface RegionalVectorMapBenchmarkReport {
     totalRawBytes: number;
     totalCompressedBytes: number;
     compressionRatio: number;
+    verifiedChunkCount: number;
     omittedCounts: Record<string, number>;
     layers: Array<{
       layerId: string;
       tier: string;
+      deliveryMode: 'monolithic' | 'chunked';
+      chunkCount: number;
       featureCount: number;
       vertexCount: number;
       rawBytes: number;
@@ -158,6 +198,7 @@ export interface RegionalVectorMapBenchmarkReport {
     pageLoadToReadyMs: number;
     manifestLoadMs: number;
     initialOverviewLoadMs: number;
+    overlaysEnabledAtStartup: number;
     overviewLayerTimings: Record<string, RegionalLayerTimingBreakdown>;
     jsHeapUsedMiB: number | null;
   };
@@ -170,6 +211,7 @@ export interface RegionalVectorMapBenchmarkReport {
     peakJsHeapUsedMiB: number | null;
   };
   coldDetailZoom: RegionalColdDetailZoomResult;
+  realPointerDragRegional: RegionalPointerDragResult;
   panZoomScales: RegionalScalePanResult[];
   coordinateRoundTrip: {
     maxUtmErrorMeters: number;
@@ -197,6 +239,7 @@ export interface RegionalVectorMapBenchmarkReport {
       zeroExternalMapRequests: boolean;
       zeroPageErrors: boolean;
       packIntegrityValid: boolean;
+      overlaysDisabledAtStartup: boolean;
       coldDetailLayersTriggered: boolean;
       allDetailTiersLoadedOnZoom: boolean;
       zeroFailedDetailLayers: boolean;
@@ -221,8 +264,8 @@ export function parseRegionalVectorMapBenchmarkCli(
   let preset: RegionalMosaicPresetId = 'twente-full';
   let viewportWidth = 1280;
   let viewportHeight = 720;
-  let panStepsPerScale = 18;
-  let continuousPanDurationMs = 1_200;
+  let panStepsPerScale = 16;
+  let continuousPanDurationMs = 1_100;
   let coldZoomDurationMs = 1_000;
   let overlaySteps = 45;
   let stressUnitCount = 60;
@@ -318,7 +361,7 @@ export function parseRegionalVectorMapBenchmarkCli(
       i = res.nextIdx;
     } else if (arg === '--quick') {
       panStepsPerScale = 8;
-      continuousPanDurationMs = 600;
+      continuousPanDurationMs = 550;
       coldZoomDurationMs = 500;
       overlaySteps = 20;
     }
@@ -398,21 +441,23 @@ export function renderRegionalVectorMapMarkdown(
   lines.push('');
   lines.push('## Package Metrics');
   lines.push('');
-  lines.push(`- **Region:** \`${report.packageMetrics.regionId}\` (\`${report.packageMetrics.snapshotId}\`, mode \`${report.packageMetrics.snapshotMode}\`)`);
+  lines.push(`- **Schema / Region:** \`RVMAP1 v${report.packageMetrics.schemaVersion}\` · \`${report.packageMetrics.regionId}\` (\`${report.packageMetrics.snapshotId}\`, mode \`${report.packageMetrics.snapshotMode}\`)`);
   lines.push(`- **SQLite Pack Size:** ${report.packageMetrics.fileSizeKiB.toFixed(1)} KiB (${report.packageMetrics.fileSizeBytes.toLocaleString()} bytes)`);
-  lines.push(`- **Totals:** ${report.packageMetrics.totalFeatures.toLocaleString()} features, ${report.packageMetrics.totalVertices.toLocaleString()} vertices, ${(report.packageMetrics.totalRawBytes / 1024).toFixed(1)} KiB raw → ${(report.packageMetrics.totalCompressedBytes / 1024).toFixed(1)} KiB deflated (${report.packageMetrics.compressionRatio.toFixed(2)}×)`);
+  lines.push(`- **Totals:** ${report.packageMetrics.totalFeatures.toLocaleString()} features, ${report.packageMetrics.totalVertices.toLocaleString()} vertices, ${(report.packageMetrics.totalRawBytes / 1024).toFixed(1)} KiB raw → ${(report.packageMetrics.totalCompressedBytes / 1024).toFixed(1)} KiB deflated (${report.packageMetrics.compressionRatio.toFixed(2)}×), ${report.packageMetrics.verifiedChunkCount} verified spatial chunks`);
   lines.push('');
-  lines.push('| Layer | Tier | Features | Vertices | Raw (KiB) | Compressed (KiB) |');
-  lines.push('| --- | --- | ---: | ---: | ---: | ---: |');
+  lines.push('| Layer | Tier | Delivery | Features | Vertices | Raw (KiB) | Compressed (KiB) |');
+  lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: |');
   for (const l of report.packageMetrics.layers) {
+    const deliveryLabel =
+      l.deliveryMode === 'chunked' ? `chunked (${l.chunkCount} chunks)` : 'monolithic';
     lines.push(
-      `| \`${l.layerId}\` | ${l.tier} | ${l.featureCount.toLocaleString()} | ${l.vertexCount.toLocaleString()} | ${(l.rawBytes / 1024).toFixed(1)} | ${(l.compressedBytes / 1024).toFixed(1)} |`
+      `| \`${l.layerId}\` | ${l.tier} | ${deliveryLabel} | ${l.featureCount.toLocaleString()} | ${l.vertexCount.toLocaleString()} | ${(l.rawBytes / 1024).toFixed(1)} | ${(l.compressedBytes / 1024).toFixed(1)} |`
     );
   }
   lines.push('');
   lines.push('## Startup & Memory Milestones');
   lines.push('');
-  lines.push(`- **Page Load → Overview Ready:** ${report.startup.pageLoadToReadyMs.toFixed(1)} ms (manifest ${report.startup.manifestLoadMs.toFixed(1)} ms, overview layers ${report.startup.initialOverviewLoadMs.toFixed(1)} ms)`);
+  lines.push(`- **Page Load → Overview Ready:** ${report.startup.pageLoadToReadyMs.toFixed(1)} ms (manifest ${report.startup.manifestLoadMs.toFixed(1)} ms, overview layers ${report.startup.initialOverviewLoadMs.toFixed(1)} ms, demo overlays enabled at startup: ${report.startup.overlaysEnabledAtStartup})`);
   if (report.memory.supported) {
     lines.push(
       `- **JS Heap Memory (Chromium \`performance.memory\`):** Post-Overview ${report.memory.postOverviewLoadMiB?.toFixed(1) ?? 'n/a'} MiB · Post-Cold-Zoom ${report.memory.postColdDetailZoomMiB?.toFixed(1) ?? 'n/a'} MiB · Post-Pan ${report.memory.postContinuousPanMiB?.toFixed(1) ?? 'n/a'} MiB · Post-Overlay-Stress ${report.memory.postOverlayStressMiB?.toFixed(1) ?? 'n/a'} MiB · **Peak Observed: ${report.memory.peakJsHeapUsedMiB?.toFixed(1) ?? 'n/a'} MiB**`
@@ -421,7 +466,7 @@ export function renderRegionalVectorMapMarkdown(
     lines.push('- **JS Heap Memory:** `performance.memory` not exposed by browser engine.');
   }
   lines.push('');
-  lines.push('## Cold Zoom-In & First-Time Detail Layer Loading');
+  lines.push('## Cold Zoom-In & First-Time Detail Layer / Chunk Loading');
   lines.push('');
   const cz = report.coldDetailZoom;
   lines.push(
@@ -434,7 +479,7 @@ export function renderRegionalVectorMapMarkdown(
     `- **Async Canvas2D Render Duration:** Avg ${cz.asyncCanvasRenderCost.avgMs.toFixed(2)} ms · P95 ${cz.asyncCanvasRenderCost.p95Ms.toFixed(2)} ms · Max ${cz.asyncCanvasRenderCost.maxMs.toFixed(2)} ms`
   );
   lines.push(
-    `- **Detail Layers Loaded Cold During Zoom:** ${cz.layersLoadedDuringRun.length > 0 ? cz.layersLoadedDuringRun.map((l) => `\`${l}\``).join(', ') : 'none'}`
+    `- **Detail Layers Loaded Cold During Zoom:** ${cz.layersLoadedDuringRun.length > 0 ? cz.layersLoadedDuringRun.map((l) => `\`${l}\``).join(', ') : 'none'} (${cz.loadedChunkCount} spatial chunks resident, ${cz.evictedChunkCount} evicted)`
   );
   lines.push('');
   lines.push('| Layer | Fetch (ms) | Decode (ms) | OL Convert (ms) | Commit (ms) | Total (ms) | Features |');
@@ -445,13 +490,30 @@ export function renderRegionalVectorMapMarkdown(
     );
   }
   lines.push('');
-  lines.push('## Continuous `rAF` Pan Frame Pacing (Steady State)');
+  lines.push('## Real Pointer Drag (`DragPan` Input at Regional Scale 16 m/px)');
   lines.push('');
-  lines.push('| Scale | Res (m/px) | Layers | Features | rAF Frames | rAF Avg (ms) | rAF P95 (ms) | rAF Max (ms) | >16.7 ms | >33.3 ms | Async Canvas2D P95 (ms) |');
-  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  const pd = report.realPointerDragRegional;
+  lines.push(
+    `- **Mouse Drag:** (${pd.dragPixelsX} px, ${pd.dragPixelsY} px) in ${pd.pointerMoveSteps} pointer steps → **rAF Avg ${pd.rafFramePacing.avgMs.toFixed(2)} ms · P95 ${pd.rafFramePacing.p95Ms.toFixed(2)} ms · Max ${pd.rafFramePacing.maxMs.toFixed(2)} ms** (${pd.rafFramePacing.sampleCount} frames, >16.7 ms: ${pd.rafFramePacing.framesOver16_7ms}, >33.3 ms: ${pd.rafFramePacing.framesOver33_3ms}); Async Canvas2D P95 ${pd.asyncCanvasRenderCost.p95Ms.toFixed(2)} ms`
+  );
+  lines.push('');
+  lines.push('## Interactive Drag Pan (`ViewHint.INTERACTING`) + Settled Re-Rasterization');
+  lines.push('');
+  lines.push('| Scale | Res (m/px) | Layers | Chunks | Features | rAF Frames | rAF Avg (ms) | rAF P95 (ms) | >16.7 ms | >33.3 ms | Drag Canvas2D P95 (ms) | Settled Re-Render (ms) |');
+  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const s of report.panZoomScales) {
     lines.push(
-      `| ${s.scaleId} | ${s.resolutionMetersPerPx} | ${s.loadedLayersAfterZoom.length} | ${s.loadedFeatureCount.toLocaleString()} | ${s.continuousPanRafPacing.sampleCount} | ${s.continuousPanRafPacing.avgMs.toFixed(2)} | ${s.continuousPanRafPacing.p95Ms.toFixed(2)} | ${s.continuousPanRafPacing.maxMs.toFixed(2)} | ${s.continuousPanRafPacing.framesOver16_7ms} | ${s.continuousPanRafPacing.framesOver33_3ms} | ${s.continuousPanCanvasRender.p95Ms.toFixed(2)} |`
+      `| ${s.scaleId} | ${s.resolutionMetersPerPx} | ${s.loadedLayersAfterZoom.length} | ${s.loadedChunkCount} | ${s.loadedFeatureCount.toLocaleString()} | ${s.interactiveDragRafPacing.sampleCount} | ${s.interactiveDragRafPacing.avgMs.toFixed(2)} | ${s.interactiveDragRafPacing.p95Ms.toFixed(2)} | ${s.interactiveDragRafPacing.framesOver16_7ms} | ${s.interactiveDragRafPacing.framesOver33_3ms} | ${s.interactiveDragCanvasRender.p95Ms.toFixed(2)} | ${s.settledRerenderMs !== null ? s.settledRerenderMs.toFixed(2) : 'n/a'} |`
+    );
+  }
+  lines.push('');
+  lines.push('## Uncached Per-Frame Full Re-Rasterization (Programmatic Pan without Interaction Hint)');
+  lines.push('');
+  lines.push('| Scale | Res (m/px) | rAF Frames | rAF Avg (ms) | rAF P95 (ms) | rAF Max (ms) | >16.7 ms | >33.3 ms | Async Canvas2D P95 (ms) |');
+  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const s of report.panZoomScales) {
+    lines.push(
+      `| ${s.scaleId} | ${s.resolutionMetersPerPx} | ${s.uncachedRerenderRafPacing.sampleCount} | ${s.uncachedRerenderRafPacing.avgMs.toFixed(2)} | ${s.uncachedRerenderRafPacing.p95Ms.toFixed(2)} | ${s.uncachedRerenderRafPacing.maxMs.toFixed(2)} | ${s.uncachedRerenderRafPacing.framesOver16_7ms} | ${s.uncachedRerenderRafPacing.framesOver33_3ms} | ${s.uncachedRerenderCanvasRender.p95Ms.toFixed(2)} |`
     );
   }
   lines.push('');
@@ -465,7 +527,7 @@ export function renderRegionalVectorMapMarkdown(
     );
   }
   lines.push('');
-  lines.push('## Dynamic Synthetic Operational Overlays');
+  lines.push('## Dynamic Synthetic Operational Overlays (Explicitly Enabled for Benchmark)');
   lines.push('');
   lines.push('| Profile | Units | Steps | Avg Tick + Render (ms) | Max Tick + Render (ms) |');
   lines.push('| --- | ---: | ---: | ---: | ---: |');
@@ -527,6 +589,7 @@ export async function runRegionalVectorMapBenchmark(
   });
   app.get('/api/regional-map/manifest', regionalController.manifestHandler);
   app.get('/api/regional-map/layers/:layerId', regionalController.layerHandler);
+  app.get('/api/regional-map/layers/:layerId/chunks/:cx/:cy', regionalController.chunkHandler);
 
   const vite: ViteDevServer = await createViteServer({
     server: { middlewareMode: true, hmr: false, ws: false },
@@ -624,21 +687,32 @@ export async function runRegionalVectorMapBenchmark(
     const memPostOverview = await readPageMemory();
     const overviewLayerTimings = { ...(readyDiag.layerTimings ?? {}) };
 
-    const centerE = (packMeta.utmBounds.minEasting + packMeta.utmBounds.maxEasting) * 0.5;
-    const centerN = (packMeta.utmBounds.minNorthing + packMeta.utmBounds.maxNorthing) * 0.5;
+    // Focus on Hengelo urban center when inside pack bounds so local detail chunks are densely populated
+    const [hengeloE, hengeloN] = geoToUtm32N(6.7935, 52.2625);
+    const hengeloInBounds =
+      hengeloE >= packMeta.utmBounds.minEasting &&
+      hengeloE <= packMeta.utmBounds.maxEasting &&
+      hengeloN >= packMeta.utmBounds.minNorthing &&
+      hengeloN <= packMeta.utmBounds.maxNorthing;
+    const focusE = hengeloInBounds
+      ? hengeloE
+      : (packMeta.utmBounds.minEasting + packMeta.utmBounds.maxEasting) * 0.5;
+    const focusN = hengeloInBounds
+      ? hengeloN
+      : (packMeta.utmBounds.minNorthing + packMeta.utmBounds.maxNorthing) * 0.5;
 
-    // 1. Cold continuous rAF zoom from overview (42 m/px) to district (5 m/px):
-    //    Measures first-time asynchronous detail-layer fetch + decode + OL feature conversion + commit
-    //    alongside actual browser rAF frame pacing.
+    // 1. Cold continuous rAF zoom from overview (42 m/px) to local (3 m/px):
+    //    Triggers all 4 detail layers (`transport_secondary`, `settlements_minor`,
+    //    `buildings_major`, and spatially chunked `buildings_detail`) on demand.
     const coldZoomRaw = (await page.evaluate(
       async ({ cx, cy, durationMs }) =>
         await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.runContinuousZoomToDetail({
           centerUtm: [cx, cy],
           startResolutionMetersPerPx: 42,
-          endResolutionMetersPerPx: 5,
+          endResolutionMetersPerPx: 3,
           durationMs,
         }),
-      { cx: centerE, cy: centerN, durationMs: cli.coldZoomDurationMs }
+      { cx: focusE, cy: focusN, durationMs: cli.coldZoomDurationMs }
     )) as RegionalColdDetailZoomMetrics;
     recordMemory(coldZoomRaw.peakJsHeapUsedMiB, coldZoomRaw.memoryApiSupported);
     const memPostColdZoom = await readPageMemory();
@@ -650,6 +724,9 @@ export async function runRegionalVectorMapBenchmark(
       layersBefore: coldZoomRaw.layersBefore,
       layersAfter: coldZoomRaw.layersAfter,
       layersLoadedDuringRun: coldZoomRaw.layersLoadedDuringRun,
+      loadedChunkCount: coldZoomRaw.loadedChunkCount,
+      evictedChunkCount: coldZoomRaw.evictedChunkCount,
+      chunkStatsByLayer: coldZoomRaw.chunkStatsByLayer as Record<string, RegionalLayerChunkStats>,
       failedLayers: coldZoomRaw.failedLayers,
       rafFramePacing: summarizeFrameIntervals(coldZoomRaw.frameIntervalsMs),
       asyncCanvasRenderCost: summarizeCanvasRenderCost(coldZoomRaw.canvasRenderSamplesMs),
@@ -657,9 +734,57 @@ export async function runRegionalVectorMapBenchmark(
       peakJsHeapUsedMiB: coldZoomRaw.peakJsHeapUsedMiB,
     };
 
-    // 2. Steady-state per-scale continuous rAF pan frame pacing AND isolated synchronous renderSync cost
+    // 2. Real Playwright pointer drag at regional scale (16 m/px) to validate actual DragPan feel
+    await page.evaluate(
+      async ({ cx, cy }) => {
+        await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setView([cx, cy], 16, {
+          waitForDetailLayers: true,
+        });
+      },
+      { cx: focusE, cy: focusN }
+    );
+    await page.waitForTimeout(80);
+    const dragStartX = Math.round(cli.viewportWidth * 0.55);
+    const dragStartY = Math.round(cli.viewportHeight * 0.52);
+    const dragPixelsX = -220;
+    const dragPixelsY = 120;
+    const pointerMoveSteps = 28;
+
+    await page.evaluate(() => {
+      (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.startPassiveRenderCapture();
+    });
+    await page.mouse.move(dragStartX, dragStartY);
+    await page.mouse.down();
+    await page.mouse.move(dragStartX + dragPixelsX, dragStartY + dragPixelsY, {
+      steps: pointerMoveSteps,
+    });
+    await page.mouse.up();
+    await page.waitForTimeout(180);
+    const pointerDragRaw = (await page.evaluate(() =>
+      (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.stopPassiveRenderCapture()
+    )) as {
+      frameIntervalsMs: number[];
+      canvasRenderSamplesMs: number[];
+      peakJsHeapUsedMiB: number | null;
+      memoryApiSupported: boolean;
+    };
+    recordMemory(pointerDragRaw.peakJsHeapUsedMiB, pointerDragRaw.memoryApiSupported);
+
+    const realPointerDragRegional: RegionalPointerDragResult = {
+      scaleId: 'regional',
+      resolutionMetersPerPx: 16,
+      dragPixelsX,
+      dragPixelsY,
+      pointerMoveSteps,
+      rafFramePacing: summarizeFrameIntervals(pointerDragRaw.frameIntervalsMs),
+      asyncCanvasRenderCost: summarizeCanvasRenderCost(pointerDragRaw.canvasRenderSamplesMs),
+      peakJsHeapUsedMiB: pointerDragRaw.peakJsHeapUsedMiB,
+    };
+
+    // 3. Steady-state per-scale pan across overview (42), regional (16), district (5), and local (2.5 m/px):
+    //    Measures interactive drag (+ settled re-render), uncached full re-rasterization, and renderSync()
     const scaleDefs: Array<{
-      scaleId: 'overview' | 'regional' | 'district';
+      scaleId: 'overview' | 'regional' | 'district' | 'local';
       resolutionMetersPerPx: number;
       stepMeters: number;
       orbitRadiusMeters: number;
@@ -667,11 +792,12 @@ export async function runRegionalVectorMapBenchmark(
       { scaleId: 'overview', resolutionMetersPerPx: 42, stepMeters: 1_800, orbitRadiusMeters: 3_200 },
       { scaleId: 'regional', resolutionMetersPerPx: 16, stepMeters: 750, orbitRadiusMeters: 1_400 },
       { scaleId: 'district', resolutionMetersPerPx: 5, stepMeters: 280, orbitRadiusMeters: 550 },
+      { scaleId: 'local', resolutionMetersPerPx: 2.5, stepMeters: 140, orbitRadiusMeters: 320 },
     ];
 
     const panZoomScales: RegionalScalePanResult[] = [];
     for (const s of scaleDefs) {
-      const continuousRaw = (await page.evaluate(
+      const interactiveRaw = (await page.evaluate(
         async ({ cx, cy, res, durationMs, radiusMeters }) =>
           await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.runContinuousPan({
             centerUtm: [cx, cy],
@@ -679,23 +805,44 @@ export async function runRegionalVectorMapBenchmark(
             durationMs,
             radiusMeters,
             waitForLayersFirst: true,
+            mode: 'interactive_drag',
           }),
         {
-          cx: centerE,
-          cy: centerN,
+          cx: focusE,
+          cy: focusN,
           res: s.resolutionMetersPerPx,
           durationMs: cli.continuousPanDurationMs,
           radiusMeters: s.orbitRadiusMeters,
         }
       )) as RegionalContinuousPanMetrics;
-      recordMemory(continuousRaw.peakJsHeapUsedMiB, continuousRaw.memoryApiSupported);
+      recordMemory(interactiveRaw.peakJsHeapUsedMiB, interactiveRaw.memoryApiSupported);
 
-      // Isolated synchronous Canvas2D renderSync() step measurement for comparison
+      const uncachedRaw = (await page.evaluate(
+        async ({ cx, cy, res, durationMs, radiusMeters }) =>
+          await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.runContinuousPan({
+            centerUtm: [cx, cy],
+            resolutionMetersPerPx: res,
+            durationMs,
+            radiusMeters,
+            waitForLayersFirst: true,
+            mode: 'uncached_rerender',
+          }),
+        {
+          cx: focusE,
+          cy: focusN,
+          res: s.resolutionMetersPerPx,
+          durationMs: cli.continuousPanDurationMs,
+          radiusMeters: s.orbitRadiusMeters,
+        }
+      )) as RegionalContinuousPanMetrics;
+      recordMemory(uncachedRaw.peakJsHeapUsedMiB, uncachedRaw.memoryApiSupported);
+
+      // Isolated synchronous Canvas2D renderSync() step measurement
       await page.evaluate(
         async ({ cx, cy, res }) => {
           await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setView([cx, cy], res);
         },
-        { cx: centerE, cy: centerN, res: s.resolutionMetersPerPx }
+        { cx: focusE, cy: focusN, res: s.resolutionMetersPerPx }
       );
       const syncSamples: number[] = [];
       for (let i = 0; i < cli.panStepsPerScale; i++) {
@@ -716,26 +863,43 @@ export async function runRegionalVectorMapBenchmark(
       )) as RegionalVectorMapDiagnostics;
       recordMemory(diagAfter.memory.usedJsHeapMiB, diagAfter.memory.supported);
 
+      const interactiveRaf = summarizeFrameIntervals(interactiveRaw.frameIntervalsMs);
+      const interactiveCanvas = summarizeCanvasRenderCost(interactiveRaw.canvasRenderSamplesMs);
+      const uncachedRaf = summarizeFrameIntervals(uncachedRaw.frameIntervalsMs);
+      const uncachedCanvas = summarizeCanvasRenderCost(uncachedRaw.canvasRenderSamplesMs);
+
+      const scalePeakHeap =
+        interactiveRaw.peakJsHeapUsedMiB !== null && uncachedRaw.peakJsHeapUsedMiB !== null
+          ? Math.max(interactiveRaw.peakJsHeapUsedMiB, uncachedRaw.peakJsHeapUsedMiB)
+          : interactiveRaw.peakJsHeapUsedMiB ?? uncachedRaw.peakJsHeapUsedMiB;
+
       panZoomScales.push({
         scaleId: s.scaleId,
         resolutionMetersPerPx: s.resolutionMetersPerPx,
         loadedLayersAfterZoom: diagAfter.loadedLayers,
         loadedFeatureCount: diagAfter.loadedFeatureCount,
         loadedVertexCount: diagAfter.loadedVertexCount,
-        continuousPanRafPacing: summarizeFrameIntervals(continuousRaw.frameIntervalsMs),
-        continuousPanCanvasRender: summarizeCanvasRenderCost(continuousRaw.canvasRenderSamplesMs),
+        loadedChunkCount: diagAfter.loadedChunkCount,
+        evictedChunkCount: diagAfter.evictedChunkCount,
+        interactiveDragRafPacing: interactiveRaf,
+        interactiveDragCanvasRender: interactiveCanvas,
+        settledRerenderMs: interactiveRaw.settledRerenderMs,
+        uncachedRerenderRafPacing: uncachedRaf,
+        uncachedRerenderCanvasRender: uncachedCanvas,
+        continuousPanRafPacing: interactiveRaf,
+        continuousPanCanvasRender: interactiveCanvas,
         syncRenderStepCost: summarizeCanvasRenderCost(syncSamples),
-        peakJsHeapUsedMiB: continuousRaw.peakJsHeapUsedMiB,
+        peakJsHeapUsedMiB: scalePeakHeap,
       });
     }
     const memPostPan = await readPageMemory();
 
-    // 3. Coordinate round-trip verification at regional scale
+    // 4. Coordinate round-trip verification at regional scale
     await page.evaluate(
       async ({ cx, cy }) => {
         await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setView([cx, cy], 32);
       },
-      { cx: centerE, cy: centerN }
+      { cx: focusE, cy: focusN }
     );
 
     const coordFixtures: Array<{ name: string; lon: number; lat: number }> = [
@@ -779,7 +943,14 @@ export async function runRegionalVectorMapBenchmark(
       });
     }
 
-    // 4. Dynamic synthetic operational overlay benchmark (baseline + stressed unit count)
+    // 5. Dynamic synthetic operational overlay benchmark (explicitly enable overlays before measuring!)
+    await page.evaluate(async () => {
+      await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setOverlayVisibility(
+        { showUnits: true, showRoutes: true, showZones: true, showIntel: true },
+        false
+      );
+    });
+
     const baselineOverlay = (await page.evaluate(
       (steps) => (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.stepSyntheticOverlays(1.0, steps),
       cli.overlaySteps
@@ -801,13 +972,22 @@ export async function runRegionalVectorMapBenchmark(
       (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.getDiagnostics()
     )) as RegionalVectorMapDiagnostics;
 
-    const detailLayerIds = ['transport_secondary', 'settlements_minor', 'strategic_footprints'] as const;
+    const detailLayerIds = [
+      'transport_secondary',
+      'settlements_minor',
+      'buildings_major',
+      'buildings_detail',
+    ] as const;
     const expectedColdLayers = detailLayerIds.filter((id) => !coldDetailZoom.layersBefore.includes(id));
     const coldDetailLayersTriggered =
       expectedColdLayers.length > 0 &&
-      expectedColdLayers.every((id) => coldDetailZoom.layersLoadedDuringRun.includes(id));
+      expectedColdLayers.every((id) => coldDetailZoom.layersLoadedDuringRun.includes(id)) &&
+      coldDetailZoom.loadedChunkCount > 0;
+    const localScaleResult = panZoomScales[panZoomScales.length - 1];
     const allDetailTiersLoadedOnZoom =
-      (panZoomScales[panZoomScales.length - 1]?.loadedLayersAfterZoom.length ?? 0) === 7;
+      (localScaleResult?.loadedLayersAfterZoom.length ?? 0) === 8 &&
+      (localScaleResult?.loadedChunkCount ?? 0) > 0;
+    const overlaysDisabledAtStartup = readyDiag.overlaysEnabledCount === 0;
     const zeroFailedDetailLayers =
       coldDetailZoom.failedLayers.length === 0 && finalDiag.failedLayers.length === 0;
     const coordinateRoundTripPassed = fixtureResults.every((f) => f.passed);
@@ -820,12 +1000,19 @@ export async function runRegionalVectorMapBenchmark(
     }
     if (!zeroPageErrors) reasons.push(`Page errors observed: ${pageErrors.join(' | ')}`);
     if (!packIntegrity.valid) reasons.push(`Pack integrity failed: ${packIntegrity.errors.join('; ')}`);
+    if (!overlaysDisabledAtStartup) {
+      reasons.push(`Expected synthetic overlays to start disabled (got ${readyDiag.overlaysEnabledCount} enabled)`);
+    }
     if (!coldDetailLayersTriggered) {
       reasons.push(
-        `Cold zoom did not trigger all 3 detail layers on demand (loaded during run: ${coldDetailZoom.layersLoadedDuringRun.join(', ')})`
+        `Cold zoom did not trigger all 4 detail layers + chunks on demand (loaded: ${coldDetailZoom.layersLoadedDuringRun.join(', ')}, chunks: ${coldDetailZoom.loadedChunkCount})`
       );
     }
-    if (!allDetailTiersLoadedOnZoom) reasons.push('Not all 7 regional detail layers loaded upon zooming to district scale');
+    if (!allDetailTiersLoadedOnZoom) {
+      reasons.push(
+        `Not all 8 regional layers + spatial chunks loaded at local scale (layers: ${localScaleResult?.loadedLayersAfterZoom.length ?? 0}, chunks: ${localScaleResult?.loadedChunkCount ?? 0})`
+      );
+    }
     if (!zeroFailedDetailLayers) reasons.push('One or more regional layers reported load failures');
     if (!coordinateRoundTripPassed) reasons.push(`Coordinate round-trip exceeded ${coordToleranceMeters} m tolerance`);
 
@@ -846,6 +1033,7 @@ export async function runRegionalVectorMapBenchmark(
       },
       packageMetrics: {
         packPath: activePackPath,
+        schemaVersion: packMeta.schemaVersion,
         regionId: packMeta.regionId,
         snapshotId: packMeta.snapshotId,
         snapshotMode: packMeta.snapshotMode,
@@ -860,10 +1048,13 @@ export async function runRegionalVectorMapBenchmark(
           packMeta.totalCompressedBytes > 0
             ? Number((packMeta.totalRawBytes / packMeta.totalCompressedBytes).toFixed(2))
             : 1,
+        verifiedChunkCount: packIntegrity.verifiedChunks,
         omittedCounts: { ...packMeta.omittedCounts },
         layers: packLayers.map((l) => ({
           layerId: l.layerId,
           tier: l.tier,
+          deliveryMode: l.deliveryMode,
+          chunkCount: l.chunkCount,
           featureCount: l.featureCount,
           vertexCount: l.vertexCount,
           rawBytes: l.rawBytes,
@@ -874,6 +1065,7 @@ export async function runRegionalVectorMapBenchmark(
         pageLoadToReadyMs,
         manifestLoadMs: readyDiag.manifestLoadMs,
         initialOverviewLoadMs: readyDiag.initialOverviewLoadMs,
+        overlaysEnabledAtStartup: readyDiag.overlaysEnabledCount,
         overviewLayerTimings: overviewLayerTimings as Record<string, RegionalLayerTimingBreakdown>,
         jsHeapUsedMiB: memPostOverview.usedJsHeapMiB,
       },
@@ -886,6 +1078,7 @@ export async function runRegionalVectorMapBenchmark(
         peakJsHeapUsedMiB,
       },
       coldDetailZoom,
+      realPointerDragRegional,
       panZoomScales,
       coordinateRoundTrip: {
         maxUtmErrorMeters: Number(maxUtmErrorMeters.toFixed(5)),
@@ -913,6 +1106,7 @@ export async function runRegionalVectorMapBenchmark(
           zeroExternalMapRequests,
           zeroPageErrors,
           packIntegrityValid: packIntegrity.valid,
+          overlaysDisabledAtStartup,
           coldDetailLayersTriggered,
           allDetailTiersLoadedOnZoom,
           zeroFailedDetailLayers,
@@ -947,13 +1141,16 @@ if (isMain) {
   const cli = parseRegionalVectorMapBenchmarkCli();
   runRegionalVectorMapBenchmark(cli)
     .then((report) => {
+      const reg = report.panZoomScales.find((s) => s.scaleId === 'regional');
+      const loc = report.panZoomScales.find((s) => s.scaleId === 'local');
       console.log(
         `[bench:regional-map] Status=${report.validation.status.toUpperCase()} | ` +
-          `Pack=${report.packageMetrics.fileSizeKiB} KiB | ` +
+          `Pack=${report.packageMetrics.fileSizeKiB} KiB (${report.packageMetrics.verifiedChunkCount} chunks) | ` +
           `Ready=${report.startup.pageLoadToReadyMs} ms | ` +
-          `ColdZoomRafP95=${report.coldDetailZoom.rafFramePacing.p95Ms.toFixed(2)} ms | ` +
-          `DistrictPanRafP95=${report.panZoomScales[2]?.continuousPanRafPacing.p95Ms.toFixed(2)} ms | ` +
-          `DistrictSyncP95=${report.panZoomScales[2]?.syncRenderStepCost.p95Ms.toFixed(2)} ms | ` +
+          `PointerDragRegP95=${report.realPointerDragRegional.rafFramePacing.p95Ms.toFixed(2)} ms | ` +
+          `RegDragP95=${reg?.interactiveDragRafPacing.p95Ms.toFixed(2) ?? 'n/a'} ms (settled ${reg?.settledRerenderMs?.toFixed(2) ?? 'n/a'} ms) | ` +
+          `RegUncachedP95=${reg?.uncachedRerenderRafPacing.p95Ms.toFixed(2) ?? 'n/a'} ms | ` +
+          `LocalDragP95=${loc?.interactiveDragRafPacing.p95Ms.toFixed(2) ?? 'n/a'} ms | ` +
           `PeakHeap=${report.memory.peakJsHeapUsedMiB !== null ? `${report.memory.peakJsHeapUsedMiB.toFixed(1)} MiB` : 'n/a'}`
       );
       console.log(`[bench:regional-map] JSON: ${cli.outputPath}`);

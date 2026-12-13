@@ -133,6 +133,10 @@ app.get(
 // 4. TKT-043 Lightweight Regional Vector Map API (RVMAP1)
 app.get('/api/regional-map/manifest', regionalVectorMapController.manifestHandler);
 app.get('/api/regional-map/layers/:layerId', regionalVectorMapController.layerHandler);
+app.get(
+  '/api/regional-map/layers/:layerId/chunks/:cx/:cy',
+  regionalVectorMapController.chunkHandler
+);
 
 // Vite middleware in development or static hosting in production
 async function startServer() {

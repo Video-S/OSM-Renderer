@@ -1,6 +1,6 @@
 {
   "ticket": "TKT-043",
-  "generatedAtIso": "2026-12-12T16:44:34.456Z",
+  "generatedAtIso": "2026-12-13T15:30:06.042Z",
   "environment": {
     "platform": "linux",
     "arch": "x64",
@@ -19,24 +19,27 @@
     "pageErrors": []
   },
   "packageMetrics": {
-    "packPath": "/tmp/tkt043-rvmap-bench-gNTM1r/twente-full-synthetic.rvmap.sqlite",
+    "packPath": "/tmp/tkt043-rvmap-bench-cgTeYi/twente-full-synthetic.rvmap.sqlite",
+    "schemaVersion": "1.2.0",
     "regionId": "twente-full-1024m-synthetic",
     "snapshotId": "synthetic-twente-corridor-v1",
     "snapshotMode": "synthetic",
     "sourceSha256": "0000000000000000000000000000000000000000000000000000000000043043",
-    "fileSizeBytes": 28672,
-    "fileSizeKiB": 28,
-    "totalFeatures": 61,
-    "totalVertices": 508,
-    "totalRawBytes": 17020,
-    "totalCompressedBytes": 6580,
-    "compressionRatio": 2.59,
+    "fileSizeBytes": 53248,
+    "fileSizeKiB": 52,
+    "totalFeatures": 532,
+    "totalVertices": 2863,
+    "totalRawBytes": 108195,
+    "totalCompressedBytes": 16585,
+    "compressionRatio": 6.52,
+    "verifiedChunkCount": 6,
     "omittedCounts": {
       "incidentalNodes": 0,
       "incidentalWays": 0,
       "minorRoadsOmitted": 0,
       "isolatedShortTransportOmitted": 0,
-      "smallFootprintsOmitted": 0,
+      "nonPhysicalBuildingsOmitted": 0,
+      "degenerateBuildingsOmitted": 0,
       "smallAreasOmitted": 0,
       "smallHolesOmitted": 0,
       "incompleteRelationPartsOmitted": 0,
@@ -46,6 +49,8 @@
       {
         "layerId": "extract_boundary",
         "tier": "overview",
+        "deliveryMode": "monolithic",
+        "chunkCount": 0,
         "featureCount": 1,
         "vertexCount": 299,
         "rawBytes": 3805,
@@ -54,6 +59,8 @@
       {
         "layerId": "land_water_overview",
         "tier": "overview",
+        "deliveryMode": "monolithic",
+        "chunkCount": 0,
         "featureCount": 19,
         "vertexCount": 95,
         "rawBytes": 4203,
@@ -62,6 +69,8 @@
       {
         "layerId": "transport_primary",
         "tier": "overview",
+        "deliveryMode": "monolithic",
+        "chunkCount": 0,
         "featureCount": 10,
         "vertexCount": 46,
         "rawBytes": 2432,
@@ -70,6 +79,8 @@
       {
         "layerId": "settlements_major",
         "tier": "overview",
+        "deliveryMode": "monolithic",
+        "chunkCount": 0,
         "featureCount": 13,
         "vertexCount": 13,
         "rawBytes": 2420,
@@ -78,89 +89,106 @@
       {
         "layerId": "transport_secondary",
         "tier": "regional",
+        "deliveryMode": "monolithic",
+        "chunkCount": 0,
         "featureCount": 4,
         "vertexCount": 13,
         "rawBytes": 1017,
-        "compressedBytes": 533
+        "compressedBytes": 534
       },
       {
         "layerId": "settlements_minor",
         "tier": "regional",
+        "deliveryMode": "monolithic",
+        "chunkCount": 0,
         "featureCount": 7,
         "vertexCount": 7,
         "rawBytes": 1447,
         "compressedBytes": 515
       },
       {
-        "layerId": "strategic_footprints",
+        "layerId": "buildings_major",
         "tier": "district",
-        "featureCount": 7,
-        "vertexCount": 35,
-        "rawBytes": 1696,
-        "compressedBytes": 693
+        "deliveryMode": "monolithic",
+        "chunkCount": 0,
+        "featureCount": 8,
+        "vertexCount": 40,
+        "rawBytes": 2122,
+        "compressedBytes": 790
+      },
+      {
+        "layerId": "buildings_detail",
+        "tier": "local",
+        "deliveryMode": "chunked",
+        "chunkCount": 6,
+        "featureCount": 470,
+        "vertexCount": 2350,
+        "rawBytes": 90749,
+        "compressedBytes": 9907
       }
     ]
   },
   "startup": {
-    "pageLoadToReadyMs": 5254.32,
-    "manifestLoadMs": 40,
-    "initialOverviewLoadMs": 144.5,
+    "pageLoadToReadyMs": 3733.14,
+    "manifestLoadMs": 49.4,
+    "initialOverviewLoadMs": 91.9,
+    "overlaysEnabledAtStartup": 0,
     "overviewLayerTimings": {
       "extract_boundary": {
-        "fetchMs": 138.5,
-        "decodeMs": 0.6,
+        "fetchMs": 85.8,
+        "decodeMs": 0.7,
         "convertMs": 0.3,
-        "commitMs": 0.5,
-        "totalMs": 139.9,
+        "commitMs": 0.6,
+        "totalMs": 87.4,
         "featureCount": 1,
         "vertexCount": 299,
         "compressedBytes": 1951
       },
       "land_water_overview": {
-        "fetchMs": 138.8,
-        "decodeMs": 0.2,
-        "convertMs": 0.7,
+        "fetchMs": 86.5,
+        "decodeMs": 0.3,
+        "convertMs": 1,
         "commitMs": 0.7,
-        "totalMs": 140.4,
+        "totalMs": 88.5,
         "featureCount": 19,
         "vertexCount": 95,
         "compressedBytes": 1253
       },
       "transport_primary": {
-        "fetchMs": 140.3,
-        "decodeMs": 0,
-        "convertMs": 0.9,
-        "commitMs": 0.4,
-        "totalMs": 141.6,
+        "fetchMs": 88.7,
+        "decodeMs": 0.1,
+        "convertMs": 0.3,
+        "commitMs": 0.2,
+        "totalMs": 89.3,
         "featureCount": 10,
         "vertexCount": 46,
         "compressedBytes": 995
       },
       "settlements_major": {
-        "fetchMs": 141.5,
-        "decodeMs": 0.1,
-        "convertMs": 0.2,
-        "commitMs": 0.2,
-        "totalMs": 142,
+        "fetchMs": 87.8,
+        "decodeMs": 0,
+        "convertMs": 0.3,
+        "commitMs": 0.3,
+        "totalMs": 88.4,
         "featureCount": 13,
         "vertexCount": 13,
         "compressedBytes": 640
       }
     },
-    "jsHeapUsedMiB": 82.2
+    "jsHeapUsedMiB": 80.25
   },
   "memory": {
     "supported": true,
-    "postOverviewLoadMiB": 82.2,
-    "postColdDetailZoomMiB": 83.84,
-    "postContinuousPanMiB": 92.38,
-    "postOverlayStressMiB": 96.25,
-    "peakJsHeapUsedMiB": 96.25
+    "postOverviewLoadMiB": 80.25,
+    "postColdDetailZoomMiB": 86.87,
+    "postContinuousPanMiB": 98.52,
+    "postOverlayStressMiB": 107.85,
+    "peakJsHeapUsedMiB": 107.85
   },
   "coldDetailZoom": {
     "startResolutionMetersPerPx": 42,
-    "endResolutionMetersPerPx": 5,
-    "totalWallMs": 1077.3,
+    "endResolutionMetersPerPx": 3,
+    "totalWallMs": 1118.9,
     "layersBefore": [
       "extract_boundary",
       "land_water_overview",
@@ -174,105 +202,157 @@
       "settlements_major",
       "transport_secondary",
       "settlements_minor",
-      "strategic_footprints"
+      "buildings_major",
+      "buildings_detail"
     ],
     "layersLoadedDuringRun": [
       "transport_secondary",
       "settlements_minor",
-      "strategic_footprints"
+      "buildings_major",
+      "buildings_detail"
     ],
+    "loadedChunkCount": 1,
+    "evictedChunkCount": 0,
+    "chunkStatsByLayer": {
+      "buildings_detail": {
+        "totalAvailableChunks": 6,
+        "loadedChunkCount": 1,
+        "loadingChunkCount": 0,
+        "failedChunkCount": 0,
+        "evictedChunkCount": 0,
+        "activeFeatureCount": 94,
+        "activeCompressedBytes": 1892,
+        "maxLoadedChunksBudget": 16
+      }
+    },
     "failedLayers": [],
     "rafFramePacing": {
-      "sampleCount": 39,
-      "avgMs": 27.77,
+      "sampleCount": 40,
+      "avgMs": 27.91,
       "p50Ms": 33.3,
       "p95Ms": 33.4,
-      "p99Ms": 53.98,
-      "maxMs": 66.6,
+      "p99Ms": 53.71,
+      "maxMs": 66.7,
       "framesOver16_7ms": 25,
       "framesOver33_3ms": 11
     },
     "asyncCanvasRenderCost": {
-      "sampleCount": 40,
-      "avgMs": 9.26,
-      "p50Ms": 9.2,
-      "p95Ms": 14.72,
-      "p99Ms": 18.2,
-      "maxMs": 18.9
+      "sampleCount": 38,
+      "avgMs": 1.38,
+      "p50Ms": 0.5,
+      "p95Ms": 0.84,
+      "p99Ms": 21.64,
+      "maxMs": 33.7
     },
     "layerTimings": {
       "extract_boundary": {
-        "fetchMs": 138.5,
-        "decodeMs": 0.6,
+        "fetchMs": 85.8,
+        "decodeMs": 0.7,
         "convertMs": 0.3,
-        "commitMs": 0.5,
-        "totalMs": 139.9,
+        "commitMs": 0.6,
+        "totalMs": 87.4,
         "featureCount": 1,
         "vertexCount": 299,
         "compressedBytes": 1951
       },
       "land_water_overview": {
-        "fetchMs": 138.8,
-        "decodeMs": 0.2,
-        "convertMs": 0.7,
+        "fetchMs": 86.5,
+        "decodeMs": 0.3,
+        "convertMs": 1,
         "commitMs": 0.7,
-        "totalMs": 140.4,
+        "totalMs": 88.5,
         "featureCount": 19,
         "vertexCount": 95,
         "compressedBytes": 1253
       },
       "transport_primary": {
-        "fetchMs": 140.3,
-        "decodeMs": 0,
-        "convertMs": 0.9,
-        "commitMs": 0.4,
-        "totalMs": 141.6,
+        "fetchMs": 88.7,
+        "decodeMs": 0.1,
+        "convertMs": 0.3,
+        "commitMs": 0.2,
+        "totalMs": 89.3,
         "featureCount": 10,
         "vertexCount": 46,
         "compressedBytes": 995
       },
       "settlements_major": {
-        "fetchMs": 141.5,
-        "decodeMs": 0.1,
-        "convertMs": 0.2,
-        "commitMs": 0.2,
-        "totalMs": 142,
+        "fetchMs": 87.8,
+        "decodeMs": 0,
+        "convertMs": 0.3,
+        "commitMs": 0.3,
+        "totalMs": 88.4,
         "featureCount": 13,
         "vertexCount": 13,
         "compressedBytes": 640
       },
       "transport_secondary": {
-        "fetchMs": 108.1,
-        "decodeMs": 0,
-        "convertMs": 0.1,
-        "commitMs": 0.2,
-        "totalMs": 108.4,
+        "fetchMs": 104.9,
+        "decodeMs": 0.1,
+        "convertMs": 0.3,
+        "commitMs": 0.3,
+        "totalMs": 105.6,
         "featureCount": 4,
         "vertexCount": 13,
-        "compressedBytes": 533
+        "compressedBytes": 534
       },
       "settlements_minor": {
-        "fetchMs": 95,
+        "fetchMs": 83.8,
         "decodeMs": 0,
-        "convertMs": 0.4,
-        "commitMs": 0.1,
-        "totalMs": 95.5,
+        "convertMs": 0.2,
+        "commitMs": 0.2,
+        "totalMs": 84.2,
         "featureCount": 7,
         "vertexCount": 7,
         "compressedBytes": 515
       },
-      "strategic_footprints": {
-        "fetchMs": 105.2,
-        "decodeMs": 0.1,
-        "convertMs": 0.2,
-        "commitMs": 0.2,
-        "totalMs": 105.7,
-        "featureCount": 7,
-        "vertexCount": 35,
-        "compressedBytes": 693
+      "buildings_major": {
+        "fetchMs": 101.5,
+        "decodeMs": 0.2,
+        "convertMs": 0.4,
+        "commitMs": 0.3,
+        "totalMs": 102.4,
+        "featureCount": 8,
+        "vertexCount": 40,
+        "compressedBytes": 790
+      },
+      "buildings_detail": {
+        "fetchMs": 106.7,
+        "decodeMs": 0.4,
+        "convertMs": 3.5,
+        "commitMs": 2,
+        "totalMs": 112.6,
+        "featureCount": 94,
+        "vertexCount": 470,
+        "compressedBytes": 1892
       }
     },
-    "peakJsHeapUsedMiB": 90.3
+    "peakJsHeapUsedMiB": 88.65
+  },
+  "realPointerDragRegional": {
+    "scaleId": "regional",
+    "resolutionMetersPerPx": 16,
+    "dragPixelsX": -220,
+    "dragPixelsY": 120,
+    "pointerMoveSteps": 28,
+    "rafFramePacing": {
+      "sampleCount": 65,
+      "avgMs": 16.66,
+      "p50Ms": 16.7,
+      "p95Ms": 16.7,
+      "p99Ms": 16.8,
+      "maxMs": 16.8,
+      "framesOver16_7ms": 3,
+      "framesOver33_3ms": 0
+    },
+    "asyncCanvasRenderCost": {
+      "sampleCount": 39,
+      "avgMs": 0.53,
+      "p50Ms": 0.5,
+      "p95Ms": 0.81,
+      "p99Ms": 1.02,
+      "maxMs": 1.1
+    },
+    "peakJsHeapUsedMiB": 85.79
   },
   "panZoomScales": [
     {
@@ -285,12 +365,52 @@
         "settlements_major",
         "transport_secondary",
         "settlements_minor",
-        "strategic_footprints"
+        "buildings_major",
+        "buildings_detail"
       ],
-      "loadedFeatureCount": 61,
-      "loadedVertexCount": 508,
+      "loadedFeatureCount": 156,
+      "loadedVertexCount": 983,
+      "loadedChunkCount": 1,
+      "evictedChunkCount": 0,
+      "interactiveDragRafPacing": {
+        "sampleCount": 66,
+        "avgMs": 16.67,
+        "p50Ms": 16.7,
+        "p95Ms": 16.8,
+        "p99Ms": 16.8,
+        "maxMs": 16.8,
+        "framesOver16_7ms": 6,
+        "framesOver33_3ms": 0
+      },
+      "interactiveDragCanvasRender": {
+        "sampleCount": 67,
+        "avgMs": 0.56,
+        "p50Ms": 0.5,
+        "p95Ms": 0.87,
+        "p99Ms": 0.9,
+        "maxMs": 0.9
+      },
+      "settledRerenderMs": 7.7,
+      "uncachedRerenderRafPacing": {
+        "sampleCount": 65,
+        "avgMs": 17.18,
+        "p50Ms": 16.7,
+        "p95Ms": 16.8,
+        "p99Ms": 33.3,
+        "maxMs": 33.3,
+        "framesOver16_7ms": 7,
+        "framesOver33_3ms": 0
+      },
+      "uncachedRerenderCanvasRender": {
+        "sampleCount": 65,
+        "avgMs": 9.03,
+        "p50Ms": 7.7,
+        "p95Ms": 17.64,
+        "p99Ms": 29.28,
+        "maxMs": 39.9
+      },
       "continuousPanRafPacing": {
-        "sampleCount": 72,
+        "sampleCount": 66,
         "avgMs": 16.67,
         "p50Ms": 16.7,
         "p95Ms": 16.8,
@@ -300,22 +420,22 @@
         "framesOver33_3ms": 0
       },
       "continuousPanCanvasRender": {
-        "sampleCount": 73,
-        "avgMs": 8.89,
-        "p50Ms": 8.3,
-        "p95Ms": 12.5,
-        "p99Ms": 16.36,
-        "maxMs": 17.8
+        "sampleCount": 67,
+        "avgMs": 0.56,
+        "p50Ms": 0.5,
+        "p95Ms": 0.87,
+        "p99Ms": 0.9,
+        "maxMs": 0.9
       },
       "syncRenderStepCost": {
-        "sampleCount": 18,
-        "avgMs": 9.19,
-        "p50Ms": 9,
-        "p95Ms": 12.93,
-        "p99Ms": 13.07,
-        "maxMs": 13.1
+        "sampleCount": 16,
+        "avgMs": 8.81,
+        "p50Ms": 7.75,
+        "p95Ms": 14.43,
+        "p99Ms": 18.09,
+        "maxMs": 19
       },
-      "peakJsHeapUsedMiB": 91.7
+      "peakJsHeapUsedMiB": 90.11
     },
     {
       "scaleId": "regional",
@@ -327,37 +447,77 @@
         "settlements_major",
         "transport_secondary",
         "settlements_minor",
-        "strategic_footprints"
+        "buildings_major",
+        "buildings_detail"
       ],
-      "loadedFeatureCount": 61,
-      "loadedVertexCount": 508,
-      "continuousPanRafPacing": {
-        "sampleCount": 71,
-        "avgMs": 17.14,
+      "loadedFeatureCount": 156,
+      "loadedVertexCount": 983,
+      "loadedChunkCount": 1,
+      "evictedChunkCount": 0,
+      "interactiveDragRafPacing": {
+        "sampleCount": 66,
+        "avgMs": 16.92,
+        "p50Ms": 16.7,
+        "p95Ms": 16.77,
+        "p99Ms": 22.57,
+        "maxMs": 33.3,
+        "framesOver16_7ms": 4,
+        "framesOver33_3ms": 0
+      },
+      "interactiveDragCanvasRender": {
+        "sampleCount": 67,
+        "avgMs": 0.5,
+        "p50Ms": 0.5,
+        "p95Ms": 0.67,
+        "p99Ms": 0.83,
+        "maxMs": 0.9
+      },
+      "settledRerenderMs": 8.9,
+      "uncachedRerenderRafPacing": {
+        "sampleCount": 66,
+        "avgMs": 16.67,
         "p50Ms": 16.7,
         "p95Ms": 16.8,
-        "p99Ms": 33.3,
-        "maxMs": 33.3,
+        "p99Ms": 16.8,
+        "maxMs": 16.8,
         "framesOver16_7ms": 5,
         "framesOver33_3ms": 0
       },
+      "uncachedRerenderCanvasRender": {
+        "sampleCount": 66,
+        "avgMs": 8.61,
+        "p50Ms": 8.25,
+        "p95Ms": 11.3,
+        "p99Ms": 12.64,
+        "maxMs": 14.2
+      },
+      "continuousPanRafPacing": {
+        "sampleCount": 66,
+        "avgMs": 16.92,
+        "p50Ms": 16.7,
+        "p95Ms": 16.77,
+        "p99Ms": 22.57,
+        "maxMs": 33.3,
+        "framesOver16_7ms": 4,
+        "framesOver33_3ms": 0
+      },
       "continuousPanCanvasRender": {
-        "sampleCount": 72,
-        "avgMs": 9.47,
-        "p50Ms": 8.95,
-        "p95Ms": 12.25,
-        "p99Ms": 22.21,
-        "maxMs": 23.2
+        "sampleCount": 67,
+        "avgMs": 0.5,
+        "p50Ms": 0.5,
+        "p95Ms": 0.67,
+        "p99Ms": 0.83,
+        "maxMs": 0.9
       },
       "syncRenderStepCost": {
-        "sampleCount": 18,
-        "avgMs": 9.42,
-        "p50Ms": 8.65,
-        "p95Ms": 13.89,
-        "p99Ms": 14.3,
-        "maxMs": 14.4
+        "sampleCount": 16,
+        "avgMs": 8.66,
+        "p50Ms": 8.5,
+        "p95Ms": 10.25,
+        "p99Ms": 12.05,
+        "maxMs": 12.5
       },
-      "peakJsHeapUsedMiB": 93.34
+      "peakJsHeapUsedMiB": 92.99
     },
     {
       "scaleId": "district",
@@ -369,37 +529,159 @@
         "settlements_major",
         "transport_secondary",
         "settlements_minor",
-        "strategic_footprints"
+        "buildings_major",
+        "buildings_detail"
       ],
-      "loadedFeatureCount": 61,
-      "loadedVertexCount": 508,
-      "continuousPanRafPacing": {
-        "sampleCount": 73,
-        "avgMs": 16.67,
+      "loadedFeatureCount": 237,
+      "loadedVertexCount": 1388,
+      "loadedChunkCount": 2,
+      "evictedChunkCount": 0,
+      "interactiveDragRafPacing": {
+        "sampleCount": 49,
+        "avgMs": 22.79,
         "p50Ms": 16.7,
-        "p95Ms": 16.74,
-        "p99Ms": 16.8,
-        "maxMs": 16.8,
-        "framesOver16_7ms": 4,
-        "framesOver33_3ms": 0
+        "p95Ms": 33.4,
+        "p99Ms": 33.4,
+        "maxMs": 33.4,
+        "framesOver16_7ms": 19,
+        "framesOver33_3ms": 8
+      },
+      "interactiveDragCanvasRender": {
+        "sampleCount": 50,
+        "avgMs": 0.48,
+        "p50Ms": 0.4,
+        "p95Ms": 0.7,
+        "p99Ms": 1.1,
+        "maxMs": 1.3
+      },
+      "settledRerenderMs": 14.7,
+      "uncachedRerenderRafPacing": {
+        "sampleCount": 61,
+        "avgMs": 18.3,
+        "p50Ms": 16.7,
+        "p95Ms": 33.4,
+        "p99Ms": 33.4,
+        "maxMs": 33.4,
+        "framesOver16_7ms": 7,
+        "framesOver33_3ms": 4
+      },
+      "uncachedRerenderCanvasRender": {
+        "sampleCount": 61,
+        "avgMs": 12.14,
+        "p50Ms": 11.3,
+        "p95Ms": 16.3,
+        "p99Ms": 19.18,
+        "maxMs": 19.3
+      },
+      "continuousPanRafPacing": {
+        "sampleCount": 49,
+        "avgMs": 22.79,
+        "p50Ms": 16.7,
+        "p95Ms": 33.4,
+        "p99Ms": 33.4,
+        "maxMs": 33.4,
+        "framesOver16_7ms": 19,
+        "framesOver33_3ms": 8
       },
       "continuousPanCanvasRender": {
-        "sampleCount": 74,
-        "avgMs": 8.94,
-        "p50Ms": 8.3,
-        "p95Ms": 13.1,
-        "p99Ms": 14.31,
-        "maxMs": 15.7
+        "sampleCount": 50,
+        "avgMs": 0.48,
+        "p50Ms": 0.4,
+        "p95Ms": 0.7,
+        "p99Ms": 1.1,
+        "maxMs": 1.3
       },
       "syncRenderStepCost": {
-        "sampleCount": 18,
-        "avgMs": 8.83,
-        "p50Ms": 8.85,
-        "p95Ms": 10.35,
-        "p99Ms": 10.55,
-        "maxMs": 10.6
+        "sampleCount": 16,
+        "avgMs": 12.12,
+        "p50Ms": 11.8,
+        "p95Ms": 15.13,
+        "p99Ms": 15.19,
+        "maxMs": 15.2
       },
-      "peakJsHeapUsedMiB": 95.92
+      "peakJsHeapUsedMiB": 98.3
+    },
+    {
+      "scaleId": "local",
+      "resolutionMetersPerPx": 2.5,
+      "loadedLayersAfterZoom": [
+        "extract_boundary",
+        "land_water_overview",
+        "transport_primary",
+        "settlements_major",
+        "transport_secondary",
+        "settlements_minor",
+        "buildings_major",
+        "buildings_detail"
+      ],
+      "loadedFeatureCount": 237,
+      "loadedVertexCount": 1388,
+      "loadedChunkCount": 2,
+      "evictedChunkCount": 0,
+      "interactiveDragRafPacing": {
+        "sampleCount": 49,
+        "avgMs": 22.79,
+        "p50Ms": 16.7,
+        "p95Ms": 33.4,
+        "p99Ms": 42.03,
+        "maxMs": 50,
+        "framesOver16_7ms": 18,
+        "framesOver33_3ms": 7
+      },
+      "interactiveDragCanvasRender": {
+        "sampleCount": 50,
+        "avgMs": 0.4,
+        "p50Ms": 0.4,
+        "p95Ms": 0.6,
+        "p99Ms": 0.75,
+        "maxMs": 0.9
+      },
+      "settledRerenderMs": 17.1,
+      "uncachedRerenderRafPacing": {
+        "sampleCount": 50,
+        "avgMs": 22.33,
+        "p50Ms": 16.7,
+        "p95Ms": 33.4,
+        "p99Ms": 33.4,
+        "maxMs": 33.4,
+        "framesOver16_7ms": 17,
+        "framesOver33_3ms": 9
+      },
+      "uncachedRerenderCanvasRender": {
+        "sampleCount": 50,
+        "avgMs": 15.69,
+        "p50Ms": 14.6,
+        "p95Ms": 22.67,
+        "p99Ms": 24.01,
+        "maxMs": 24.4
+      },
+      "continuousPanRafPacing": {
+        "sampleCount": 49,
+        "avgMs": 22.79,
+        "p50Ms": 16.7,
+        "p95Ms": 33.4,
+        "p99Ms": 42.03,
+        "maxMs": 50,
+        "framesOver16_7ms": 18,
+        "framesOver33_3ms": 7
+      },
+      "continuousPanCanvasRender": {
+        "sampleCount": 50,
+        "avgMs": 0.4,
+        "p50Ms": 0.4,
+        "p95Ms": 0.6,
+        "p99Ms": 0.75,
+        "maxMs": 0.9
+      },
+      "syncRenderStepCost": {
+        "sampleCount": 16,
+        "avgMs": 15.69,
+        "p50Ms": 15.2,
+        "p95Ms": 19.98,
+        "p99Ms": 21.59,
+        "maxMs": 22
+      },
+      "peakJsHeapUsedMiB": 102.1
     }
   ],
   "coordinateRoundTrip": {
@@ -483,14 +765,14 @@
     "baselineUnits": {
       "unitCount": 6,
       "steps": 45,
-      "avgStepMs": 1.34,
-      "maxStepMs": 12.2
+      "avgStepMs": 1.931,
+      "maxStepMs": 12.4
     },
     "stressedUnits": {
       "unitCount": 60,
       "steps": 45,
-      "avgStepMs": 6.498,
-      "maxStepMs": 30.3
+      "avgStepMs": 6.471,
+      "maxStepMs": 19.8
     }
   },
   "validation": {
@@ -499,6 +781,7 @@
       "zeroExternalMapRequests": true,
       "zeroPageErrors": true,
       "packIntegrityValid": true,
+      "overlaysDisabledAtStartup": true,
       "coldDetailLayersTriggered": true,
       "allDetailTiersLoadedOnZoom": true,
       "zeroFailedDetailLayers": true,

@@ -14,6 +14,8 @@ import {
 import {
   RVMAP_BUILDER_VERSION,
   RVMAP_FORMAT_ID,
+  RVMAP_MAJOR_BUILDING_MIN_AREA_SQM,
+  RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM,
   RVMAP_SCHEMA_VERSION,
   REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
   computeGeneralizationPolicyHash,
@@ -80,43 +82,30 @@ const OMITTED_MINOR_HIGHWAYS = new Set([
   'construction',
 ]);
 
-const INCIDENTAL_BUILDING_TYPES = new Set([
-  'shed',
-  'garage',
-  'garages',
-  'hut',
-  'roof',
-  'carport',
-  'greenhouse',
-  'static_caravan',
-  'kiosk',
-  'cabin',
-  'bunker',
-  'ruins',
-  'toilets',
-  'transformer_tower',
+/**
+ * Non-physical or non-existent OSM `building=*` tag values that do not represent
+ * an existing physical structure. Every other valid `building=*` tag (including
+ * `yes`, `house`, `detached`, `terrace`, `apartments`, `shed`, `garage`, etc.)
+ * is included unconditionally.
+ */
+const NON_PHYSICAL_BUILDING_VALUES = new Set([
+  'no',
+  'demolished',
+  'razed',
+  'removed',
+  'destroyed',
+  'proposed',
+  'planned',
 ]);
 
-const STRATEGIC_BUILDING_TYPES = new Set([
-  'industrial',
-  'warehouse',
-  'commercial',
-  'retail',
-  'supermarket',
-  'hospital',
-  'civic',
-  'public',
-  'train_station',
-  'transportation',
-  'university',
-  'college',
-  'school',
-  'government',
-  'fire_station',
-  'hangar',
-  'manufacture',
-  'stadium',
-  'office',
+const ARCHITECTURAL_MAN_MADE_BUILDINGS = new Set([
+  'storage_tank',
+  'silo',
+  'tower',
+  'water_tower',
+  'communications_tower',
+  'windmill',
+  'lighthouse',
 ]);
 
 const MAJOR_PLACES: Record<string, number> = {
@@ -159,7 +148,8 @@ function emptyFeatureMap(): Record<RegionalVectorLayerId, RegionalVectorFeature[
     settlements_major: [],
     transport_secondary: [],
     settlements_minor: [],
-    strategic_footprints: [],
+    buildings_major: [],
+    buildings_detail: [],
   };
 }
 
@@ -169,7 +159,8 @@ function emptyOmittedCounts(): RegionalVectorOmittedCounts {
     incidentalWays: 0,
     minorRoadsOmitted: 0,
     isolatedShortTransportOmitted: 0,
-    smallFootprintsOmitted: 0,
+    nonPhysicalBuildingsOmitted: 0,
+    degenerateBuildingsOmitted: 0,
     smallAreasOmitted: 0,
     smallHolesOmitted: 0,
     incompleteRelationPartsOmitted: 0,
@@ -304,49 +295,142 @@ function classifyLandOrWaterTags(
   return null;
 }
 
-function classifyStrategicBuilding(
-  tags: Record<string, string>
-): { kind: string; rank: number; namedStrategic: boolean } | null {
-  const building = tags.building;
-  if (!building || building === 'no') return null;
-  if (INCIDENTAL_BUILDING_TYPES.has(building)) return null;
+type PhysicalBuildingClassification =
+  | { status: 'valid'; kind: string; rank: number; buildingTag: string }
+  | { status: 'non_physical' }
+  | null;
 
-  const amenity = tags.amenity;
-  const isHospital = building === 'hospital' || amenity === 'hospital';
-  const isStation = building === 'train_station' || tags.railway === 'station';
-  const isIndustrial =
-    building === 'industrial' || building === 'warehouse' || building === 'manufacture';
-  const isCommercial =
-    building === 'commercial' || building === 'retail' || building === 'supermarket';
-  const isCivic =
+/**
+ * Classifies ALL valid physical OSM building footprints without semantic exclusion
+ * (consistent with 3D `FeatureCatalogue.ts`). The returned `kind` is purely factual
+ * for neutral cartographic styling and inspection—never for omitting buildings.
+ */
+function classifyPhysicalBuilding(
+  tags: Record<string, string>
+): PhysicalBuildingClassification {
+  const rawBuilding = tags.building?.trim().toLowerCase() ?? '';
+  if (rawBuilding) {
+    if (NON_PHYSICAL_BUILDING_VALUES.has(rawBuilding)) {
+      return { status: 'non_physical' };
+    }
+  } else {
+    const isArchStructure =
+      tags.amenity === 'shelter' ||
+      tags.aeroway === 'terminal' ||
+      tags.aeroway === 'hangar' ||
+      tags.historic === 'castle' ||
+      tags.historic === 'fort' ||
+      tags.historic === 'manor' ||
+      tags.historic === 'city_gate' ||
+      tags.military === 'bunker' ||
+      Boolean(tags.man_made && ARCHITECTURAL_MAN_MADE_BUILDINGS.has(tags.man_made.toLowerCase()));
+    if (!isArchStructure) {
+      return null;
+    }
+  }
+
+  const building =
+    rawBuilding ||
+    tags.aeroway?.toLowerCase() ||
+    tags.historic?.toLowerCase() ||
+    tags.man_made?.toLowerCase() ||
+    (tags.amenity === 'shelter' ? 'shelter' : 'yes');
+  const amenity = tags.amenity?.toLowerCase() ?? '';
+
+  if (building === 'hospital' || building === 'clinic' || amenity === 'hospital') {
+    return { status: 'valid', kind: 'building_hospital', rank: 84, buildingTag: building };
+  }
+  if (
+    building === 'train_station' ||
+    building === 'transportation' ||
+    building === 'hangar' ||
+    building === 'terminal' ||
+    tags.railway === 'station'
+  ) {
+    return { status: 'valid', kind: 'building_station', rank: 82, buildingTag: building };
+  }
+  if (
     building === 'civic' ||
     building === 'public' ||
     building === 'government' ||
     building === 'university' ||
+    building === 'college' ||
     building === 'school' ||
+    building === 'kindergarten' ||
     building === 'fire_station' ||
+    building === 'church' ||
+    building === 'cathedral' ||
+    building === 'chapel' ||
+    building === 'mosque' ||
+    building === 'castle' ||
+    building === 'manor' ||
     amenity === 'fire_station' ||
     amenity === 'police' ||
-    amenity === 'townhall';
-
-  if (isHospital) return { kind: 'building_hospital', rank: 88, namedStrategic: true };
-  if (isStation) return { kind: 'building_station', rank: 86, namedStrategic: true };
-  if (isIndustrial) return { kind: 'building_industrial', rank: 72, namedStrategic: false };
-  if (isCivic) return { kind: 'building_civic', rank: 76, namedStrategic: Boolean(tags.name) };
-  if (isCommercial) return { kind: 'building_commercial', rank: 64, namedStrategic: false };
-
-  if (STRATEGIC_BUILDING_TYPES.has(building)) {
-    return { kind: 'building_strategic', rank: 66, namedStrategic: Boolean(tags.name) };
+    amenity === 'townhall' ||
+    amenity === 'school' ||
+    amenity === 'place_of_worship'
+  ) {
+    return { status: 'valid', kind: 'building_civic', rank: 74, buildingTag: building };
   }
-  // Named general buildings (if large enough) are kept as civic/landmark footprints
-  if (tags.name && building === 'yes') {
-    return { kind: 'building_named', rank: 55, namedStrategic: true };
+  if (
+    building === 'industrial' ||
+    building === 'warehouse' ||
+    building === 'manufacture' ||
+    building === 'service' ||
+    building === 'storage_tank' ||
+    building === 'silo'
+  ) {
+    return { status: 'valid', kind: 'building_industrial', rank: 70, buildingTag: building };
   }
-  // Standard unnamed residential houses/apartments are omitted at regional scale unless massive (> 1,500 m²)
-  if (building === 'yes' || building === 'apartments') {
-    return { kind: 'building_major_complex', rank: 40, namedStrategic: false };
+  if (
+    building === 'commercial' ||
+    building === 'retail' ||
+    building === 'supermarket' ||
+    building === 'office' ||
+    building === 'hotel' ||
+    building === 'kiosk' ||
+    Boolean(tags.shop)
+  ) {
+    return { status: 'valid', kind: 'building_commercial', rank: 64, buildingTag: building };
   }
-  return null;
+  if (
+    building === 'farm' ||
+    building === 'barn' ||
+    building === 'farm_auxiliary' ||
+    building === 'greenhouse' ||
+    building === 'sty' ||
+    building === 'cowshed' ||
+    building === 'stable'
+  ) {
+    return { status: 'valid', kind: 'building_agricultural', rank: 54, buildingTag: building };
+  }
+  if (
+    building === 'house' ||
+    building === 'detached' ||
+    building === 'semidetached_house' ||
+    building === 'terrace' ||
+    building === 'residential' ||
+    building === 'apartments' ||
+    building === 'bungalow' ||
+    building === 'dormitory' ||
+    building === 'static_caravan'
+  ) {
+    return { status: 'valid', kind: 'building_residential', rank: 50, buildingTag: building };
+  }
+  if (
+    building === 'shed' ||
+    building === 'garage' ||
+    building === 'garages' ||
+    building === 'carport' ||
+    building === 'roof' ||
+    building === 'hut' ||
+    building === 'cabin' ||
+    building === 'shelter' ||
+    building === 'toilets'
+  ) {
+    return { status: 'valid', kind: 'building_outbuilding', rank: 42, buildingTag: building };
+  }
+  return { status: 'valid', kind: 'building_general', rank: 48, buildingTag: building };
 }
 
 interface RingBBox {
@@ -673,7 +757,7 @@ export function buildRegionalVectorMapFromOsmStore(
       layerId: RegionalVectorLayerId;
       kind: string;
       rank: number;
-      namedStrategic?: boolean;
+      buildingTag?: string;
     }
 
     const wayRows = db
@@ -703,7 +787,7 @@ export function buildRegionalVectorMapFromOsmStore(
         continue;
       }
 
-      // Skip barriers, tree rows, hedges, fences, walls, power minor lines
+      // Skip barriers, tree rows, hedges, fences, walls unless also tagged as a building/road/landuse
       if (tags.barrier && !tags.building && !tags.highway && !tags.landuse) {
         omitted.incidentalWays += 1;
         continue;
@@ -768,6 +852,34 @@ export function buildRegionalVectorMapFromOsmStore(
         continue;
       }
 
+      // Capture ALL valid physical building footprints BEFORE landuse so buildings tagged with
+      // secondary landuse/shop/amenity keys are never swallowed by overview land polygons.
+      const physBuilding = classifyPhysicalBuilding(tags);
+      if (physBuilding) {
+        if (physBuilding.status === 'non_physical') {
+          omitted.nonPhysicalBuildingsOmitted += 1;
+          continue;
+        }
+        const refs = JSON.parse(row.refs_json) as number[];
+        if (refs.length >= 4 && refs[0] === refs[refs.length - 1]) {
+          registerWayNodes(refs);
+          candidateWays.push({
+            id: row.id,
+            refs,
+            tags,
+            role: 'building',
+            // Final tier (buildings_major vs buildings_detail) is decided strictly by computed footprint area
+            layerId: 'buildings_detail',
+            kind: physBuilding.kind,
+            rank: physBuilding.rank,
+            buildingTag: physBuilding.buildingTag,
+          });
+        } else {
+          omitted.degenerateBuildingsOmitted += 1;
+        }
+        continue;
+      }
+
       const landWater = classifyLandOrWaterTags(tags);
       if (landWater) {
         const refs = JSON.parse(row.refs_json) as number[];
@@ -800,42 +912,17 @@ export function buildRegionalVectorMapFromOsmStore(
         continue;
       }
 
-      const strategicBldg = classifyStrategicBuilding(tags);
-      if (strategicBldg) {
-        const refs = JSON.parse(row.refs_json) as number[];
-        if (refs.length >= 4 && refs[0] === refs[refs.length - 1]) {
-          registerWayNodes(refs);
-          candidateWays.push({
-            id: row.id,
-            refs,
-            tags,
-            role: 'building',
-            layerId: 'strategic_footprints',
-            kind: strategicBldg.kind,
-            rank: strategicBldg.rank,
-            namedStrategic: strategicBldg.namedStrategic,
-          });
-        } else {
-          omitted.smallFootprintsOmitted += 1;
-        }
-        continue;
-      }
-
-      if (tags.building) {
-        omitted.smallFootprintsOmitted += 1;
-      } else {
-        omitted.incidentalWays += 1;
-      }
+      omitted.incidentalWays += 1;
     }
 
-    // 4. Scan multipolygon relations for large water/forest/industrial areas & strategic buildings
+    // 4. Scan multipolygon relations for large water/forest/landuse areas & ALL physical buildings
     interface CandidateRelation {
       id: number;
       tags: Record<string, string>;
-      layerId: 'land_water_overview' | 'strategic_footprints';
+      domain: 'land_water' | 'building';
       kind: string;
       rank: number;
-      namedStrategic?: boolean;
+      buildingTag?: string;
       outerWayIds: number[];
       innerWayIds: number[];
     }
@@ -862,21 +949,27 @@ export function buildRegionalVectorMapFromOsmStore(
         omitted.nonPhysicalRelationsOmitted += 1;
         continue;
       }
-      const landWater = classifyLandOrWaterTags(tags);
-      const strategicBldg = !landWater ? classifyStrategicBuilding(tags) : null;
-      let targetLayer: 'land_water_overview' | 'strategic_footprints' | null = null;
+      const physBldg = classifyPhysicalBuilding(tags);
+      const landWater = !physBldg ? classifyLandOrWaterTags(tags) : null;
+
+      let domain: 'land_water' | 'building' | null = null;
       let kind = '';
       let rank = 0;
-      let namedStrategic = false;
-      if (landWater && !landWater.isLinearWaterway) {
-        targetLayer = 'land_water_overview';
+      let buildingTag: string | undefined;
+
+      if (physBldg) {
+        if (physBldg.status === 'non_physical') {
+          omitted.nonPhysicalBuildingsOmitted += 1;
+          continue;
+        }
+        domain = 'building';
+        kind = physBldg.kind;
+        rank = physBldg.rank;
+        buildingTag = physBldg.buildingTag;
+      } else if (landWater && !landWater.isLinearWaterway) {
+        domain = 'land_water';
         kind = landWater.kind;
         rank = landWater.rank;
-      } else if (strategicBldg) {
-        targetLayer = 'strategic_footprints';
-        kind = strategicBldg.kind;
-        rank = strategicBldg.rank;
-        namedStrategic = strategicBldg.namedStrategic;
       } else {
         omitted.nonPhysicalRelationsOmitted += 1;
         continue;
@@ -910,10 +1003,10 @@ export function buildRegionalVectorMapFromOsmStore(
       candidateRelations.push({
         id: row.id,
         tags,
-        layerId: targetLayer,
+        domain,
         kind,
         rank,
-        namedStrategic,
+        buildingTag,
         outerWayIds,
         innerWayIds,
       });
@@ -1095,13 +1188,29 @@ export function buildRegionalVectorMapFromOsmStore(
       });
     }
 
-    // 6b. Generalize and emit closed area and building ways
+    // 6b. Generalize and emit closed area and complete physical building ways
+    const simplifyBuildingRingWithFallback = (
+      ring: readonly [number, number][],
+      toleranceMeters: number
+    ): [number, number][] | null => {
+      const simplified = simplifyClosedRingUtm(ring, toleranceMeters);
+      if (simplified) return simplified;
+      if (toleranceMeters > 0.25) {
+        const gentle = simplifyClosedRingUtm(ring, 0.25);
+        if (gentle) return gentle;
+      }
+      return simplifyClosedRingUtm(ring, 0);
+    };
+
     for (const cw of areaAndBuildingWays) {
       const pts = resolveRefsToUtm(cw.refs);
-      if (!pts || pts.length < 4) continue;
-      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[cw.layerId];
+      if (!pts || pts.length < 4) {
+        if (cw.role === 'building') omitted.degenerateBuildingsOmitted += 1;
+        continue;
+      }
 
       if (cw.role === 'area') {
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_water_overview;
         const area = computePolygonAreaSqMeters(pts);
         const minArea = cw.kind === 'water_body' ? 8_000 : spec.minAreaSqMeters;
         if (area < minArea) {
@@ -1130,24 +1239,24 @@ export function buildRegionalVectorMapFromOsmStore(
         });
       } else if (cw.role === 'building') {
         const area = computePolygonAreaSqMeters(pts);
-        const minArea =
-          cw.kind === 'building_major_complex'
-            ? 1_600
-            : cw.namedStrategic
-              ? 350
-              : spec.minAreaSqMeters;
-        if (area < minArea) {
-          omitted.smallFootprintsOmitted += 1;
+        if (area < RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM) {
+          omitted.degenerateBuildingsOmitted += 1;
           continue;
         }
-        const simplifiedRing = simplifyClosedRingUtm(pts, spec.simplifyToleranceMeters);
-        if (!simplifiedRing) continue;
+        const targetLayerId: 'buildings_major' | 'buildings_detail' =
+          area >= RVMAP_MAJOR_BUILDING_MIN_AREA_SQM ? 'buildings_major' : 'buildings_detail';
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[targetLayerId];
+        const simplifiedRing = simplifyBuildingRingWithFallback(pts, spec.simplifyToleranceMeters);
+        if (!simplifiedRing) {
+          omitted.degenerateBuildingsOmitted += 1;
+          continue;
+        }
         const orientedOuter = ensureRingWindingUtm(simplifiedRing, 'ccw');
-        featuresByLayer.strategic_footprints.push({
+        featuresByLayer[targetLayerId].push({
           id: formatOsmStableFeatureId('way', cw.id),
           osmType: 'way',
           osmId: cw.id,
-          layerId: 'strategic_footprints',
+          layerId: targetLayerId,
           kind: cw.kind,
           geomType: 'Polygon',
           coords: [orientedOuter],
@@ -1156,7 +1265,7 @@ export function buildRegionalVectorMapFromOsmStore(
           rank: cw.rank,
           areaSqMeters: area,
           tags: {
-            building: cw.tags.building,
+            building: cw.buildingTag ?? cw.tags.building ?? 'yes',
             ...(cw.tags.amenity ? { amenity: cw.tags.amenity } : {}),
           },
         });
@@ -1165,7 +1274,6 @@ export function buildRegionalVectorMapFromOsmStore(
 
     // 7. Assemble multipolygon relations preserving all significant disconnected outer polygons & inner holes
     for (const rel of candidateRelations) {
-      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[rel.layerId];
       let missingOrUnresolvedMembers = 0;
 
       const outerSegments: [number, number][][] = [];
@@ -1206,21 +1314,52 @@ export function buildRegionalVectorMapFromOsmStore(
         omitted.incompleteRelationPartsOmitted += incompleteCount;
       }
 
+      const landSpec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_water_overview;
       const minOuterArea =
-        rel.layerId === 'strategic_footprints'
-          ? rel.kind === 'building_major_complex'
-            ? 1_600
-            : rel.namedStrategic
-              ? 350
-              : spec.minAreaSqMeters
+        rel.domain === 'building'
+          ? RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM
           : rel.kind === 'water_body'
             ? 8_000
-            : spec.minAreaSqMeters;
+            : landSpec.minAreaSqMeters;
+
+      // Determine target layer and simplification tolerance cleanly BEFORE simplifying rings
+      let precomputedOuterTotal = 0;
+      const validRawOuters: Array<{ ring: [number, number][]; area: number }> = [];
+      for (const ring of outerStitched.closed) {
+        const area = computePolygonAreaSqMeters(ring);
+        if (area < minOuterArea) {
+          if (rel.domain === 'building') {
+            omitted.degenerateBuildingsOmitted += 1;
+          } else {
+            omitted.smallAreasOmitted += 1;
+          }
+          continue;
+        }
+        validRawOuters.push({ ring, area });
+        precomputedOuterTotal += area;
+      }
+
+      if (validRawOuters.length === 0) {
+        if (incompleteCount === 0) {
+          if (rel.domain === 'building') {
+            omitted.degenerateBuildingsOmitted += 1;
+          } else {
+            omitted.smallAreasOmitted += 1;
+          }
+        }
+        continue;
+      }
+
+      const targetLayerId: 'land_water_overview' | 'buildings_major' | 'buildings_detail' =
+        rel.domain === 'land_water'
+          ? 'land_water_overview'
+          : precomputedOuterTotal >= RVMAP_MAJOR_BUILDING_MIN_AREA_SQM
+            ? 'buildings_major'
+            : 'buildings_detail';
+      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[targetLayerId];
 
       const minHoleArea =
-        rel.layerId === 'strategic_footprints'
-          ? Math.max(120, minOuterArea * 0.2)
-          : Math.max(2_500, minOuterArea * 0.15);
+        rel.domain === 'building' ? 4.0 : Math.max(2_500, minOuterArea * 0.15);
 
       interface KeptOuterPart {
         rawRing: [number, number][];
@@ -1232,17 +1371,11 @@ export function buildRegionalVectorMapFromOsmStore(
       }
 
       const keptOuters: KeptOuterPart[] = [];
-      for (const ring of outerStitched.closed) {
-        const area = computePolygonAreaSqMeters(ring);
-        if (area < minOuterArea) {
-          if (rel.layerId === 'strategic_footprints') {
-            omitted.smallFootprintsOmitted += 1;
-          } else {
-            omitted.smallAreasOmitted += 1;
-          }
-          continue;
-        }
-        const simp = simplifyClosedRingUtm(ring, spec.simplifyToleranceMeters);
+      for (const { ring, area } of validRawOuters) {
+        const simp =
+          rel.domain === 'building'
+            ? simplifyBuildingRingWithFallback(ring, spec.simplifyToleranceMeters)
+            : simplifyClosedRingUtm(ring, spec.simplifyToleranceMeters);
         if (!simp) continue;
         keptOuters.push({
           rawRing: ring,
@@ -1255,12 +1388,10 @@ export function buildRegionalVectorMapFromOsmStore(
       }
 
       if (keptOuters.length === 0) {
-        if (incompleteCount === 0) {
-          if (rel.layerId === 'strategic_footprints') {
-            omitted.smallFootprintsOmitted += 1;
-          } else {
-            omitted.smallAreasOmitted += 1;
-          }
+        if (rel.domain === 'building') {
+          omitted.degenerateBuildingsOmitted += 1;
+        } else {
+          omitted.smallAreasOmitted += 1;
         }
         continue;
       }
@@ -1276,7 +1407,10 @@ export function buildRegionalVectorMapFromOsmStore(
           omitted.smallHolesOmitted += 1;
           continue;
         }
-        const simpHole = simplifyClosedRingUtm(innerRing, spec.simplifyToleranceMeters);
+        const simpHole =
+          rel.domain === 'building'
+            ? simplifyBuildingRingWithFallback(innerRing, spec.simplifyToleranceMeters)
+            : simplifyClosedRingUtm(innerRing, spec.simplifyToleranceMeters);
         if (!simpHole) {
           omitted.smallHolesOmitted += 1;
           continue;
@@ -1313,10 +1447,20 @@ export function buildRegionalVectorMapFromOsmStore(
         0
       );
 
+      // Re-verify final building tier against net area (outer - courtyards)
+      const finalLayerId: 'land_water_overview' | 'buildings_major' | 'buildings_detail' =
+        rel.domain === 'land_water'
+          ? 'land_water_overview'
+          : netAreaSqMeters >= RVMAP_MAJOR_BUILDING_MIN_AREA_SQM
+            ? 'buildings_major'
+            : 'buildings_detail';
+
       const compactTags: Record<string, string> = {
         ...(rel.tags.landuse ? { landuse: rel.tags.landuse } : {}),
         ...(rel.tags.natural ? { natural: rel.tags.natural } : {}),
-        ...(rel.tags.building ? { building: rel.tags.building } : {}),
+        ...(rel.domain === 'building'
+          ? { building: rel.buildingTag ?? rel.tags.building ?? 'yes' }
+          : {}),
         ...(rel.tags.amenity ? { amenity: rel.tags.amenity } : {}),
       };
       if (assembledPolygons.length > 1) {
@@ -1330,11 +1474,11 @@ export function buildRegionalVectorMapFromOsmStore(
       }
 
       const isMulti = assembledPolygons.length > 1;
-      featuresByLayer[rel.layerId].push({
+      featuresByLayer[finalLayerId].push({
         id: formatOsmStableFeatureId('relation', rel.id),
         osmType: 'relation',
         osmId: rel.id,
-        layerId: rel.layerId,
+        layerId: finalLayerId,
         kind: rel.kind,
         geomType: isMulti ? 'MultiPolygon' : 'Polygon',
         coords: isMulti ? assembledPolygons : assembledPolygons[0],
@@ -1807,27 +1951,29 @@ export function buildSyntheticRegionalVectorMapDataset(
     });
   }
 
-  // Strategic major footprints (district zoom detail tier) — omitting small houses/bins/trees
-  const footprints: Array<{
+  // Large physical buildings (>= 400 m², district zoom tier `buildings_major`)
+  const majorBuildings: Array<{
     id: number;
     name: string;
     kind: string;
+    buildingTag: string;
     lon: number;
     lat: number;
     w: number;
     h: number;
     rank: number;
   }> = [
-    { id: 4001, name: 'Hengelo Central Depot (Synthetic)', kind: 'building_industrial', lon: 6.785, lat: 52.256, w: 120, h: 65, rank: 74 },
-    { id: 4002, name: 'Hengelo Station Hall (Synthetic)', kind: 'building_station', lon: 6.794, lat: 52.262, w: 95, h: 40, rank: 86 },
-    { id: 4003, name: 'Enschede Port Warehouse (Synthetic)', kind: 'building_industrial', lon: 6.862, lat: 52.212, w: 160, h: 80, rank: 74 },
-    { id: 4004, name: 'MST Medical Complex (Synthetic)', kind: 'building_hospital', lon: 6.896, lat: 52.215, w: 110, h: 75, rank: 88 },
-    { id: 4005, name: 'University of Twente Campus (Synthetic)', kind: 'building_civic', lon: 6.854, lat: 52.240, w: 145, h: 90, rank: 78 },
-    { id: 4006, name: 'Almelo Logistics Hub (Synthetic)', kind: 'building_industrial', lon: 6.628, lat: 52.332, w: 175, h: 85, rank: 74 },
-    { id: 4007, name: 'Oldenzaal Distribution Center (Synthetic)', kind: 'building_commercial', lon: 6.915, lat: 52.305, w: 130, h: 70, rank: 68 },
+    { id: 4001, name: 'Hengelo Central Depot (Synthetic)', kind: 'building_industrial', buildingTag: 'warehouse', lon: 6.785, lat: 52.256, w: 60, h: 35, rank: 70 },
+    { id: 4002, name: 'Hengelo Station Hall (Synthetic)', kind: 'building_station', buildingTag: 'train_station', lon: 6.794, lat: 52.262, w: 48, h: 20, rank: 82 },
+    { id: 4003, name: 'Enschede Port Warehouse (Synthetic)', kind: 'building_industrial', buildingTag: 'warehouse', lon: 6.862, lat: 52.212, w: 80, h: 40, rank: 70 },
+    { id: 4004, name: 'MST Medical Complex (Synthetic)', kind: 'building_hospital', buildingTag: 'hospital', lon: 6.896, lat: 52.215, w: 55, h: 38, rank: 84 },
+    { id: 4005, name: 'University of Twente Campus (Synthetic)', kind: 'building_civic', buildingTag: 'university', lon: 6.854, lat: 52.240, w: 72, h: 45, rank: 74 },
+    { id: 4006, name: 'Almelo Logistics Hub (Synthetic)', kind: 'building_industrial', buildingTag: 'industrial', lon: 6.628, lat: 52.332, w: 85, h: 42, rank: 70 },
+    { id: 4007, name: 'Oldenzaal Distribution Center (Synthetic)', kind: 'building_commercial', buildingTag: 'commercial', lon: 6.915, lat: 52.305, w: 65, h: 35, rank: 64 },
+    { id: 4008, name: 'Hengelo Apartment Block (Synthetic)', kind: 'building_residential', buildingTag: 'apartments', lon: 6.790, lat: 52.265, w: 32, h: 12, rank: 50 },
   ];
 
-  for (const fp of footprints) {
+  for (const fp of majorBuildings) {
     const center = geoToUtm32N(fp.lon, fp.lat);
     if (
       center[0] < minEasting ||
@@ -1838,11 +1984,11 @@ export function buildSyntheticRegionalVectorMapDataset(
       continue;
     }
     const ring = makeUtmBoxRing(center[0], center[1], fp.w, fp.h);
-    featuresByLayer.strategic_footprints.push({
+    featuresByLayer.buildings_major.push({
       id: `osm:synthetic:${fp.id}`,
       osmType: 'synthetic',
       osmId: fp.id,
-      layerId: 'strategic_footprints',
+      layerId: 'buildings_major',
       kind: fp.kind,
       geomType: 'Polygon',
       coords: [ring],
@@ -1850,7 +1996,78 @@ export function buildSyntheticRegionalVectorMapDataset(
       name: fp.name,
       rank: fp.rank,
       areaSqMeters: computePolygonAreaSqMeters(ring),
+      tags: { building: fp.buildingTag },
     });
+  }
+
+  // Complete smaller physical buildings (< 400 m²: ordinary houses, terraced rows, sheds, garages,
+  // generic `building=yes`) across multiple 4,096 m spatial chunks (`buildings_detail`)
+  const residentialCenters: Array<{ name: string; lon: number; lat: number; baseId: number }> = [
+    { name: 'Hengelo', lon: 6.7935, lat: 52.2625, baseId: 50000 },
+    { name: 'Enschede', lon: 6.8937, lat: 52.2215, baseId: 51000 },
+    { name: 'Almelo', lon: 6.6625, lat: 52.3567, baseId: 52000 },
+    { name: 'Oldenzaal', lon: 6.9293, lat: 52.3132, baseId: 53000 },
+    { name: 'Borne', lon: 6.7536, lat: 52.2994, baseId: 54000 },
+  ];
+
+  for (const rc of residentialCenters) {
+    const baseUtm = geoToUtm32N(rc.lon, rc.lat);
+    if (
+      baseUtm[0] < minEasting ||
+      baseUtm[0] > maxEasting ||
+      baseUtm[1] < minNorthing ||
+      baseUtm[1] > maxNorthing
+    ) {
+      continue;
+    }
+    let idx = 0;
+    for (let gx = -4; gx <= 4; gx++) {
+      for (let gy = -3; gy <= 3; gy++) {
+        const cx = baseUtm[0] + gx * 48;
+        const cy = baseUtm[1] + gy * 42;
+        const houseId = rc.baseId + idx * 2;
+        const isDetached = (gx + gy) % 3 === 0;
+        const isGeneric = (gx + gy) % 4 === 0;
+        const halfW = isDetached ? 5.5 : 4.2;
+        const halfH = isDetached ? 4.5 : 5.0;
+        const houseRing = makeUtmBoxRing(cx, cy, halfW, halfH);
+        featuresByLayer.buildings_detail.push({
+          id: `osm:synthetic:${houseId}`,
+          osmType: 'synthetic',
+          osmId: houseId,
+          layerId: 'buildings_detail',
+          kind: isGeneric ? 'building_general' : 'building_residential',
+          geomType: 'Polygon',
+          coords: [houseRing],
+          anchorUtm: [cx, cy],
+          rank: 50,
+          areaSqMeters: computePolygonAreaSqMeters(houseRing),
+          tags: {
+            building: isGeneric ? 'yes' : isDetached ? 'detached' : 'house',
+          },
+        });
+
+        // Backyard shed / garage (< 25 m²) included without arbitrary semantic exclusion
+        if ((gx + gy) % 2 === 0) {
+          const shedId = houseId + 1;
+          const shedRing = makeUtmBoxRing(cx + 8, cy - 7, 2.2, 1.8);
+          featuresByLayer.buildings_detail.push({
+            id: `osm:synthetic:${shedId}`,
+            osmType: 'synthetic',
+            osmId: shedId,
+            layerId: 'buildings_detail',
+            kind: 'building_outbuilding',
+            geomType: 'Polygon',
+            coords: [shedRing],
+            anchorUtm: [cx + 8, cy - 7],
+            rank: 42,
+            areaSqMeters: computePolygonAreaSqMeters(shedRing),
+            tags: { building: gx % 2 === 0 ? 'shed' : 'garage' },
+          });
+        }
+        idx += 1;
+      }
+    }
   }
 
   let totalFeatures = 0;

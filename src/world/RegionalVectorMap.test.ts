@@ -15,6 +15,8 @@ import { createRegionalMosaicPlan, TWENTE_FULL_CONFIG, TWENTE_PILOT_CONFIG } fro
 import {
   REGIONAL_VECTOR_LAYER_IDS,
   REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
+  RVMAP_MAJOR_BUILDING_MIN_AREA_SQM,
+  RVMAP_DEFAULT_CHUNK_SIZE_METERS,
   RVMAP_DESTINATION_ROUNDTRIP_TOLERANCE_METERS,
   RVMAP_QUANTIZED_ANCHOR_TOLERANCE_METERS,
   computeGeneralizationPolicyHash,
@@ -22,9 +24,11 @@ import {
   computeRingSignedAreaSqMeters,
   decodeRegionalLayerPayload,
   encodeRegionalLayerPayload,
+  formatRegionalChunkKey,
   simplifyClosedRingUtm,
   simplifyPolylineUtm,
   studyLocalToRegionalDestination,
+  utmToRegionalChunkCoord,
   utmToRegionalDestination,
   validateRegionalVectorMapMetadata,
   wgs84ToRegionalDestination,
@@ -37,6 +41,7 @@ import {
 } from './regionalMap/RegionalMapProjectionOl';
 import { RegionalLayerLifecycleController } from './regionalMap/RegionalLayerLifecycle';
 import {
+  DEFAULT_OVERLAY_VISIBILITY,
   addOperationalRoute,
   addOperationalZone,
   advanceSyntheticOverlays,
@@ -47,6 +52,14 @@ import {
   updateRouteWaypoints,
   updateZoneRing,
 } from './regionalMap/RegionalOperationalOverlays';
+import {
+  styleBuildingFootprintFeature,
+  styleMovingUnitFeature,
+  styleSettlementFeature,
+} from './regionalMap/RegionalMapStyles';
+import Feature from 'ol/Feature.js';
+import Point from 'ol/geom/Point.js';
+import Polygon from 'ol/geom/Polygon.js';
 import {
   buildRegionalVectorMapFromOsmStore,
   buildSyntheticRegionalVectorMapDataset,
@@ -256,6 +269,8 @@ function createMinimalCanonicalOsmStore(dbPath: string): void {
       ],
       { barrier: 'wall' }
     );
+    // Valid small physical buildings MUST ALL be preserved in `buildings_detail`
+    // regardless of semantic type (shed, house, generic yes, detached, garage)
     addWay(
       2004,
       [
@@ -276,7 +291,74 @@ function createMinimalCanonicalOsmStore(dbPath: string): void {
         [6.794, 52.26408],
         [6.794, 52.264],
       ],
-      { building: 'house' }
+      { building: 'house', name: 'Ordinary Row House' }
+    );
+    addWay(
+      2006,
+      [
+        [6.795, 52.264],
+        [6.79512, 52.264],
+        [6.79512, 52.26409],
+        [6.795, 52.26409],
+        [6.795, 52.264],
+      ],
+      { building: 'yes' }
+    );
+    addWay(
+      2007,
+      [
+        [6.796, 52.264],
+        [6.79614, 52.264],
+        [6.79614, 52.2641],
+        [6.796, 52.2641],
+        [6.796, 52.264],
+      ],
+      { building: 'detached' }
+    );
+    addWay(
+      2008,
+      [
+        [6.797, 52.264],
+        [6.79707, 52.264],
+        [6.79707, 52.26404],
+        [6.797, 52.26404],
+        [6.797, 52.264],
+      ],
+      { building: 'garage' }
+    );
+    // Non-physical & degenerate building entries MUST be excluded cleanly
+    addWay(
+      2009,
+      [
+        [6.798, 52.264],
+        [6.7982, 52.264],
+        [6.7982, 52.26415],
+        [6.798, 52.26415],
+        [6.798, 52.264],
+      ],
+      { building: 'demolished' }
+    );
+    addWay(
+      2010,
+      [
+        [6.799, 52.264],
+        [6.7992, 52.264],
+        [6.7992, 52.26415],
+        [6.799, 52.26415],
+        [6.799, 52.264],
+      ],
+      { building: 'proposed' }
+    );
+    addWay(
+      2011,
+      [
+        [6.800, 52.264],
+        [6.800005, 52.264],
+        [6.800005, 52.264004],
+        [6.800, 52.264004],
+        [6.800, 52.264],
+      ],
+      { building: 'yes' } // ~0.15 m² degenerate sliver (< 1.0 m²)
     );
 
     // Multipolygon forest relation (kept) & route relation (omitted)
@@ -394,10 +476,11 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
       assert.equal(built.metadata.nonAuthoritativeDisplayGeometry, true);
       assert.equal(validateRegionalVectorMapMetadata(built.metadata).valid, true);
 
-      // Verify incidental clutter was explicitly omitted & accounted
+      // Verify incidental non-building clutter and non-physical/degenerate buildings were omitted
       assert.equal(built.metadata.omittedCounts.incidentalNodes, 4); // tree, waste_basket, bench, street_lamp
       assert.equal(built.metadata.omittedCounts.minorRoadsOmitted, 2); // footway, residential
-      assert.ok(built.metadata.omittedCounts.smallFootprintsOmitted >= 2); // shed, small house
+      assert.equal(built.metadata.omittedCounts.nonPhysicalBuildingsOmitted, 2); // demolished, proposed
+      assert.equal(built.metadata.omittedCounts.degenerateBuildingsOmitted, 1); // < 1.0 m² sliver
       assert.equal(built.metadata.omittedCounts.nonPhysicalRelationsOmitted, 1); // route relation
 
       // Refusal to overwrite without --force
@@ -420,7 +503,8 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
       try {
         const integrity = store.verifyAllLayersIntegrity();
         assert.equal(integrity.valid, true);
-        assert.equal(integrity.verifiedLayers, 7);
+        assert.equal(integrity.verifiedLayers, 8);
+        assert.ok(integrity.verifiedChunks >= 1, 'Expected at least 1 verified spatial building chunk');
 
         const settlements = store.readDecodedLayerFeatures('settlements_major');
         assert.ok(settlements.some((f) => f.id === 'osm:node:101' && f.name === 'Hengelo'));
@@ -438,9 +522,28 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
         assert.ok(landWater.some((f) => f.id === 'osm:way:1005' && f.kind === 'industrial_zone'));
         assert.ok(landWater.some((f) => f.id === 'osm:relation:5001' && f.kind === 'forest'));
 
-        const footprints = store.readDecodedLayerFeatures('strategic_footprints');
-        assert.ok(footprints.some((f) => f.id === 'osm:way:1006' && f.kind === 'building_industrial'));
-        assert.ok(!footprints.some((f) => f.osmId === 2004 || f.osmId === 2005));
+        // Complete building representation: partitioned purely by geometric area (400 m²), NOT semantic importance
+        const majorBuildings = store.readDecodedLayerFeatures('buildings_major');
+        assert.ok(
+          majorBuildings.some(
+            (f) =>
+              f.id === 'osm:way:1006' &&
+              f.kind === 'building_industrial' &&
+              (f.areaSqMeters ?? 0) >= RVMAP_MAJOR_BUILDING_MIN_AREA_SQM
+          ),
+          'Large industrial building (>= 400 m²) belongs in buildings_major'
+        );
+
+        const detailBuildings = store.readDecodedLayerFeatures('buildings_detail');
+        assert.ok(detailBuildings.some((f) => f.id === 'osm:way:2004' && f.kind === 'building_outbuilding'), 'Shed MUST be preserved');
+        assert.ok(detailBuildings.some((f) => f.id === 'osm:way:2005' && f.kind === 'building_residential'), 'House MUST be preserved');
+        assert.ok(detailBuildings.some((f) => f.id === 'osm:way:2006' && f.kind === 'building_general'), 'Generic building=yes MUST be preserved');
+        assert.ok(detailBuildings.some((f) => f.id === 'osm:way:2007' && f.kind === 'building_residential'), 'Detached house MUST be preserved');
+        assert.ok(detailBuildings.some((f) => f.id === 'osm:way:2008' && f.kind === 'building_outbuilding'), 'Garage MUST be preserved');
+        assert.ok(
+          !detailBuildings.some((f) => f.osmId === 2009 || f.osmId === 2010 || f.osmId === 2011),
+          'Demolished, proposed, and degenerate < 1 m² sliver MUST NOT appear in buildings_detail'
+        );
       } finally {
         store.close();
       }
@@ -893,7 +996,7 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
         );
         insRelRt.run(6002, b6002Min[0], b6002Max[0], b6002Min[1], b6002Max[1]);
 
-        // Relation 6003: Strategic industrial building multipolygon with courtyard hole (120x100 = 12,000 m² outer, 40x30 = 1,200 m² hole)
+        // Relation 6003: Large industrial building multipolygon with courtyard hole (120x100 = 12,000 m² outer, 40x30 = 1,200 m² hole -> buildings_major)
         addWayFromUtm(6301, rect(0, 800, 120, 100));
         addWayFromUtm(6302, rect(40, 835, 40, 30));
         const b6003Min = utmToGeo(baseE - 10, baseN + 790);
@@ -907,6 +1010,21 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
           JSON.stringify({ type: 'multipolygon', building: 'industrial', name: 'Courtyard Factory Hall' })
         );
         insRelRt.run(6003, b6003Min[0], b6003Max[0], b6003Min[1], b6003Max[1]);
+
+        // Relation 6004: Ordinary small courtyard residential house multipolygon (18x16 = 288 m² outer, 6x5 = 30 m² courtyard hole -> buildings_detail)
+        addWayFromUtm(6401, rect(200, 800, 18, 16));
+        addWayFromUtm(6402, rect(206, 805, 6, 5));
+        const b6004Min = utmToGeo(baseE + 195, baseN + 795);
+        const b6004Max = utmToGeo(baseE + 225, baseN + 820);
+        insRel.run(
+          6004,
+          JSON.stringify([
+            { type: 'way', ref: 6401, role: 'outer' },
+            { type: 'way', ref: 6402, role: 'inner' },
+          ]),
+          JSON.stringify({ type: 'multipolygon', building: 'house', name: 'Atrium Townhouse' })
+        );
+        insRelRt.run(6004, b6004Min[0], b6004Max[0], b6004Min[1], b6004Max[1]);
       } finally {
         db.close();
       }
@@ -955,18 +1073,32 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
         assert.equal(forest.geomType, 'Polygon');
         assert.equal(forest.tags?.incomplete, 'true');
 
-        // Strategic building multipolygon preserves courtyard hole
-        const footprints = store.readDecodedLayerFeatures('strategic_footprints');
-        const hall = footprints.find((f) => f.id === 'osm:relation:6003');
-        assert.ok(hall, 'Expected strategic courtyard building osm:relation:6003');
+        // Large building multipolygon preserves courtyard hole in buildings_major
+        const majorBuildings = store.readDecodedLayerFeatures('buildings_major');
+        const hall = majorBuildings.find((f) => f.id === 'osm:relation:6003');
+        assert.ok(hall, 'Expected large courtyard building osm:relation:6003 in buildings_major');
         assert.equal(hall.geomType, 'Polygon');
         const hallRings = hall.coords as [number, number][][];
-        assert.equal(hallRings.length, 2, 'Strategic building should retain courtyard hole');
+        assert.equal(hallRings.length, 2, 'Large building should retain courtyard hole');
         assert.ok(computeRingSignedAreaSqMeters(hallRings[0]) > 0);
         assert.ok(computeRingSignedAreaSqMeters(hallRings[1]) < 0);
         assert.ok(
           hall.areaSqMeters !== undefined && Math.abs(hall.areaSqMeters - 10_800) < 300,
           `Expected net hall area ~10,800 m², got ${hall.areaSqMeters}`
+        );
+
+        // Small ordinary house multipolygon preserves courtyard hole in buildings_detail
+        const detailBuildings = store.readDecodedLayerFeatures('buildings_detail');
+        const atriumHouse = detailBuildings.find((f) => f.id === 'osm:relation:6004');
+        assert.ok(atriumHouse, 'Expected small residential courtyard building osm:relation:6004 in buildings_detail');
+        assert.equal(atriumHouse.geomType, 'Polygon');
+        const houseRings = atriumHouse.coords as [number, number][][];
+        assert.equal(houseRings.length, 2, 'Small residential multipolygon should retain its 30 m² courtyard hole');
+        assert.ok(computeRingSignedAreaSqMeters(houseRings[0]) > 0);
+        assert.ok(computeRingSignedAreaSqMeters(houseRings[1]) < 0);
+        assert.ok(
+          atriumHouse.areaSqMeters !== undefined && Math.abs(atriumHouse.areaSqMeters - 258) < 25,
+          `Expected net atrium house area ~258 m², got ${atriumHouse.areaSqMeters}`
         );
       } finally {
         store.close();
@@ -1156,6 +1288,9 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
           layerId,
           label: spec.label,
           tier: spec.tier,
+          deliveryMode: 'monolithic' as const,
+          chunkSizeMeters: null,
+          chunkCount: 0,
           minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
           maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
           featureCount: info.featureCount,
@@ -1164,6 +1299,7 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
           compressedBytes: 512,
           sha256: '0'.repeat(64),
           url: `/api/regional-map/layers/${layerId}`,
+          chunkUrlTemplate: null,
         };
       }),
     };
@@ -1184,7 +1320,7 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
           }
           return payloadById.get(layerId)!.payload;
         }
-        if (layerId === 'strategic_footprints') {
+        if (layerId === 'buildings_major') {
           signal.addEventListener('abort', () => {
             footprintsSignalAborted = true;
           });
@@ -1230,7 +1366,7 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
     const controller2 = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
       manifest,
       fetchLayerPayload: async (_url, layerId, signal) => {
-        if (layerId === 'strategic_footprints') {
+        if (layerId === 'buildings_major') {
           signal.addEventListener('abort', () => {
             footprintsSignalAborted = true;
           });
@@ -1252,13 +1388,13 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
       },
     });
 
-    const pendingTask = controller2.loadLayer('strategic_footprints');
+    const pendingTask = controller2.loadLayer('buildings_major');
     controller2.dispose();
     assert.equal(footprintsSignalAborted, true, 'dispose() must abort in-flight fetch AbortSignal');
     staleResolve?.();
     const staleOutcome = await pendingTask;
     assert.equal(staleOutcome.status, 'aborted');
-    assert.equal(committedIds.includes('c2:strategic_footprints'), false);
+    assert.equal(committedIds.includes('c2:buildings_major'), false);
     assert.equal(stateChangesAfterDispose, 0);
     controller.dispose();
   });
@@ -1404,5 +1540,379 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('partitions buildings_detail into 4,096 m spatial chunks with SQLite integrity, tamper detection, and strict HTTP chunk validation', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt043-chunks-'));
+    try {
+      const packPath = path.join(tmpDir, 'twente-full-synthetic.rvmap.sqlite');
+      writeSyntheticRegionalVectorMapPack({
+        outPath: packPath,
+        preset: 'twente-full',
+        force: true,
+      });
+
+      const store = new RegionalVectorMapSqliteStore(packPath, { allowSynthetic: true });
+      let firstChunk: [number, number] | null = null;
+      try {
+        const integrity = store.verifyAllLayersIntegrity();
+        assert.equal(integrity.valid, true);
+        assert.equal(integrity.verifiedLayers, 8);
+        assert.ok(integrity.verifiedChunks >= 4, `Expected >= 4 Twente building chunks, got ${integrity.verifiedChunks}`);
+
+        const layers = store.listManifestLayers('/api/regional-map');
+        const detailMeta = layers.find((l) => l.layerId === 'buildings_detail');
+        assert.ok(detailMeta, 'Expected buildings_detail in manifest');
+        assert.equal(detailMeta.deliveryMode, 'chunked');
+        assert.equal(detailMeta.chunkSizeMeters, RVMAP_DEFAULT_CHUNK_SIZE_METERS);
+        assert.equal(detailMeta.url, null);
+        assert.equal(detailMeta.chunkUrlTemplate, '/api/regional-map/layers/buildings_detail/chunks/{cx}/{cy}');
+        assert.ok(detailMeta.availableChunks && detailMeta.availableChunks.length >= 4);
+        firstChunk = [detailMeta.availableChunks[0][0], detailMeta.availableChunks[0][1]];
+
+        const decodedChunk = store.readDecodedLayerChunkFeatures('buildings_detail', firstChunk[0], firstChunk[1]);
+        assert.ok(decodedChunk && decodedChunk.length > 0);
+        for (const f of decodedChunk) {
+          const { cx, cy } = utmToRegionalChunkCoord(f.anchorUtm[0], f.anchorUtm[1]);
+          assert.equal(cx, firstChunk[0]);
+          assert.equal(cy, firstChunk[1]);
+        }
+      } finally {
+        store.close();
+      }
+
+      // HTTP chunk handler security & payload validation
+      const controller = createRegionalVectorMapHttpHandler({
+        packPath,
+        allowSyntheticFallback: false,
+        allowSyntheticPack: true,
+      });
+      const invoke = async (handler: (req: any, res: any) => Promise<void>, req: any) => {
+        const headers: Record<string, string> = {};
+        let status = 200;
+        let body: any = null;
+        const res = {
+          setHeader: (k: string, v: string) => {
+            headers[k.toLowerCase()] = String(v);
+          },
+          status: (s: number) => {
+            status = s;
+            return res;
+          },
+          json: (j: any) => {
+            body = j;
+            return res;
+          },
+          send: (b: any) => {
+            body = b;
+            return res;
+          },
+        };
+        await handler(req, res);
+        return { status, headers, body };
+      };
+      try {
+        // Calling monolithic layer endpoint on chunked layer returns 400
+        const monoOnChunked = await invoke(controller.layerHandler, {
+          params: { layerId: 'buildings_detail' },
+          headers: {},
+          query: {},
+        });
+        assert.equal(monoOnChunked.status, 400);
+        assert.equal(monoOnChunked.body.code, 'RVMAP_LAYER_IS_CHUNKED');
+
+        // Calling chunk endpoint on monolithic layer returns 400
+        const chunkOnMono = await invoke(controller.chunkHandler, {
+          params: { layerId: 'buildings_major', cx: '0', cy: '0' },
+          headers: {},
+          query: {},
+        });
+        assert.equal(chunkOnMono.status, 400);
+        assert.equal(chunkOnMono.body.code, 'RVMAP_LAYER_NOT_CHUNKED');
+
+        // Invalid / path-traversal chunk coordinates rejected with 400
+        for (const bad of [
+          { cx: '../1', cy: '0' },
+          { cx: '1.5', cy: '0' },
+          { cx: 'abc', cy: '0' },
+          { cx: '0', cy: '99999999' },
+        ]) {
+          const badRes = await invoke(controller.chunkHandler, {
+            params: { layerId: 'buildings_detail', ...bad },
+            headers: {},
+            query: {},
+          });
+          assert.equal(badRes.status, 400, `Expected 400 for bad chunk coords ${JSON.stringify(bad)}`);
+          assert.equal(badRes.body.code, 'RVMAP_INVALID_CHUNK_COORDS');
+        }
+
+        // Valid chunk fetch succeeds (both deflate & raw JSON)
+        assert.ok(firstChunk !== null);
+        const deflateChunk = await invoke(controller.chunkHandler, {
+          params: { layerId: 'buildings_detail', cx: String(firstChunk[0]), cy: String(firstChunk[1]) },
+          headers: { 'accept-encoding': 'deflate' },
+          query: {},
+        });
+        assert.equal(deflateChunk.status, 200);
+        assert.equal(deflateChunk.headers['content-encoding'], 'deflate');
+        assert.equal(deflateChunk.headers['x-rvmap-format'], 'RVMAP1');
+        assert.ok(deflateChunk.headers['etag']?.length > 10);
+
+        const jsonChunk = await invoke(controller.chunkHandler, {
+          params: { layerId: 'buildings_detail', cx: String(firstChunk[0]), cy: String(firstChunk[1]) },
+          headers: {},
+          query: {},
+        });
+        assert.equal(jsonChunk.status, 200);
+        const parsedChunk = JSON.parse(jsonChunk.body.toString('utf-8'));
+        assert.equal(parsedChunk.layerId, 'buildings_detail');
+        assert.ok(parsedChunk.features.length > 0);
+
+        // Nonexistent empty chunk returns 404
+        const emptyChunk = await invoke(controller.chunkHandler, {
+          params: { layerId: 'buildings_detail', cx: '-999', cy: '-999' },
+          headers: {},
+          query: {},
+        });
+        assert.equal(emptyChunk.status, 404);
+        assert.equal(emptyChunk.body.code, 'RVMAP_CHUNK_NOT_FOUND');
+      } finally {
+        controller.close();
+      }
+
+      // Tampering a chunk blob in SQLite MUST fail integrity check
+      const tamperedPath = path.join(tmpDir, 'tampered-chunk.rvmap.sqlite');
+      fs.copyFileSync(packPath, tamperedPath);
+      const rawDb = new DatabaseSync(tamperedPath);
+      rawDb
+        .prepare("UPDATE layer_chunks SET payload = X'DEADBEEF' WHERE layer_id = 'buildings_detail' AND cx = ? AND cy = ?")
+        .run(firstChunk![0], firstChunk![1]);
+      rawDb.close();
+
+      const tamperedStore = new RegionalVectorMapSqliteStore(tamperedPath, { allowSynthetic: true });
+      try {
+        const res = tamperedStore.verifyAllLayersIntegrity();
+        assert.equal(res.valid, false);
+        assert.ok(res.errors.some((e) => e.includes('buildings_detail')));
+      } finally {
+        tamperedStore.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('streams viewport-scoped spatial chunks with bounded LRU eviction, error recovery, and dispose abort safety', async () => {
+    const { metadata, featuresByLayer } = buildSyntheticRegionalVectorMapDataset('twente-pilot');
+    const chunkCoords: Array<[number, number]> = [
+      [85, 1414],
+      [86, 1414],
+      [87, 1414],
+      [88, 1414],
+      [89, 1414],
+      [90, 1414],
+    ];
+    const sampleFeature = featuresByLayer.buildings_detail[0];
+    const chunkPayloadByKey = new Map<string, ReturnType<typeof encodeRegionalLayerPayload>['payload']>();
+    for (const [cx, cy] of chunkCoords) {
+      const key = formatRegionalChunkKey(cx, cy);
+      const { payload } = encodeRegionalLayerPayload({
+        layerId: 'buildings_detail',
+        originEasting: metadata.originEasting,
+        originNorthing: metadata.originNorthing,
+        features: [
+          {
+            ...sampleFeature,
+            id: `osm:way:chunk_${cx}_${cy}`,
+            anchorUtm: [
+              cx * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 500,
+              cy * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 500,
+            ],
+          },
+        ],
+      });
+      chunkPayloadByKey.set(key, payload);
+    }
+
+    const manifest: RegionalVectorMapManifest = {
+      available: true,
+      sourceKind: 'sqlite_pack',
+      packPath: null,
+      fileSizeBytes: 8192,
+      metadata,
+      layers: REGIONAL_VECTOR_LAYER_IDS.map((layerId) => {
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
+        if (layerId === 'buildings_detail') {
+          return {
+            layerId,
+            label: spec.label,
+            tier: spec.tier,
+            deliveryMode: 'chunked' as const,
+            chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
+            chunkCount: chunkCoords.length,
+            minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
+            maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
+            featureCount: chunkCoords.length,
+            vertexCount: chunkCoords.length * 5,
+            rawBytes: 1024,
+            compressedBytes: 512,
+            sha256: '0'.repeat(64),
+            url: null,
+            chunkUrlTemplate: '/api/regional-map/layers/buildings_detail/chunks/{cx}/{cy}',
+            availableChunks: chunkCoords.map(([cx, cy]) => [cx, cy, 1, 128] as const),
+          };
+        }
+        return {
+          layerId,
+          label: spec.label,
+          tier: spec.tier,
+          deliveryMode: 'monolithic' as const,
+          chunkSizeMeters: null,
+          chunkCount: 0,
+          minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
+          maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
+          featureCount: 0,
+          vertexCount: 0,
+          rawBytes: 64,
+          compressedBytes: 32,
+          sha256: '0'.repeat(64),
+          url: `/api/regional-map/layers/${layerId}`,
+          chunkUrlTemplate: null,
+        };
+      }),
+    };
+
+    const residentChunks = new Set<string>();
+    const evictedChunks: string[] = [];
+    let failKey90 = true;
+    let fetch90Calls = 0;
+
+    const controller = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+      manifest,
+      maxLoadedChunksPerLayer: 4,
+      fetchLayerPayload: async (url, layerId) => {
+        if (layerId === 'buildings_detail') {
+          const m = /chunks\/(-?\d+)\/(-?\d+)$/.exec(url);
+          assert.ok(m, `Unexpected chunk URL ${url}`);
+          const key = formatRegionalChunkKey(Number(m[1]), Number(m[2]));
+          if (key === '90:1414') {
+            fetch90Calls += 1;
+            if (failKey90) throw new Error('Simulated chunk 90:1414 outage');
+          }
+          return chunkPayloadByKey.get(key)!;
+        }
+        return encodeRegionalLayerPayload({
+          layerId,
+          originEasting: metadata.originEasting,
+          originNorthing: metadata.originNorthing,
+          features: [],
+        }).payload;
+      },
+      convertFeatures: (decoded) => decoded,
+      commitLayer: () => {},
+      commitLayerChunk: (_layerId, chunkKey) => {
+        residentChunks.add(chunkKey);
+      },
+      evictLayerChunk: (_layerId, chunkKey) => {
+        residentChunks.delete(chunkKey);
+        evictedChunks.push(chunkKey);
+      },
+    });
+
+    // 1. Viewport spanning chunks 85..88 loads all 4 chunks (fills budget=4)
+    await controller.ensureForViewport(3, {
+      minEasting: 85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxEasting: 88 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+      minNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+    });
+    assert.deepEqual([...residentChunks].sort(), ['85:1414', '86:1414', '87:1414', '88:1414']);
+    assert.equal(evictedChunks.length, 0);
+
+    // 2. Panning east to chunks 89..90 evicts oldest chunk to stay within budget=4,
+    //    and records failure for 90:1414 without retry-storming on repeated passive viewport updates
+    const eastViewport = {
+      minEasting: 89 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxEasting: 90 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+      minNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+    };
+    await controller.ensureForViewport(3, eastViewport);
+    assert.equal(residentChunks.size, 4, 'Resident chunk count must remain bounded at maxLoadedChunksPerLayer=4');
+    assert.ok(residentChunks.has('89:1414'));
+    assert.equal(evictedChunks.length, 1);
+    assert.equal(fetch90Calls, 1);
+    assert.equal(controller.getSnapshot().failedLayers.length, 1);
+
+    // Passive repeat MUST NOT retry-storm failed chunk 90:1414
+    await controller.ensureForViewport(3, eastViewport);
+    assert.equal(fetch90Calls, 1, 'Passive viewport update must not retry-storm failed chunks');
+
+    // Explicit retry recovers 90:1414 and evicts one more old chunk to maintain budget=4
+    failKey90 = false;
+    await controller.retryFailedLayers();
+    assert.equal(fetch90Calls, 2);
+    assert.ok(residentChunks.has('90:1414'));
+    assert.equal(residentChunks.size, 4);
+    assert.equal(evictedChunks.length, 2);
+    assert.equal(controller.getSnapshot().failedLayers.length, 0);
+    assert.equal(controller.getSnapshot().loadedChunkCount, 4);
+    assert.equal(controller.getSnapshot().evictedChunkCount, 2);
+    controller.dispose();
+  });
+
+  it('defaults synthetic operational overlays OFF and memoizes OpenLayers styles with zoom-aware building strokes', () => {
+    assert.deepEqual(DEFAULT_OVERLAY_VISIBILITY, {
+      showUnits: false,
+      showRoutes: false,
+      showZones: false,
+      showIntel: false,
+    });
+
+    const settlement = new Feature({
+      geometry: new Point([349_000, 5_792_000]),
+      kind: 'town',
+      name: 'Hengelo',
+    });
+    const s1 = styleSettlementFeature(settlement, 20);
+    const s2 = styleSettlementFeature(settlement, 20);
+    assert.ok(s1 !== undefined);
+    assert.equal(s1, s2, 'Settlement style must be memoized across frames');
+
+    const building = new Feature({
+      geometry: new Polygon([
+        [
+          [349_000, 5_792_000],
+          [349_020, 5_792_000],
+          [349_020, 5_792_015],
+          [349_000, 5_792_015],
+          [349_000, 5_792_000],
+        ],
+      ]),
+      kind: 'building_residential',
+    });
+    const bDistrict1 = styleBuildingFootprintFeature(building, 8);
+    const bDistrict2 = styleBuildingFootprintFeature(building, 8);
+    assert.ok(bDistrict1 !== undefined && !Array.isArray(bDistrict1));
+    assert.equal(bDistrict1, bDistrict2, 'Building style must be memoized');
+    assert.equal(
+      bDistrict1.getStroke(),
+      null,
+      'Building footprint style above 4.5 m/px should be fill-only to avoid Canvas2D stroke overhead'
+    );
+
+    const bLocal = styleBuildingFootprintFeature(building, 3);
+    assert.ok(bLocal !== undefined && !Array.isArray(bLocal));
+    assert.ok(bLocal.getStroke() !== null, 'Building footprint style at <= 4.5 m/px should include crisp outline stroke');
+
+    const unit = new Feature({
+      geometry: new Point([349_000, 5_792_000]),
+      role: 'convoy',
+      callsign: 'CONVOY-A',
+      headingRad: 0.42,
+    });
+    const u1 = styleMovingUnitFeature(unit);
+    const u2 = styleMovingUnitFeature(unit);
+    assert.equal(u1, u2, 'Moving unit style must be memoized by quantized heading bucket');
   });
 });

@@ -9,6 +9,16 @@ import Text from 'ol/style/Text.js';
 const SANS_FONT = '"Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
 const MONO_FONT = '"JetBrains Mono", ui-monospace, monospace';
 
+const MAX_DYNAMIC_STYLE_CACHE_SIZE = 8_192;
+
+function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V): V {
+  if (cache.size >= MAX_DYNAMIC_STYLE_CACHE_SIZE) {
+    cache.clear();
+  }
+  cache.set(key, value);
+  return value;
+}
+
 // Cached immutable static styles to avoid per-frame allocations during rendering
 const EXTRACT_BOUNDARY_STYLE = new Style({
   stroke: new Stroke({
@@ -35,19 +45,19 @@ const LAND_STYLES: Record<string, Style> = {
     stroke: new Stroke({ color: '#2b3b34', width: 0.75 }),
   }),
   built_up: new Style({
-    fill: new Fill({ color: '#1c2636' }),
-    stroke: new Stroke({ color: '#293548', width: 0.75 }),
+    fill: new Fill({ color: '#192231' }),
+    stroke: new Stroke({ color: '#263347', width: 0.75 }),
   }),
   industrial_zone: new Style({
-    fill: new Fill({ color: '#272336' }),
-    stroke: new Stroke({ color: '#453c61', width: 1 }),
+    fill: new Fill({ color: '#242033' }),
+    stroke: new Stroke({ color: '#3f3759', width: 1 }),
   }),
   commercial_zone: new Style({
-    fill: new Fill({ color: '#252a38' }),
-    stroke: new Stroke({ color: '#3b4459', width: 0.85 }),
+    fill: new Fill({ color: '#222836' }),
+    stroke: new Stroke({ color: '#374157', width: 0.85 }),
   }),
   military_zone: new Style({
-    fill: new Fill({ color: '#2e2224' }),
+    fill: new Fill({ color: '#2c2023' }),
     stroke: new Stroke({ color: '#6b3a3e', width: 1, lineDash: [4, 4] }),
   }),
 };
@@ -57,35 +67,62 @@ const DEFAULT_LAND_STYLE = new Style({
   stroke: new Stroke({ color: '#2a364a', width: 0.75 }),
 });
 
-const FOOTPRINT_STYLES: Record<string, Style> = {
-  building_industrial: new Style({
-    fill: new Fill({ color: '#3b3354' }),
-    stroke: new Stroke({ color: '#6b5f96', width: 1 }),
-  }),
-  building_hospital: new Style({
-    fill: new Fill({ color: '#47252d' }),
-    stroke: new Stroke({ color: '#c44d5c', width: 1.25 }),
-  }),
-  building_station: new Style({
-    fill: new Fill({ color: '#1f3b4d' }),
-    stroke: new Stroke({ color: '#38bdf8', width: 1.25 }),
-  }),
-  building_civic: new Style({
-    fill: new Fill({ color: '#27384d' }),
-    stroke: new Stroke({ color: '#60a5fa', width: 1 }),
-  }),
-  building_commercial: new Style({
-    fill: new Fill({ color: '#2e3847' }),
-    stroke: new Stroke({ color: '#64748b', width: 0.9 }),
-  }),
-  default: new Style({
-    fill: new Fill({ color: '#293342' }),
-    stroke: new Stroke({ color: '#475569', width: 0.8 }),
-  }),
+/**
+ * Cohesive neutral architectural palette for complete physical building footprints.
+ * Distinguishes physical building forms subtly without treating any building class
+ * as more or less strategically important.
+ *
+ * Canvas2D performance optimization:
+ * - Above `4.5 m/px`, buildings render fill-only (`BUILDING_FILL_ONLY_STYLES`), avoiding
+ *   expensive per-polygon Canvas2D `stroke()` calls across dense neighborhoods while
+ *   eliminating muddy stroke overlap on terraced rows.
+ * - At `<= 4.5 m/px`, subtle outlines (`BUILDING_STROKED_STYLES`) clarify individual
+ *   houses, sheds, garages, and courtyard holes.
+ */
+const BUILDING_PALETTE: Record<string, { fill: string; stroke: string; strokeWidth: number }> = {
+  building_residential: { fill: '#334155', stroke: '#4d5f78', strokeWidth: 0.65 },
+  building_general: { fill: '#313f52', stroke: '#4b5c74', strokeWidth: 0.65 },
+  building_outbuilding: { fill: '#283445', stroke: '#3e4e63', strokeWidth: 0.55 },
+  building_agricultural: { fill: '#353e3b', stroke: '#4e5c56', strokeWidth: 0.7 },
+  building_industrial: { fill: '#3d3654', stroke: '#625787', strokeWidth: 0.85 },
+  building_commercial: { fill: '#374152', stroke: '#5c6b82', strokeWidth: 0.75 },
+  building_civic: { fill: '#2e4159', stroke: '#5579a6', strokeWidth: 0.85 },
+  building_hospital: { fill: '#4a2b34', stroke: '#9e4c5e', strokeWidth: 0.95 },
+  building_station: { fill: '#244154', stroke: '#4b8cb5', strokeWidth: 0.95 },
 };
 
-// Bucketed resolution styles for transport lines to keep style lookups O(1)
+const BUILDING_FILL_ONLY_STYLES: Record<string, Style> = {};
+const BUILDING_STROKED_STYLES: Record<string, Style> = {};
+
+for (const [kind, colors] of Object.entries(BUILDING_PALETTE)) {
+  BUILDING_FILL_ONLY_STYLES[kind] = new Style({
+    fill: new Fill({ color: colors.fill }),
+  });
+  BUILDING_STROKED_STYLES[kind] = new Style({
+    fill: new Fill({ color: colors.fill }),
+    stroke: new Stroke({ color: colors.stroke, width: colors.strokeWidth }),
+  });
+}
+
+const DEFAULT_BUILDING_FILL_ONLY = BUILDING_FILL_ONLY_STYLES.building_general;
+const DEFAULT_BUILDING_STROKED = BUILDING_STROKED_STYLES.building_general;
+
+// Memoized style caches (zero per-frame style object allocation across steady-state panning)
 const transportStyleCache = new Map<string, Style | Style[]>();
+const settlementStyleCache = new Map<string, Style>();
+const intelStyleCache = new Map<string, Style>();
+const zoneStyleCache = new Map<string, Style>();
+const routeStyleCache = new Map<string, Style[]>();
+const unitStyleCache = new Map<string, Style>();
+
+export function clearRegionalStyleCaches(): void {
+  transportStyleCache.clear();
+  settlementStyleCache.clear();
+  intelStyleCache.clear();
+  zoneStyleCache.clear();
+  routeStyleCache.clear();
+  unitStyleCache.clear();
+}
 
 export function styleExtractBoundary(): Style {
   return EXTRACT_BOUNDARY_STYLE;
@@ -96,9 +133,15 @@ export function styleLandWaterFeature(feature: FeatureLike): Style {
   return LAND_STYLES[kind] ?? DEFAULT_LAND_STYLE;
 }
 
-export function styleStrategicFootprintFeature(feature: FeatureLike): Style {
-  const kind = String(feature.get('kind') ?? '');
-  return FOOTPRINT_STYLES[kind] ?? FOOTPRINT_STYLES.default;
+export function styleBuildingFootprintFeature(
+  feature: FeatureLike,
+  resolution: number
+): Style {
+  const kind = String(feature.get('kind') ?? 'building_general');
+  if (resolution > 4.5) {
+    return BUILDING_FILL_ONLY_STYLES[kind] ?? DEFAULT_BUILDING_FILL_ONLY;
+  }
+  return BUILDING_STROKED_STYLES[kind] ?? DEFAULT_BUILDING_STROKED;
 }
 
 export function styleTransportFeature(
@@ -108,9 +151,12 @@ export function styleTransportFeature(
   const kind = String(feature.get('kind') ?? 'secondary');
   const zoomBucket = resolution > 45 ? 0 : resolution > 18 ? 1 : resolution > 7 ? 2 : 3;
   const ref = feature.get('ref') as string | null;
+  const lengthMeters = Number(feature.get('lengthMeters') ?? 0);
+  // Restrict expensive curved line-placement route shields to substantial highway segments
   const showShield =
     zoomBucket >= 1 &&
     Boolean(ref) &&
+    lengthMeters >= 600 &&
     (kind === 'motorway' || kind === 'trunk' || (kind === 'primary' && zoomBucket >= 2));
 
   const cacheKey = `${kind}:${zoomBucket}:${showShield ? ref : ''}`;
@@ -215,9 +261,60 @@ export function styleTransportFeature(
     });
   }
 
-  transportStyleCache.set(cacheKey, style);
-  return style;
+  return setBoundedCache(transportStyleCache, cacheKey, style);
 }
+
+// Shared immutable point marker symbols reused across all memoized settlement styles
+const CITY_MARKER = new CircleStyle({
+  radius: 4.5,
+  fill: new Fill({ color: '#f8fafc' }),
+  stroke: new Stroke({ color: '#0f172a', width: 1.5 }),
+});
+const TOWN_MARKER = new CircleStyle({
+  radius: 3.5,
+  fill: new Fill({ color: '#e2e8f0' }),
+  stroke: new Stroke({ color: '#0f172a', width: 1.25 }),
+});
+const VILLAGE_MARKER = new CircleStyle({
+  radius: 2.5,
+  fill: new Fill({ color: '#cbd5e1' }),
+  stroke: new Stroke({ color: '#0f172a', width: 1 }),
+});
+const RAIL_STATION_MARKER = new RegularShape({
+  points: 4,
+  radius: 4.5,
+  angle: Math.PI / 4,
+  fill: new Fill({ color: '#38bdf8' }),
+  stroke: new Stroke({ color: '#0b1220', width: 1.25 }),
+});
+const RAIL_HALT_MARKER = new RegularShape({
+  points: 4,
+  radius: 3.2,
+  angle: Math.PI / 4,
+  fill: new Fill({ color: '#38bdf8' }),
+  stroke: new Stroke({ color: '#0b1220', width: 1.25 }),
+});
+const POI_MARKER = new RegularShape({
+  points: 4,
+  radius: 3.2,
+  fill: new Fill({ color: '#a78bfa' }),
+  stroke: new Stroke({ color: '#0b1220', width: 1 }),
+});
+const MINOR_PLACE_MARKER = new RegularShape({
+  points: 4,
+  radius: 3.2,
+  fill: new Fill({ color: '#94a3b8' }),
+  stroke: new Stroke({ color: '#0b1220', width: 1 }),
+});
+
+const TEXT_HALO_CITY = new Stroke({ color: '#0b1220', width: 3.2 });
+const TEXT_HALO_TOWN = new Stroke({ color: '#0b1220', width: 2.8 });
+const TEXT_HALO_STD = new Stroke({ color: '#0b1220', width: 2.5 });
+const TEXT_FILL_WHITE = new Fill({ color: '#f8fafc' });
+const TEXT_FILL_SLATE_200 = new Fill({ color: '#e2e8f0' });
+const TEXT_FILL_SLATE_300 = new Fill({ color: '#cbd5e1' });
+const TEXT_FILL_SLATE_400 = new Fill({ color: '#94a3b8' });
+const TEXT_FILL_SKY_300 = new Fill({ color: '#7dd3fc' });
 
 export function styleSettlementFeature(
   feature: FeatureLike,
@@ -227,101 +324,88 @@ export function styleSettlementFeature(
   const name = String(feature.get('name') ?? '');
   if (!name) return undefined;
 
+  if (kind === 'place_village' && resolution > 95) return undefined;
+  if (kind === 'rail_station' && resolution > 55) return undefined;
+  if (kind === 'rail_halt' && resolution > 22) return undefined;
+  if (
+    kind !== 'place_city' &&
+    kind !== 'place_town' &&
+    kind !== 'place_village' &&
+    kind !== 'rail_station' &&
+    kind !== 'rail_halt' &&
+    resolution > 24
+  ) {
+    return undefined;
+  }
+
+  const cacheKey = `${kind}:${name}`;
+  const cached = settlementStyleCache.get(cacheKey);
+  if (cached) return cached;
+
+  let style: Style;
   if (kind === 'place_city') {
-    return new Style({
-      image: new CircleStyle({
-        radius: 4.5,
-        fill: new Fill({ color: '#f8fafc' }),
-        stroke: new Stroke({ color: '#0f172a', width: 1.5 }),
-      }),
+    style = new Style({
+      image: CITY_MARKER,
       text: new Text({
         text: name.toUpperCase(),
         font: `700 12px ${SANS_FONT}`,
         offsetY: -12,
-        fill: new Fill({ color: '#f8fafc' }),
-        stroke: new Stroke({ color: '#0b1220', width: 3.2 }),
+        fill: TEXT_FILL_WHITE,
+        stroke: TEXT_HALO_CITY,
       }),
       zIndex: 80,
     });
-  }
-
-  if (kind === 'place_town') {
-    return new Style({
-      image: new CircleStyle({
-        radius: 3.5,
-        fill: new Fill({ color: '#e2e8f0' }),
-        stroke: new Stroke({ color: '#0f172a', width: 1.25 }),
-      }),
+  } else if (kind === 'place_town') {
+    style = new Style({
+      image: TOWN_MARKER,
       text: new Text({
         text: name,
         font: `600 11px ${SANS_FONT}`,
         offsetY: -10,
-        fill: new Fill({ color: '#e2e8f0' }),
-        stroke: new Stroke({ color: '#0b1220', width: 2.8 }),
+        fill: TEXT_FILL_SLATE_200,
+        stroke: TEXT_HALO_TOWN,
       }),
       zIndex: 70,
     });
-  }
-
-  if (kind === 'place_village') {
-    if (resolution > 95) return undefined;
-    return new Style({
-      image: new CircleStyle({
-        radius: 2.5,
-        fill: new Fill({ color: '#cbd5e1' }),
-        stroke: new Stroke({ color: '#0f172a', width: 1 }),
-      }),
+  } else if (kind === 'place_village') {
+    style = new Style({
+      image: VILLAGE_MARKER,
       text: new Text({
         text: name,
         font: `500 10px ${SANS_FONT}`,
         offsetY: -9,
-        fill: new Fill({ color: '#cbd5e1' }),
-        stroke: new Stroke({ color: '#0b1220', width: 2.5 }),
+        fill: TEXT_FILL_SLATE_300,
+        stroke: TEXT_HALO_STD,
       }),
       zIndex: 60,
     });
-  }
-
-  if (kind === 'rail_station' || kind === 'rail_halt') {
-    if (resolution > 55 && kind === 'rail_station') return undefined;
-    if (resolution > 22 && kind === 'rail_halt') return undefined;
-    return new Style({
-      image: new RegularShape({
-        points: 4,
-        radius: kind === 'rail_station' ? 4.5 : 3.2,
-        angle: Math.PI / 4,
-        fill: new Fill({ color: '#38bdf8' }),
-        stroke: new Stroke({ color: '#0b1220', width: 1.25 }),
-      }),
+  } else if (kind === 'rail_station' || kind === 'rail_halt') {
+    style = new Style({
+      image: kind === 'rail_station' ? RAIL_STATION_MARKER : RAIL_HALT_MARKER,
       text: new Text({
         text: name,
         font: `500 10px ${MONO_FONT}`,
         offsetY: 11,
-        fill: new Fill({ color: '#7dd3fc' }),
-        stroke: new Stroke({ color: '#0b1220', width: 2.5 }),
+        fill: TEXT_FILL_SKY_300,
+        stroke: TEXT_HALO_STD,
       }),
       zIndex: 65,
     });
+  } else {
+    style = new Style({
+      image: kind.startsWith('poi_') ? POI_MARKER : MINOR_PLACE_MARKER,
+      text: new Text({
+        text: name,
+        font: `500 9.5px ${SANS_FONT}`,
+        offsetY: -8,
+        fill: TEXT_FILL_SLATE_400,
+        stroke: TEXT_HALO_STD,
+      }),
+      zIndex: 55,
+    });
   }
 
-  // Minor districts / strategic POIs
-  if (resolution > 24) return undefined;
-  return new Style({
-    image: new RegularShape({
-      points: 4,
-      radius: 3.2,
-      fill: new Fill({ color: kind.startsWith('poi_') ? '#a78bfa' : '#94a3b8' }),
-      stroke: new Stroke({ color: '#0b1220', width: 1 }),
-    }),
-    text: new Text({
-      text: name,
-      font: `500 9.5px ${SANS_FONT}`,
-      offsetY: -8,
-      fill: new Fill({ color: '#94a3b8' }),
-      stroke: new Stroke({ color: '#0b1220', width: 2.4 }),
-    }),
-    zIndex: 55,
-  });
+  return setBoundedCache(settlementStyleCache, cacheKey, style);
 }
 
 // ============================================================================
@@ -331,6 +415,10 @@ export function styleSettlementFeature(
 export function styleIntelSectorFeature(feature: FeatureLike): Style {
   const status = String(feature.get('intelStatus') ?? 'unscouted');
   const label = String(feature.get('sectorName') ?? '');
+  const cacheKey = `${status}:${label}`;
+  const cached = intelStyleCache.get(cacheKey);
+  if (cached) return cached;
+
   let fillColor = 'rgba(100, 116, 139, 0.14)';
   let strokeColor = 'rgba(148, 163, 184, 0.45)';
   let lineDash: number[] | undefined = [6, 5];
@@ -353,45 +441,49 @@ export function styleIntelSectorFeature(feature: FeatureLike): Style {
     textColor = '#fcd34d';
   }
 
-  return new Style({
+  const style = new Style({
     fill: new Fill({ color: fillColor }),
     stroke: new Stroke({ color: strokeColor, width: 1.4, lineDash }),
     text: new Text({
       text: label,
       font: `500 9.5px ${MONO_FONT}`,
       fill: new Fill({ color: textColor }),
-      stroke: new Stroke({ color: '#0b1220', width: 2.5 }),
+      stroke: TEXT_HALO_STD,
       overflow: true,
     }),
     zIndex: 10,
   });
+  return setBoundedCache(intelStyleCache, cacheKey, style);
 }
+
+const ZONE_PALETTE: Record<string, { fill: string; stroke: string; text: string }> = {
+  security: {
+    fill: 'rgba(245, 158, 11, 0.12)',
+    stroke: '#f59e0b',
+    text: '#fde68a',
+  },
+  exploration: {
+    fill: 'rgba(6, 182, 212, 0.12)',
+    stroke: '#06b6d4',
+    text: '#a5f3fc',
+  },
+  logistics: {
+    fill: 'rgba(16, 185, 129, 0.12)',
+    stroke: '#10b981',
+    text: '#a7f3d0',
+  },
+};
 
 export function styleOperationalZoneFeature(feature: FeatureLike): Style {
   const kind = String(feature.get('zoneKind') ?? 'security');
   const name = String(feature.get('name') ?? '');
   const isSelected = Boolean(feature.get('isSelected'));
+  const cacheKey = `${kind}:${isSelected ? 1 : 0}:${name}`;
+  const cached = zoneStyleCache.get(cacheKey);
+  if (cached) return cached;
 
-  const palette: Record<string, { fill: string; stroke: string; text: string }> = {
-    security: {
-      fill: 'rgba(245, 158, 11, 0.12)',
-      stroke: '#f59e0b',
-      text: '#fde68a',
-    },
-    exploration: {
-      fill: 'rgba(6, 182, 212, 0.12)',
-      stroke: '#06b6d4',
-      text: '#a5f3fc',
-    },
-    logistics: {
-      fill: 'rgba(16, 185, 129, 0.12)',
-      stroke: '#10b981',
-      text: '#a7f3d0',
-    },
-  };
-  const colors = palette[kind] ?? palette.security;
-
-  return new Style({
+  const colors = ZONE_PALETTE[kind] ?? ZONE_PALETTE.security;
+  const style = new Style({
     fill: new Fill({ color: colors.fill }),
     stroke: new Stroke({
       color: isSelected ? '#ffffff' : colors.stroke,
@@ -401,16 +493,21 @@ export function styleOperationalZoneFeature(feature: FeatureLike): Style {
       text: name,
       font: `600 10px ${SANS_FONT}`,
       fill: new Fill({ color: colors.text }),
-      stroke: new Stroke({ color: '#0b1220', width: 2.6 }),
+      stroke: TEXT_HALO_STD,
       overflow: true,
     }),
     zIndex: 50,
   });
+  return setBoundedCache(zoneStyleCache, cacheKey, style);
 }
 
 export function styleOperationalRouteFeature(feature: FeatureLike): Style[] {
   const purpose = String(feature.get('routePurpose') ?? 'logistics');
   const isSelected = Boolean(feature.get('isSelected'));
+  const cacheKey = `${purpose}:${isSelected ? 1 : 0}`;
+  const cached = routeStyleCache.get(cacheKey);
+  if (cached) return cached;
+
   const color =
     purpose === 'logistics'
       ? '#10b981'
@@ -418,7 +515,7 @@ export function styleOperationalRouteFeature(feature: FeatureLike): Style[] {
         ? '#f59e0b'
         : '#06b6d4';
 
-  return [
+  const styles = [
     new Style({
       stroke: new Stroke({
         color: '#0b1220',
@@ -439,13 +536,23 @@ export function styleOperationalRouteFeature(feature: FeatureLike): Style[] {
       zIndex: 61,
     }),
   ];
+  return setBoundedCache(routeStyleCache, cacheKey, styles);
 }
+
+const UNIT_BG_FILL = new Fill({ color: 'rgba(15, 23, 42, 0.82)' });
 
 export function styleMovingUnitFeature(feature: FeatureLike): Style {
   const kind = String(feature.get('unitKind') ?? 'supply_convoy');
   const label = String(feature.get('label') ?? '');
   const headingRad = Number(feature.get('headingRad') ?? 0);
   const isSelected = Boolean(feature.get('isSelected'));
+
+  // Quantize heading to 5-degree increments (72 buckets) to eliminate 60 Hz Style allocations
+  const olRotation = Math.PI / 2 - headingRad;
+  const rotBucket = ((Math.round((olRotation * 180) / Math.PI / 5) % 72) + 72) % 72;
+  const cacheKey = `${kind}:${isSelected ? 1 : 0}:${rotBucket}:${label}`;
+  const cached = unitStyleCache.get(cacheKey);
+  if (cached) return cached;
 
   const fillColor =
     kind === 'supply_convoy'
@@ -454,14 +561,11 @@ export function styleMovingUnitFeature(feature: FeatureLike): Style {
         ? '#06b6d4'
         : '#f59e0b';
 
-  // OpenLayers RegularShape rotation is clockwise from North (0 = up), whereas headingRad is math radians (0 = East)
-  const olRotation = Math.PI / 2 - headingRad;
-
-  return new Style({
+  const style = new Style({
     image: new RegularShape({
       points: 3,
       radius: isSelected ? 8.5 : 6.8,
-      rotation: olRotation,
+      rotation: (rotBucket * 5 * Math.PI) / 180,
       fill: new Fill({ color: fillColor }),
       stroke: new Stroke({
         color: isSelected ? '#ffffff' : '#0b1220',
@@ -472,12 +576,13 @@ export function styleMovingUnitFeature(feature: FeatureLike): Style {
       text: label,
       font: `600 10px ${MONO_FONT}`,
       offsetY: -13,
-      fill: new Fill({ color: '#f8fafc' }),
-      backgroundFill: new Fill({ color: 'rgba(15, 23, 42, 0.82)' }),
+      fill: TEXT_FILL_WHITE,
+      backgroundFill: UNIT_BG_FILL,
       padding: [1, 4, 1, 4],
     }),
     zIndex: 90,
   });
+  return setBoundedCache(unitStyleCache, cacheKey, style);
 }
 
 export const DESTINATION_MARKER_STYLE = new Style({

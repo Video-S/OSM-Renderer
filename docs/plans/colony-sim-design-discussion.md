@@ -1,7 +1,7 @@
 # Exploratory design — Regional colony simulation and A-Life-inspired world
 
 **Recorded:** 2026-11-26  
-**Updated:** 2026-12-12  
+**Updated:** 2026-12-13  
 **Status:** Authoritative record of this design discussion and agreed product direction; not a finalized game design or approved implementation plan. Explicit owner decisions take precedence over exploratory proposals and older notes.  
 **Related:** [Persistent regional simulation](./persistent-regional-simulation.md) (earlier proposal, originally framed around Atom Zombie Smasher).
 
@@ -36,6 +36,8 @@ Proposed responsibilities:
 Simulation data residency and fidelity must not be coupled to a client's render-tile loading, eviction or batching policy. The owner has since specified persistent real-time progression while players are disconnected (section 13.1). This assumes the server is running; server shutdown, downtime recovery and catch-up semantics remain undecided.
 
 ## 4. A-Life-inspired two-layer simulation
+
+> Historical proposal: the camera-triggered online/offline bubble described here is superseded by the observer-independent simulation direction in [section 16](#16-observer-independent-a-life-and-world-builder-boundaries--2026-12-13). The distinction between inexpensive and detailed execution remains useful, but observation must not determine authoritative outcomes.
 
 The owner suggested an A-Life-like model: a virtual regional world with detailed "online" simulation instantiated in a local bubble around a player's presence (represented by their camera), and a regional view that displays simplified information from the "offline" model.
 
@@ -76,6 +78,8 @@ OSM's available tags and footprints do not establish reliable building capacitie
 
 ## 6. Rendering implications and the unresolved navigation requirement
 
+> Historical discussion: references below to activation of local simulation on camera arrival are superseded by section 16. Client preparation may request geographic assets and authorized state, not change how the authoritative world evolves.
+
 The project began with a detailed real-world map renderer, but the new game concept does not necessarily require identical geographic geometry at all zoom levels.
 
 The owner explicitly questions how smooth and granular map navigation needs to be. Three operational scales were discussed:
@@ -112,6 +116,8 @@ This preserves the usefulness of existing asynchronous preparation, cache manage
 
 ### 6.2 Resource headroom and static asset distribution
 
+> Historical planning: the owner subsequently decided to cancel TKT-045 and TKT-046 rather than pursue speculative headroom or asset-distribution work. See section 16.5.
+
 The owner agreed that renderer resource headroom and geographic asset distribution deserve architectural attention before relying on a minimal gameplay prototype, which may not represent the eventual product's workload.
 
 A future renderer should reserve meaningful CPU, GPU and memory capacity for agents, animations, construction, UI and other gameplay workloads. Evaluate representative synthetic workloads without requiring finalized gameplay mechanics. No numerical headroom targets have been selected.
@@ -129,6 +135,8 @@ The existing pipeline remains useful as a reference and local-rendering foundati
 The discussion suggests reviewing game requirements before another major rendering redesign. If regional visual fidelity is not needed, a deliberately simpler strategic representation may be a better fit than streaming the same geometry at multiple batch sizes. Keep existing renderer correctness and performance work valuable and reusable.
 
 ## 8. Open questions for a future design session
+
+> Earlier questions about observer-triggered bubbles and fidelity handoffs should now be interpreted in light of section 16; camera-dependent simulation activation is no longer the intended model.
 
 - Refine the planning-oriented gameplay loop and unattended operation rules; real-time 1:1 progression is now the chosen direction (section 13).
 - How detailed must local building occupation, construction and colonist behaviour be?
@@ -313,11 +321,13 @@ Illustrative observable activities include commuting, patrols, shift changes, co
 
 The requirement is broad visibility of meaningful operational execution, not a commitment to full physical simulation of every action, detailed interiors or individual resource objects. Section 10's building-interior and inventory abstractions still apply.
 
-Retain the A-Life-inspired working model: abstract execution where detailed simulation is unnecessary while preserving the underlying tasks, identities, movement progress, cargo and consequences. The local view should present coherent detailed execution when observed, and regional representations should reflect real activities rather than independent decorative animation.
+Retain the A-Life-inspired working model: abstract execution where detailed simulation is unnecessary while preserving the underlying tasks, identities, movement progress, cargo and consequences. Section 16 clarifies that this abstraction must be independent of observation. The local view should present coherent detailed execution when observed, and regional representations should reflect real activities rather than independent decorative animation.
 
 The exact split between continuous spatial simulation, graph-based progression and always-abstract activities remains to be specified. Camera observation must not itself grant an advantage or invalidate a plan. Exact equivalence of outcomes across simulation fidelities is an unresolved engineering/design problem, not an already demonstrated property.
 
 ## 14. Preliminary technical architecture readiness — 2026-12-12
+
+> Historical assessment: section 16 updates the simulation-fidelity and development-sequencing assumptions. This is not authorization for new implementation.
 
 The current requirements are sufficient to outline the architecture of the complete game around the implemented renderer. This is a working assessment from the discussion, not owner approval of a particular architecture, algorithm, stack or implementation sequence.
 
@@ -357,6 +367,8 @@ Use representative synthetic workloads and deterministic validation to establish
 This section does not supersede the scope guard in section 9. No code change, new bake, formal ADR, finalized regional rendering implementation, approved ticket or implementation authorization follows from recording this discussion.
 
 ## 15. Dual-map direction and streaming implications — 2026-12-12
+
+> TKT-042 through TKT-044 have since been accepted and closed; see [current status](../STATUS.md). The remaining optimization/distribution proposals are historical, not the next implementation steps (section 16.5).
 
 This section supersedes earlier uncertainty about the broad regional representation and the need for continuous zoom between gameplay scales. It does not choose a rendering library, tile format, tile size, numerical camera limit or implementation schedule.
 
@@ -399,3 +411,72 @@ The current hierarchy retains active detail while preparing equivalent geometry 
 - Resource headroom for gameplay, actual hardware and non-localhost asset delivery; no numerical targets have been selected.
 
 Further full-detail hierarchy optimization remains deferred. No code change, rebake, new implementation ticket or formal deprecation of ADR-0015 through ADR-0017 is authorized by this record.
+
+## 16. Observer-independent A-Life and world-builder boundaries — 2026-12-13
+
+This section records the owner's revised direction after acceptance of TKT-044 and supersedes the earlier player/camera-triggered online/offline simulation bubble (sections 4, 6, 8 and 13–14 where applicable). It is a design record, not an implementation specification or authorization to begin gameplay.
+
+### 16.1 One persistent world, independent of observation
+
+**Owner direction:** do not inspect the live/local view or use player observation to determine simulation outcomes. Agents and environmental threats exist, move, work and interact whether or not a player observes them. We do not require a STALKER-style camera-triggered online bubble in which agents come to life only near a player. The local view visualizes what is happening; it does not make it happen.
+
+- The authoritative server owns a single persistent world, including agent identities, positions or route progress, tasks, inventories, conditions, events, and threat interactions. The existing real-time 1:1 clock direction remains unchanged.
+- Renderer mounting, camera position, zoom, render tile readiness and player connection/disconnection must not change authoritative progression or outcomes. The server may publish authorized state at different presentation resolutions without changing that underlying state.
+- Distinguish rendering fidelity, simulation fidelity and player knowledge. Detailed visual access is not permission to reveal undiscovered information. Scouting and intelligence rules remain as described in section 13.3.
+- Use the cheapest simulation representation that preserves the required causal semantics. Analytical movement, event-driven activities, sparse spatial updates, and gameplay-relevant refinement are candidates. Such choices must depend on world state and gameplay requirements, not observation. A computational partition is not a render tile or a player's online bubble.
+- Visualization may interpolate motion and use cosmetic animations, but must not invent authoritative positions, interactions, deaths, resource production or threat outcomes.
+
+**Target correctness invariant:** given identical initial state, timestamped player commands, random seed and simulation configuration, outcomes should be identical regardless of camera position, renderer activity or whether either view is mounted. A headless run is therefore a first-class validation target. Deterministic event ordering and randomness, appropriate numerical tolerances where necessary, and reproducible comparisons are engineering requirements to be designed, not properties of the current implementation.
+
+### 16.2 Human agents: persistent tasks and meaningful navigation
+
+The owner wants individual agents to be able to live somewhere, travel correctly to workplaces, perform assigned work, patrol, and respond to threats without requiring observation. Agent behavior need not involve expensive general-purpose planning on every update.
+
+A candidate model is persistent agent state plus scheduled/event-driven tasks, task interruption and reassessment, on-demand routing, and spatial interactions. Illustrative daily execution: wake and satisfy needs, travel from home to a workplace, perform work and update its inventory/production, interrupt work if a threat arises, resume or reassign work when appropriate, patrol an assigned route, then return home and rest. This is not a fixed daily schedule or prescribed gameplay loop. Production and other abstract internal activities need not animate every physical action.
+
+Different systems can operate at different frequencies. Illustrative engineering options, not selected rates:
+
+| Concern | Candidate execution |
+| --- | --- |
+| Visual movement and animation | Client interpolation / render cadence |
+| Authoritative movement | Analytical progression along a valid route or periodic spatial updates (e.g. 5–20 Hz where needed) |
+| Threat detection | Spatially indexed periodic or event-triggered evaluation (e.g. 2–10 Hz where appropriate) |
+| Task selection / interruption | Events or relatively infrequent evaluation (e.g. 1 Hz) |
+| Hunger, fatigue, recovery | Periodic elapsed-time updates, potentially per simulated minute |
+| Production, consumption and logistics | Scheduled events or periodic updates with authoritative inventory changes |
+| Pathfinding and replanning | On demand, including relevant topology or threat changes |
+
+An uninterrupted journey can be represented by departure time, speed, route and progress. Spatial conflicts, changes to traversability, and threats still require authoritative handling when they occur, including offscreen. Likely expensive operations include repeated routing, nearby-threat queries, congestion/avoidance, simultaneous interactions and dynamic navigation updates. Needs, work schedules and periodic accounting are comparatively simple in principle. Hundreds or thousands of agents are reasonable engineering hypotheses to investigate, not measured capacity commitments; larger populations require actual workload evidence.
+
+### 16.3 Environmental threats and crowd movement
+
+Zombies remain a possible threat rather than a finalized game requirement. The owner favors simple individual behavior and is interested in fluid-like population movement rather than complex per-zombie planning.
+
+Candidate techniques include density/velocity or attraction fields, shared flow fields, lightweight individual particles and spatial indexing. Obstacles, barriers, navigable passages, congestion and human activity can influence movement. A field or aggregate population can be suitable when individual identity and precise position are not required by the game. If combat or another interaction requires individual positions, those positions and outcomes must be determined by the authoritative simulation, not by the renderer when a player arrives.
+
+No specific crowd algorithm, grid resolution, particle count, attraction rule, population limit, combat model, or capacity target has been selected. Whether a continuum representation preserves all required encounter semantics is an open design question. Any refinement must preserve relevant population counts, movement, causality and outcomes independent of observation.
+
+### 16.4 World builder and game as distinct responsibilities
+
+The owner is considering separate development agents/projects for the world builder and the game. The preferred conceptual direction is a well-defined public interface between independently understandable systems. Repository separation, package boundaries, language, runtime and API signatures are not decided. A single repository with separate packages is one candidate; independent repositories are another.
+
+| Responsibility | World builder / geographic SDK | Game / authoritative simulation |
+| --- | --- | --- |
+| Geographic truth | Versioned immutable source snapshot, stable feature IDs, projected coordinates, semantic data and provenance | References the same geographic identity; owns mutable gameplay state |
+| Geographic preparation | Ingestion, topology/grade separation, building/entrance and barrier information, traversability inputs, baking and validation | Uses navigation inputs and applies dynamic restrictions, routes, tasks and interaction rules |
+| Presentation | Local 3D and regional 2D, spatial picking, streaming, rendering APIs and lifecycle | Supplies authorized dynamic entities, operational overlays, player input and game-specific presentation |
+| Mutable geography | Interfaces for visual/geographic overrides and spatial queries | Authoritative construction, destruction, obstruction, inventories and persistence |
+
+The game should not need to understand OSM multipolygon reconstruction, road/railway junction geometry or tile streaming internals. The world builder should not need to implement colony economics, combat, agent AI or game-specific rules. A prospective public API could support geographic feature queries, location/coordinate conversion, spatial queries and picking, display of a geographic destination, dynamic presentation layers and geographic overrides. These are capabilities to investigate, not a finalized API.
+
+Navigation must work independently of visual mesh residency. Roads crossing in projection do not necessarily connect; bridges, tunnels, waterways, barriers and access restrictions matter. Building footprints do not establish interiors, actual entrances, occupancy or suitability for work. Missing geographic information may need explicit inference or generated data with provenance. Immutable source geography and authoritative mutable changes must remain distinct, including navigation changes due to barricades or construction.
+
+### 16.5 Development priorities and evidence boundaries
+
+TKT-044 acceptance establishes a usable dual-map lifecycle, not completion of the world builder. The owner explicitly identifies incomplete local OSM tag support, regional building representation errors, and incomplete dataset rendering as remaining concerns. World-builder completeness and correctness are the current product concerns; no claim of complete geographic coverage is warranted.
+
+The owner decided to cancel TKT-045 (local streaming simplification/gameplay headroom) and TKT-046 (versioned asset distribution/persistent caching): hypothetical gameplay workloads and speculative deployment requirements are insufficient justification for more infrastructure work. Do not interpret cancellation as authorization to begin gameplay. Existing implementations, historical benchmarks and reference modes remain valuable. Future work in those areas needs a new, demonstrated requirement and explicit authorization; ticket records/status are maintained separately.
+
+A systematic audit of ingestion, source preservation, baking, and local/regional representation by feature/tag combination is a candidate way to identify gaps. Not every tag needs a visible representation; exclusions should be deliberate, and semantic information should not be lost simply because it is not rendered. The owner will evaluate the product further before defining the next ticket.
+
+When simulation development is eventually authorized, headless correctness and representative actual workload measurements should drive design. Do not equate illustrative update rates, population estimates or crowd models with established feasibility. No new implementation, performance target, simulation bake, API refactor or repository split is authorized by this discussion.

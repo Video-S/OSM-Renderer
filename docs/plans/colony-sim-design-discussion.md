@@ -480,3 +480,67 @@ The owner decided to cancel TKT-045 (local streaming simplification/gameplay hea
 A systematic audit of ingestion, source preservation, baking, and local/regional representation by feature/tag combination is a candidate way to identify gaps. Not every tag needs a visible representation; exclusions should be deliberate, and semantic information should not be lost simply because it is not rendered. The owner will evaluate the product further before defining the next ticket.
 
 When simulation development is eventually authorized, headless correctness and representative actual workload measurements should drive design. Do not equate illustrative update rates, population estimates or crowd models with established feasibility. No new implementation, performance target, simulation bake, API refactor or repository split is authorized by this discussion.
+
+## 17. World builder product boundary and unified navigation — 2026-12-13
+
+This continuation records the emerging product direction and clarifies section 16.4. The owner is positive about these ideas but explicitly does not want to settle a roadmap yet. No milestone sequence, implementation ticket, package layout, API signature or navigation algorithm is approved by this record.
+
+### 17.1 Geographic completeness and first product horizon
+
+**Owner direction:** aim to render the entire province of Overijssel, not just the current Twente mosaic. Address unsupported local-view OSM features and incorrectly represented regional buildings. The first world-builder release should provide a usable foundation for independently developed games, rather than represent the end of geographic or rendering development.
+
+The proposed coverage audit should examine what the actual source dataset contains, which feature/tag combinations survive ingestion and baking, which are represented in each view, and which are deliberately excluded. Rendering completeness is relative to explicit feature and presentation requirements; it does not require visualizing every tag identically at every scale. Both renderers should refer to consistent underlying geographic identity. Full-region baking, coverage verification and cross-shard continuity are eventual goals, not an instruction to run a bake now. Resolving systematic deficiencies before a full bake is a suggested way to avoid repeated expensive rebuilds, not an approved sequence.
+
+### 17.2 Four independent system responsibilities
+
+| System | Responsibility |
+| --- | --- |
+| Geographic data pipeline | Ingest, normalize, index and preserve OSM source information and provenance. |
+| Semantic world model | Provide stable geographic identities, features, relationships, access information, coordinates and spatial queries independently of either renderer. |
+| Navigation | Provide geographically valid routes and traversability queries, including dynamic restrictions, without requiring rendered geometry. |
+| Rendering | Present local 3D and regional 2D geography, dynamic objects, picking and visual lifecycle management. |
+
+The semantic world model supplies the common geographic foundation for navigation and rendering. These are sibling systems: neither should require the other at runtime. The game owns what happens in the world (agent behavior, task assignments, inventory, economy, authoritative changes and consequences). Shared geographic identifiers and coordinate contracts allow a game server and client to refer to the same places.
+
+**Owner direction:** public APIs are necessary, but their precise surface is not yet understood. Develop the contracts around concrete consumer requirements rather than guessing a complete SDK in advance. Independent responsibilities do not yet imply separate repositories, separately deployed services, or a specific language or package layout.
+
+### 17.3 One coherent navigation system
+
+The owner favors a GPS-like navigation capability using the existing OSM data across the entire region. Do not equate long-distance travel with an abstract/offline simulation and short-distance travel with a separate observer-triggered system.
+
+A proposed design is a unified navigation interface with complementary internal representations:
+
+- **Network-based movement:** a province-wide routable network derived from roads, pedestrian paths, cycleways, service roads and other suitable OSM connectivity. Respect actual junctions, access permissions, directionality, grade separation, bridges, tunnels and movement-mode constraints rather than connecting all intersecting lines or treating all ways as usable by every agent.
+- **Free-space movement:** routes through traversable areas such as parking lots, gardens and open terrain, around obstacles and to building access points where a mapped network alone is insufficient. This may be required anywhere along a journey, not only its final leg.
+- **Connected journeys:** a vehicle journey followed by parking/unloading, disembarking and pedestrian travel to a specific building entrance should be representable as a coherent sequence. Choosing assignments, changing transport modes and completing deliveries belong to the game; navigation provides suitable routes and transition/access information.
+
+Network routing and free-space pathfinding may use different algorithms or prepared datasets internally. The goal is interoperable navigation, not a requirement for one graph or algorithm. Movement mode, travel cost, access, endpoint reachability and explicit failure/uncertainty need consideration. Missing entrances, links or traversability information may require deliberate inference with provenance; a building centroid or an assumed straight line does not establish a valid route. Existing render-oriented infrastructure graphs are potential inputs or reusable machinery, not evidence that an authoritative pedestrian/vehicle network already exists.
+
+### 17.4 Dynamic restrictions and headless operation
+
+**Owner-confirmed requirements:** dynamic obstructions must be supported, and navigation must be usable headlessly without importing Three.js or requiring React, WebGL, a mounted renderer or loaded render tiles.
+
+Separate immutable geographic connectivity from mutable traversal state. Examples include closing a road, blocking a bridge, barricading a building entrance and constructing a wall or temporary obstacle across otherwise traversable ground. A game can supply authoritative changes; navigation should account for those changes in affected network and free-space routes, allow stale routes to be detected and replanned, and restore appropriate connectivity when a restriction is removed. Ordinary gameplay obstructions should not require rebaking the source geography. Exact representation, update/invalidation mechanisms, synchronization and route costs remain undecided.
+
+Headless route results and traversal decisions must not depend on camera position, presentation fidelity or client residency, consistent with the observer-independent simulation invariant in section 16.1. The existing viewer could eventually display route geometry, navigation connectivity and traversable surfaces as diagnostics, but such visualizations must be consumers of navigation data, not authoritative inputs.
+
+### 17.5 Example delivery game as an independent consumer
+
+The owner likes the idea of a small delivery game as a future integration example, particularly one in which delivery must reach an actual building rather than simply a nearby road. It is a candidate horizon goal, not an approved implementation or finalized game design.
+
+An illustrative end-to-end operation:
+
+1. Assign a worker a package and a specific destination building.
+2. Calculate and follow a suitable vehicle route using the regional road network.
+3. Introduce a road obstruction and verify that an affected journey can detect the restriction and find an alternative when one exists.
+4. Identify a suitable parking or unloading location connected to a valid pedestrian route.
+5. The worker leaves the vehicle and carries the package to the building's accessible entrance or designated delivery point.
+6. Record delivery completion in the authoritative game state, whether or not a player is observing the operation. Both views can visualize authorized state when requested.
+
+Additional candidates include several delivery workers, scheduled jobs and construction or temporary obstacles that affect both road and pedestrian legs. No interior simulation, vehicle physics fidelity, specific delivery mechanics or agent counts are selected.
+
+The example should exercise actual geographic queries, multimodal navigation, endpoint access, route invalidation, dynamic objects, picking and both map representations through public contracts. A useful proposed development constraint is to let an independent implementing agent build the example without editing world-builder internals; missing capabilities become explicit feature requests. The example is a real consumer of the platform rather than a synthetic performance exercise, and it does not commit the eventual colony simulation to delivery-game mechanics.
+
+### 17.6 Open decisions and scope
+
+The owner has not settled a roadmap. The above requirements and promising concepts inform future planning, but no ordering of coverage audits, rendering improvements, full-region baking, semantic extraction, navigation, API work or example development is fixed. Repository/package boundaries, data formats, algorithms, compatibility/versioning policies, API details and quantitative release criteria remain open. No existing ticket status, current implementation claim, full-region bake or gameplay authorization changes as a result of recording this discussion.

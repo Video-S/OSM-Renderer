@@ -48,13 +48,14 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 
 ## Verification
 
-- **Status:** `in_progress` — WP0–WP6 and final correction pass implemented and verified in Linux x64 sandbox (synthetic data + SwiftShader WebGL); **open owner gates**: owner re-verification of non-blocking ordinary local panning, updated 12-check real-Twente hardware benchmark (`npm run bench:dual-map`, `full_release` retained as default), and final closure sign-off.
-- **Sandbox checks (2026-12-13, post-correction pass):**
+- **Status:** `in_progress` — WP0–WP6, correction pass, and benchmark quiescence fix implemented and verified in Linux x64 sandbox (synthetic data + SwiftShader WebGL); **open owner gates**: re-run real-Twente hardware benchmark at `1920×1080` via direct `npx tsx benchmarks/dualMapLifecycleRunner.ts --flag=value` invocation (`full_release` retained as default) and final closure sign-off.
+- **Owner hardware benchmark (2026-12-13, RTX 4060 Ti, `1280×720`, pre-quiescence-fix runner):**
+  - Passed **11/12 checks** for both `full_release` and `bounded_warm_cache` (`npm run bench:dual-map --` stripped `--viewport 1920x1080` under PowerShell, falling back to `1280×720`).
+  - Sole failure: `zeroPendingTilesAfterSettledCycles` on **Cycle 4** for both policies (`8 loadedTiles`, `1 pendingTile`, `0 failedTiles`, successful geographic readiness; all other cycles `9 loaded`, `0 pending`) — traced to a benchmark-only race where visible readiness completed while a 9th preload-margin tile was still draining asynchronously.
+- **Sandbox checks (2026-12-13, post-quiescence-fix):**
   - `npm run verify:lockfile`: PASS (`lockfileVersion=3`, `7` optional parents, `69` optional entries, `11/11` `win32-x64` & `linux-x64` native checks); clean Linux x64 `npm ci --no-audit --no-fund`: PASS (`324` packages); `npm audit`: same 6 baseline advisories (not an independent security audit).
-  - `npx tsx --test src/world/DualMapNavigationAndLifecycle.test.ts`: PASS (`17/17`, covering destination-vs-streaming readiness separation, `'snapshot_mismatch'` rollback, non-zero-coercing benchmark diagnostics, geographic readiness gating, and dense urban target selection).
-  - `npx tsx --test src/world/WorkspaceUiAndSearch.test.ts`: PASS (`3/3`).
-  - `npx tsx --test src/world/RegionalVectorMap.test.ts`: PASS (`18/18`).
-  - `npm test`: `577` total (`565` passed, `9` pre-existing unrelated road/railway topology/geometry failures, `3` skipped); `0` TKT-042/043/044/workspace/tiling/streaming regressions.
-  - `npx tsx benchmarks/dualMapLifecycleRunner.ts --synthetic --cycles 4` (SwiftShader software WebGL, `1280×720`, ephemeral synthetic datasets): BOTH `full_release` and `bounded_warm_cache` PASSED `12/12` validation checks (`getTileStreamDiagnostics()` verified non-null `9/0` loaded/pending tiles on cycles and `4/0` on dense urban, `0 m` arrival error, `0` intervening tiles, ordinary `1,086.1 m` local pan kept transition overlay hidden, dense urban outgoing disposal & post-zoom-out `0` detail chunks verified, `0` external requests, `0` console/page errors; full metrics & caveats in [`docs/reports/tkt044-dual-map-navigation-and-lifecycle.md`](../docs/reports/tkt044-dual-map-navigation-and-lifecycle.md)).
-  - `npm run lint` (`tsc --noEmit`), `npm run build`, and `npm run docs:api`: PASS (`0` errors).
+  - `npx tsx --test --test-concurrency=1 src/world/DualMapNavigationAndLifecycle.test.ts src/world/WorkspaceUiAndSearch.test.ts src/world/RegionalVectorMap.test.ts`: PASS (`40/40`: `19/19` + `3/3` + `18/18`, including delayed completion, permanently stuck pending timeout, missing diagnostics mid-drain, and direct `--flag=value` CLI parsing).
+  - `npm test`: `579` total (`567` passed, `9` pre-existing unrelated road/railway topology/geometry failures, `3` skipped); `0` TKT-042/043/044/workspace/tiling/streaming regressions.
+  - `npx tsx benchmarks/dualMapLifecycleRunner.ts --synthetic --cycles=4` (SwiftShader software WebGL, `1280×720`, ephemeral synthetic datasets): BOTH `full_release` and `bounded_warm_cache` PASSED `12/12` validation checks (`full_release`: Median L→R `1,346.2 ms`, R→L `2,039.19 ms`, Median Quiescence `0.04 ms`, Peak Post-GC `89.48 MiB`; `bounded_warm_cache`: Median L→R `1,584.28 ms`, R→L `1,854.28 ms`, Median Quiescence `0.02 ms`, Peak Post-GC `89.47 MiB`).
+  - `npm run lint` (`tsc --noEmit`), `npm run build`, and `npm run docs:api`: PASS (`0` errors, `5` pre-existing warnings).
 

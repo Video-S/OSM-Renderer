@@ -85,6 +85,9 @@ import type { InspectableFeatureInfo } from '../src/types/MapFeature';
 
 export type DualMapBenchmarkPolicySelection = DualMapTransitionPolicy | 'both';
 
+export const DEFAULT_STREAMING_QUIESCENCE_TIMEOUT_MS = 10_000;
+export const DEFAULT_STREAMING_QUIESCENCE_POLL_INTERVAL_MS = 50;
+
 export interface DualMapBenchmarkCli {
   mosaicPath: string | null;
   vectorPackPath: string | null;
@@ -94,6 +97,7 @@ export interface DualMapBenchmarkCli {
   viewportWidth: number;
   viewportHeight: number;
   gpuBackend: ChromiumGpuBackend;
+  quiescenceTimeoutMs: number;
   outputJsonPath: string;
   outputMdPath: string;
 }
@@ -109,6 +113,23 @@ export interface DualMapFramePacingMeasurement {
   p50Ms: number;
   p95Ms: number;
   maxMs: number;
+}
+
+export interface StreamingQuiescenceResult {
+  quiesced: boolean;
+  timedOut: boolean;
+  diagnosticsAvailable: boolean;
+  elapsedMs: number;
+  pollCount: number;
+  initialLoadedTiles: number | null;
+  initialPendingTiles: number | null;
+  initialFailedTiles: number | null;
+  finalLoadedTiles: number | null;
+  finalPendingTiles: number | null;
+  finalFailedTiles: number | null;
+  finalGeometries: number | null;
+  finalTextures: number | null;
+  failureReason: string | null;
 }
 
 export interface DualMapCycleSample {
@@ -128,6 +149,14 @@ export interface DualMapCycleSample {
   localWebGlGeometries: number | null;
   localWebGlTextures: number | null;
   localDiagnosticsAvailable: boolean;
+  localLoadedTilesAtReadiness: number | null;
+  localPendingTilesAtReadiness: number | null;
+  localFailedTilesAtReadiness: number | null;
+  streamingQuiescenceMs: number | null;
+  streamingQuiesced: boolean;
+  streamingQuiescenceTimedOut: boolean;
+  streamingQuiescencePollCount: number;
+  streamingQuiescenceFailureReason: string | null;
   localLoadedTiles: number | null;
   localPendingTiles: number | null;
   localFailedTiles: number | null;
@@ -152,6 +181,12 @@ export interface DualMapDenseUrbanLifecycleResult {
   localRequestedTileIds: string[];
   localInterveningTileIds: string[];
   localDiagnosticsAvailable: boolean;
+  localLoadedTilesAtReadiness: number | null;
+  localPendingTilesAtReadiness: number | null;
+  localFailedTilesAtReadiness: number | null;
+  streamingQuiescenceMs: number | null;
+  streamingQuiesced: boolean;
+  streamingQuiescenceTimedOut: boolean;
   localLoadedTiles: number | null;
   localPendingTiles: number | null;
   localFailedTiles: number | null;
@@ -194,6 +229,12 @@ export interface DualMapPolicyRunResult {
     arrivalErrorMeters: number;
     readinessStatus: string;
     diagnosticsAvailable: boolean;
+    loadedTilesAtReadiness: number | null;
+    pendingTilesAtReadiness: number | null;
+    failedTilesAtReadiness: number | null;
+    streamingQuiescenceMs: number | null;
+    streamingQuiesced: boolean;
+    streamingQuiescenceTimedOut: boolean;
     loadedTiles: number | null;
     pendingTiles: number | null;
     failedTiles: number | null;
@@ -223,6 +264,9 @@ export interface DualMapPolicyRunResult {
     medianRegionalToLocalMs: number;
     p95LocalToRegionalMs: number;
     p95RegionalToLocalMs: number;
+    medianStreamingQuiescenceMs: number;
+    maxStreamingQuiescenceMs: number;
+    maxPendingTilesAtCycleReadiness: number | null;
     peakSettledJsHeapMiB: number | null;
     peakPostGcJsHeapMiB: number | null;
     firstCycleLocalPostGcMiB: number | null;
@@ -271,6 +315,7 @@ export interface DualMapBenchmarkReport {
   gpuRenderer: string | null;
   isSoftwareWebGL: boolean;
   cyclesPerPolicy: number;
+  streamingQuiescenceTimeoutMs: number;
   measurementDisclaimer: string;
   runs: DualMapPolicyRunResult[];
   comparison?: {
@@ -302,6 +347,7 @@ export function parseDualMapBenchmarkCli(
   let viewportWidth = 1280;
   let viewportHeight = 720;
   let gpuBackend: ChromiumGpuBackend = 'auto';
+  let quiescenceTimeoutMs = DEFAULT_STREAMING_QUIESCENCE_TIMEOUT_MS;
   let outputJsonPath = path.resolve(cwd, 'benchmarks/results/tkt044-dual-map-lifecycle.json');
   let outputMdPath = path.resolve(cwd, 'benchmarks/results/tkt044-dual-map-lifecycle.md');
 
@@ -363,6 +409,19 @@ export function parseDualMapBenchmarkCli(
       i = nextIdx;
       gpuBackend = parseChromiumGpuBackend(value);
     } else if (
+      arg === '--quiescence-timeout-ms' ||
+      arg.startsWith('--quiescence-timeout-ms=')
+    ) {
+      const { value, nextIdx } = nextVal(i, '--quiescence-timeout-ms');
+      i = nextIdx;
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 120_000) {
+        throw new Error(
+          `Invalid --quiescence-timeout-ms value "${value}". Expected integer 0..120000.`
+        );
+      }
+      quiescenceTimeoutMs = Math.round(parsed);
+    } else if (
       arg === '--output-json' ||
       arg.startsWith('--output-json=') ||
       arg === '--output' ||
@@ -392,6 +451,7 @@ export function parseDualMapBenchmarkCli(
     viewportWidth,
     viewportHeight,
     gpuBackend,
+    quiescenceTimeoutMs,
     outputJsonPath,
     outputMdPath,
   };
@@ -1134,6 +1194,105 @@ export function isTransitionGeographicallyReady(
   );
 }
 
+/**
+ * Polls stationary local streaming diagnostics until pending work drains (`pendingTiles === 0`)
+ * or `timeoutMs` expires. Measured separately from destination readiness latency so background
+ * preload-margin completion never inflates readiness numbers, while permanently stuck pending
+ * work still fails deterministically.
+ */
+export async function waitForStreamingQuiescence(options: {
+  readCounters: () => Promise<LocalWebGlAndStreamingCounters> | LocalWebGlAndStreamingCounters;
+  initialCounters?: LocalWebGlAndStreamingCounters;
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+  nowFn?: () => number;
+  sleepFn?: (ms: number) => Promise<void>;
+}): Promise<StreamingQuiescenceResult> {
+  const timeoutMs = Math.max(0, options.timeoutMs ?? DEFAULT_STREAMING_QUIESCENCE_TIMEOUT_MS);
+  const pollIntervalMs = Math.max(
+    1,
+    options.pollIntervalMs ?? DEFAULT_STREAMING_QUIESCENCE_POLL_INTERVAL_MS
+  );
+  const nowFn = options.nowFn ?? (() => performance.now());
+  const sleepFn =
+    options.sleepFn ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  const startMs = nowFn();
+  const initialCounters = options.initialCounters ?? (await options.readCounters());
+  let latestCounters = initialCounters;
+  let pollCount = 0;
+
+  const validateCounters = (c: LocalWebGlAndStreamingCounters): string | null => {
+    if (
+      !c.diagnosticsAvailable ||
+      c.loadedTiles === null ||
+      c.pendingTiles === null ||
+      c.failedTiles === null
+    ) {
+      return 'Local tile streaming diagnostics unavailable during streaming quiescence poll.';
+    }
+    if (c.failedTiles > 0) {
+      return `Tile streaming reported ${c.failedTiles} failed tile(s) while waiting for quiescence.`;
+    }
+    if (c.loadedTiles <= 0) {
+      return `Expected loadedTiles > 0 during stationary quiescence check (got ${c.loadedTiles}).`;
+    }
+    return null;
+  };
+
+  const buildResult = (params: {
+    quiesced: boolean;
+    timedOut: boolean;
+    failureReason: string | null;
+  }): StreamingQuiescenceResult => ({
+    quiesced: params.quiesced,
+    timedOut: params.timedOut,
+    diagnosticsAvailable: latestCounters.diagnosticsAvailable,
+    elapsedMs: Number(Math.max(0, nowFn() - startMs).toFixed(2)),
+    pollCount,
+    initialLoadedTiles: initialCounters.loadedTiles,
+    initialPendingTiles: initialCounters.pendingTiles,
+    initialFailedTiles: initialCounters.failedTiles,
+    finalLoadedTiles: latestCounters.loadedTiles,
+    finalPendingTiles: latestCounters.pendingTiles,
+    finalFailedTiles: latestCounters.failedTiles,
+    finalGeometries: latestCounters.geometries,
+    finalTextures: latestCounters.textures,
+    failureReason: params.failureReason,
+  });
+
+  const initialErr = validateCounters(initialCounters);
+  if (initialErr) {
+    return buildResult({ quiesced: false, timedOut: false, failureReason: initialErr });
+  }
+
+  if (initialCounters.pendingTiles === 0) {
+    return buildResult({ quiesced: true, timedOut: false, failureReason: null });
+  }
+
+  while (nowFn() - startMs < timeoutMs) {
+    const remainingMs = timeoutMs - (nowFn() - startMs);
+    const stepMs = Math.min(pollIntervalMs, Math.max(1, remainingMs));
+    await sleepFn(stepMs);
+    pollCount += 1;
+    latestCounters = await options.readCounters();
+
+    const stepErr = validateCounters(latestCounters);
+    if (stepErr) {
+      return buildResult({ quiesced: false, timedOut: false, failureReason: stepErr });
+    }
+    if (latestCounters.pendingTiles === 0) {
+      return buildResult({ quiesced: true, timedOut: false, failureReason: null });
+    }
+  }
+
+  return buildResult({
+    quiesced: false,
+    timedOut: true,
+    failureReason: `Timed out after ${timeoutMs} ms while waiting for ${latestCounters.pendingTiles} pending tile(s) to drain with stationary camera.`,
+  });
+}
+
 async function runSinglePolicyBenchmark(params: {
   browser: any;
   server: DualMapBenchmarkServerHandle;
@@ -1141,6 +1300,7 @@ async function runSinglePolicyBenchmark(params: {
   cycles: number;
   viewportWidth: number;
   viewportHeight: number;
+  quiescenceTimeoutMs: number;
   manifest: { metadata: TilePackMetadata; tiles: TileManifestEntry[] };
   regionalManifest: RegionalVectorMapManifest;
 }): Promise<{ run: DualMapPolicyRunResult; gpuRenderer: string | null }> {
@@ -1151,6 +1311,7 @@ async function runSinglePolicyBenchmark(params: {
     cycles,
     viewportWidth,
     viewportHeight,
+    quiescenceTimeoutMs,
     manifest,
     regionalManifest,
   } = params;
@@ -1375,6 +1536,14 @@ async function runSinglePolicyBenchmark(params: {
       }
     }
 
+    const handoffCountersAtReadiness = await readLocalWebGlAndStreamingCounters(page);
+    verifyLocalCountersValid(handoffCountersAtReadiness);
+    const handoffQuiescence = await waitForStreamingQuiescence({
+      initialCounters: handoffCountersAtReadiness,
+      readCounters: () => readLocalWebGlAndStreamingCounters(page),
+      timeoutMs: quiescenceTimeoutMs,
+      pollIntervalMs: DEFAULT_STREAMING_QUIESCENCE_POLL_INTERVAL_MS,
+    });
     const postArrivalFramePacing = await measureFramePacing(page, 45);
     const handoffCounters = await readLocalWebGlAndStreamingCounters(page);
     verifyLocalCountersValid(handoffCounters);
@@ -1463,6 +1632,14 @@ async function runSinglePolicyBenchmark(params: {
           ).toFixed(3)
         )
       : Number.POSITIVE_INFINITY;
+    const urbanCountersAtReadiness = await readLocalWebGlAndStreamingCounters(page);
+    verifyLocalCountersValid(urbanCountersAtReadiness);
+    const urbanQuiescence = await waitForStreamingQuiescence({
+      initialCounters: urbanCountersAtReadiness,
+      readCounters: () => readLocalWebGlAndStreamingCounters(page),
+      timeoutMs: quiescenceTimeoutMs,
+      pollIntervalMs: DEFAULT_STREAMING_QUIESCENCE_POLL_INTERVAL_MS,
+    });
     const urbanLocalCounters = await readLocalWebGlAndStreamingCounters(page);
     verifyLocalCountersValid(urbanLocalCounters);
     const urbanLocalHeap = await sampleHeapMiB(page, cdp);
@@ -1604,10 +1781,16 @@ async function runSinglePolicyBenchmark(params: {
       localArrivalErrorMeters: urbanArrivalErr,
       localRequestedTileIds: urbanRequestedTileIds,
       localInterveningTileIds: urbanInterveningTileIds,
-      localDiagnosticsAvailable: urbanLocalCounters.diagnosticsAvailable,
-      localLoadedTiles: urbanLocalCounters.loadedTiles,
-      localPendingTiles: urbanLocalCounters.pendingTiles,
-      localFailedTiles: urbanLocalCounters.failedTiles,
+      localDiagnosticsAvailable: urbanCountersAtReadiness.diagnosticsAvailable,
+      localLoadedTilesAtReadiness: urbanCountersAtReadiness.loadedTiles,
+      localPendingTilesAtReadiness: urbanCountersAtReadiness.pendingTiles,
+      localFailedTilesAtReadiness: urbanCountersAtReadiness.failedTiles,
+      streamingQuiescenceMs: urbanQuiescence.elapsedMs,
+      streamingQuiesced: urbanQuiescence.quiesced,
+      streamingQuiescenceTimedOut: urbanQuiescence.timedOut,
+      localLoadedTiles: urbanQuiescence.finalLoadedTiles,
+      localPendingTiles: urbanQuiescence.finalPendingTiles,
+      localFailedTiles: urbanQuiescence.finalFailedTiles,
       localWebGlGeometries: urbanLocalCounters.geometries,
       localWebGlTextures: urbanLocalCounters.textures,
       localHeap: urbanLocalHeap,
@@ -1723,12 +1906,27 @@ async function runSinglePolicyBenchmark(params: {
       const locState = await checkSingleRenderer('local');
       verifyTransitionReady(locSettled, 'local');
       const reqSnap = server.getRequestSnapshot();
-      const locCounters = await readLocalWebGlAndStreamingCounters(page);
-      verifyLocalCountersValid(locCounters);
-      if (!locCounters.diagnosticsAvailable || locCounters.pendingTiles === null || locCounters.pendingTiles > 0) {
+      const locCountersAtReadiness = await readLocalWebGlAndStreamingCounters(page);
+      verifyLocalCountersValid(locCountersAtReadiness);
+      const cycleQuiescence = await waitForStreamingQuiescence({
+        initialCounters: locCountersAtReadiness,
+        readCounters: () => readLocalWebGlAndStreamingCounters(page),
+        timeoutMs: quiescenceTimeoutMs,
+        pollIntervalMs: DEFAULT_STREAMING_QUIESCENCE_POLL_INTERVAL_MS,
+      });
+      if (
+        !cycleQuiescence.quiesced ||
+        cycleQuiescence.timedOut ||
+        !cycleQuiescence.diagnosticsAvailable ||
+        cycleQuiescence.finalPendingTiles === null ||
+        cycleQuiescence.finalPendingTiles > 0 ||
+        cycleQuiescence.finalFailedTiles !== 0
+      ) {
         zeroPendingTilesAfterSettledCycles = false;
       }
       const postLocalFramePacing = await measureFramePacing(page, 30);
+      const locCountersAfter = await readLocalWebGlAndStreamingCounters(page);
+      verifyLocalCountersValid(locCountersAfter);
       const localHeap = await sampleHeapMiB(page, cdp);
       const cam = await page.evaluate(() => window.__DUAL_MAP_HARNESS__!.getLocalCamera());
       const errM = cam
@@ -1749,12 +1947,20 @@ async function runSinglePolicyBenchmark(params: {
         transferBytes: reqSnap.totalBytes,
         regionalHeap,
         localHeap,
-        localWebGlGeometries: locCounters.geometries,
-        localWebGlTextures: locCounters.textures,
-        localDiagnosticsAvailable: locCounters.diagnosticsAvailable,
-        localLoadedTiles: locCounters.loadedTiles,
-        localPendingTiles: locCounters.pendingTiles,
-        localFailedTiles: locCounters.failedTiles,
+        localWebGlGeometries: locCountersAfter.geometries,
+        localWebGlTextures: locCountersAfter.textures,
+        localDiagnosticsAvailable: locCountersAtReadiness.diagnosticsAvailable,
+        localLoadedTilesAtReadiness: locCountersAtReadiness.loadedTiles,
+        localPendingTilesAtReadiness: locCountersAtReadiness.pendingTiles,
+        localFailedTilesAtReadiness: locCountersAtReadiness.failedTiles,
+        streamingQuiescenceMs: cycleQuiescence.elapsedMs,
+        streamingQuiesced: cycleQuiescence.quiesced,
+        streamingQuiescenceTimedOut: cycleQuiescence.timedOut,
+        streamingQuiescencePollCount: cycleQuiescence.pollCount,
+        streamingQuiescenceFailureReason: cycleQuiescence.failureReason,
+        localLoadedTiles: cycleQuiescence.finalLoadedTiles,
+        localPendingTiles: cycleQuiescence.finalPendingTiles,
+        localFailedTiles: cycleQuiescence.finalFailedTiles,
         mountedCanvasCountRegional: regState?.mountedCanvasCount ?? -1,
         mountedCanvasCountLocal: locState?.mountedCanvasCount ?? -1,
         postLocalFramePacing,
@@ -1764,6 +1970,12 @@ async function runSinglePolicyBenchmark(params: {
     const finalHarnessState = await page.evaluate(() => window.__DUAL_MAP_HARNESS__!.getState());
     const l2rStats = computeSampleStatistics(cycleSamples.map((s) => s.localToRegionalMs));
     const r2lStats = computeSampleStatistics(cycleSamples.map((s) => s.regionalToLocalMs));
+    const quiescenceStats = computeSampleStatistics(
+      cycleSamples.map((s) => s.streamingQuiescenceMs ?? 0)
+    );
+    const pendingAtReadinessValues = cycleSamples
+      .map((s) => s.localPendingTilesAtReadiness)
+      .filter((v): v is number => typeof v === 'number');
 
     const allSettledHeaps = [
       initialLocalHeap.settledJsHeapMiB,
@@ -1801,6 +2013,8 @@ async function runSinglePolicyBenchmark(params: {
       denseUrbanLifecycle.localArrivalErrorMeters < 1.0 &&
       denseUrbanLifecycle.localInterveningTileIds.length === 0 &&
       denseUrbanLifecycle.localDiagnosticsAvailable &&
+      denseUrbanLifecycle.streamingQuiesced &&
+      !denseUrbanLifecycle.streamingQuiescenceTimedOut &&
       denseUrbanLifecycle.localLoadedTiles !== null &&
       denseUrbanLifecycle.localLoadedTiles > 0 &&
       denseUrbanLifecycle.localPendingTiles === 0 &&
@@ -1869,10 +2083,16 @@ async function runSinglePolicyBenchmark(params: {
         transitionMs: handoffMs,
         arrivalErrorMeters,
         readinessStatus: handoffState.readinessStatus,
-        diagnosticsAvailable: handoffCounters.diagnosticsAvailable,
-        loadedTiles: handoffCounters.loadedTiles,
-        pendingTiles: handoffCounters.pendingTiles,
-        failedTiles: handoffCounters.failedTiles,
+        diagnosticsAvailable: handoffCountersAtReadiness.diagnosticsAvailable,
+        loadedTilesAtReadiness: handoffCountersAtReadiness.loadedTiles,
+        pendingTilesAtReadiness: handoffCountersAtReadiness.pendingTiles,
+        failedTilesAtReadiness: handoffCountersAtReadiness.failedTiles,
+        streamingQuiescenceMs: handoffQuiescence.elapsedMs,
+        streamingQuiesced: handoffQuiescence.quiesced,
+        streamingQuiescenceTimedOut: handoffQuiescence.timedOut,
+        loadedTiles: handoffQuiescence.finalLoadedTiles,
+        pendingTiles: handoffQuiescence.finalPendingTiles,
+        failedTiles: handoffQuiescence.finalFailedTiles,
         requestedTileIds,
         interveningTileIds,
         interveningTileCount: interveningTileIds.length,
@@ -1899,6 +2119,10 @@ async function runSinglePolicyBenchmark(params: {
         medianRegionalToLocalMs: Number(r2lStats.median.toFixed(2)),
         p95LocalToRegionalMs: Number(l2rStats.p95.toFixed(2)),
         p95RegionalToLocalMs: Number(r2lStats.p95.toFixed(2)),
+        medianStreamingQuiescenceMs: Number(quiescenceStats.median.toFixed(2)),
+        maxStreamingQuiescenceMs: Number(quiescenceStats.max.toFixed(2)),
+        maxPendingTilesAtCycleReadiness:
+          pendingAtReadinessValues.length > 0 ? Math.max(...pendingAtReadinessValues) : null,
         peakSettledJsHeapMiB: allSettledHeaps.length > 0 ? Math.max(...allSettledHeaps) : null,
         peakPostGcJsHeapMiB: allPostGcHeaps.length > 0 ? Math.max(...allPostGcHeaps) : null,
         firstCycleLocalPostGcMiB: firstLocalGc,
@@ -1954,6 +2178,7 @@ export function renderDualMapBenchmarkMarkdown(report: DualMapBenchmarkReport): 
   lines.push(`- **Viewport:** ${report.viewport.width} × ${report.viewport.height}`);
   lines.push(`- **WebGL Renderer:** ${report.gpuRenderer ?? 'unknown'} (${report.isSoftwareWebGL ? 'software WebGL' : 'hardware WebGL'})`);
   lines.push(`- **Cycles per Policy:** ${report.cyclesPerPolicy}`);
+  lines.push(`- **Streaming Quiescence Timeout:** ${report.streamingQuiescenceTimeoutMs} ms`);
   lines.push('');
   lines.push(`> **Measurement boundary:** ${report.measurementDisclaimer}`);
   lines.push('');
@@ -1961,12 +2186,12 @@ export function renderDualMapBenchmarkMarkdown(report: DualMapBenchmarkReport): 
   lines.push('## Summary by Transition Policy');
   lines.push('');
   lines.push(
-    '| Policy | Valid | Init Local (ms) | Median L→R (ms) | Median R→L (ms) | Distant Handoff (ms) | Intervening Tiles | Peak Post-GC JS Heap (MiB) | Steady-State Local Post-GC Drift (MiB) | Avg Cycle Transfer (KiB) |'
+    '| Policy | Valid | Init Local (ms) | Median L→R (ms) | Median R→L (ms) | Median Quiescence (ms) | Distant Handoff (ms) | Intervening Tiles | Peak Post-GC JS Heap (MiB) | Steady-State Local Post-GC Drift (MiB) | Avg Cycle Transfer (KiB) |'
   );
-  lines.push('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|');
+  lines.push('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
   for (const r of report.runs) {
     lines.push(
-      `| \`${r.policy}\` | ${r.validation.passed ? 'PASS' : 'FAIL'} | ${r.initialLocalStartupMs} | ${r.summary.medianLocalToRegionalMs} | ${r.summary.medianRegionalToLocalMs} | ${r.distantHandoff.transitionMs} | ${r.distantHandoff.interveningTileCount} | ${formatMdNullable(r.summary.peakPostGcJsHeapMiB)} | ${formatMdNullable(r.summary.steadyStateLocalPostGcDriftMiB)} | ${(r.summary.avgTransferBytesPerCycle / 1024).toFixed(1)} |`
+      `| \`${r.policy}\` | ${r.validation.passed ? 'PASS' : 'FAIL'} | ${r.initialLocalStartupMs} | ${r.summary.medianLocalToRegionalMs} | ${r.summary.medianRegionalToLocalMs} | ${r.summary.medianStreamingQuiescenceMs} | ${r.distantHandoff.transitionMs} | ${r.distantHandoff.interveningTileCount} | ${formatMdNullable(r.summary.peakPostGcJsHeapMiB)} | ${formatMdNullable(r.summary.steadyStateLocalPostGcDriftMiB)} | ${(r.summary.avgTransferBytesPerCycle / 1024).toFixed(1)} |`
     );
   }
   lines.push('');
@@ -1990,10 +2215,10 @@ export function renderDualMapBenchmarkMarkdown(report: DualMapBenchmarkReport): 
     lines.push(`## Detailed Results — \`${r.policy}\``);
     lines.push('');
     lines.push(
-      `- **Distant destination handoff:** \`${r.distantHandoff.destinationTileId}\` (${r.distantHandoff.distanceMeters} m from origin), status \`${r.distantHandoff.readinessStatus}\`, error ${r.distantHandoff.arrivalErrorMeters} m, loaded/pending tiles: ${formatMdNullable(r.distantHandoff.loadedTiles)}/${formatMdNullable(r.distantHandoff.pendingTiles)}, requested ${r.distantHandoff.requestedTileIds.length} tiles, intervening tiles: ${r.distantHandoff.interveningTileCount}, post-arrival frame P95: ${r.distantHandoff.postArrivalFramePacing.p95Ms} ms.`
+      `- **Distant destination handoff:** \`${r.distantHandoff.destinationTileId}\` (${r.distantHandoff.distanceMeters} m from origin), status \`${r.distantHandoff.readinessStatus}\`, error ${r.distantHandoff.arrivalErrorMeters} m, tiles at readiness: ${formatMdNullable(r.distantHandoff.loadedTilesAtReadiness)}/${formatMdNullable(r.distantHandoff.pendingTilesAtReadiness)}, quiescence: ${formatMdNullable(r.distantHandoff.streamingQuiescenceMs, ' ms')} (final ${formatMdNullable(r.distantHandoff.loadedTiles)}/${formatMdNullable(r.distantHandoff.pendingTiles)}, quiesced=${r.distantHandoff.streamingQuiesced}), requested ${r.distantHandoff.requestedTileIds.length} tiles, intervening tiles: ${r.distantHandoff.interveningTileCount}, post-arrival frame P95: ${r.distantHandoff.postArrivalFramePacing.p95Ms} ms.`
     );
     lines.push(
-      `- **Dense urban regional-to-local lifecycle:** chunk \`${r.denseUrbanLifecycle.chunkKey}\` (${r.denseUrbanLifecycle.chunkFeatureCount} detail features) -> \`${r.denseUrbanLifecycle.destinationTileId}\`; regional urban zoom loaded ${r.denseUrbanLifecycle.urbanRegionalLoadedDetailChunks} detail chunk(s) (${r.denseUrbanLifecycle.urbanRegionalLoadedFeatures} features, post-GC ${formatMdNullable(r.denseUrbanLifecycle.urbanRegionalHeap.diagnosticPostGcJsHeapMiB, ' MiB')}); R→L ${r.denseUrbanLifecycle.regionalToLocalMs} ms (status \`${r.denseUrbanLifecycle.localReadinessStatus}\`, err ${r.denseUrbanLifecycle.localArrivalErrorMeters} m, loaded/pending ${formatMdNullable(r.denseUrbanLifecycle.localLoadedTiles)}/${formatMdNullable(r.denseUrbanLifecycle.localPendingTiles)}, intervening ${r.denseUrbanLifecycle.localInterveningTileIds.length}, regional disposed: ${r.denseUrbanLifecycle.outgoingRegionalDisposedInLocal}); ordinary local pan ${r.denseUrbanLifecycle.ordinaryPanDistanceMeters} m (overlay shown: ${r.denseUrbanLifecycle.ordinaryPanOverlayShown}, status \`${r.denseUrbanLifecycle.ordinaryPanReadinessAfter}\`); L→R ${r.denseUrbanLifecycle.localToRegionalMs} ms (local disposed: ${r.denseUrbanLifecycle.outgoingLocalDisposedInRegional}); post-zoom-out detail chunks remaining: ${r.denseUrbanLifecycle.postZoomOutDetailChunkCount} (post-GC ${formatMdNullable(r.denseUrbanLifecycle.postZoomOutRegionalHeap.diagnosticPostGcJsHeapMiB, ' MiB')}).`
+      `- **Dense urban regional-to-local lifecycle:** chunk \`${r.denseUrbanLifecycle.chunkKey}\` (${r.denseUrbanLifecycle.chunkFeatureCount} detail features) -> \`${r.denseUrbanLifecycle.destinationTileId}\`; regional urban zoom loaded ${r.denseUrbanLifecycle.urbanRegionalLoadedDetailChunks} detail chunk(s) (${r.denseUrbanLifecycle.urbanRegionalLoadedFeatures} features, post-GC ${formatMdNullable(r.denseUrbanLifecycle.urbanRegionalHeap.diagnosticPostGcJsHeapMiB, ' MiB')}); R→L ${r.denseUrbanLifecycle.regionalToLocalMs} ms (status \`${r.denseUrbanLifecycle.localReadinessStatus}\`, err ${r.denseUrbanLifecycle.localArrivalErrorMeters} m, at readiness ${formatMdNullable(r.denseUrbanLifecycle.localLoadedTilesAtReadiness)}/${formatMdNullable(r.denseUrbanLifecycle.localPendingTilesAtReadiness)}, quiescence ${formatMdNullable(r.denseUrbanLifecycle.streamingQuiescenceMs, ' ms')} -> ${formatMdNullable(r.denseUrbanLifecycle.localLoadedTiles)}/${formatMdNullable(r.denseUrbanLifecycle.localPendingTiles)}, intervening ${r.denseUrbanLifecycle.localInterveningTileIds.length}, regional disposed: ${r.denseUrbanLifecycle.outgoingRegionalDisposedInLocal}); ordinary local pan ${r.denseUrbanLifecycle.ordinaryPanDistanceMeters} m (overlay shown: ${r.denseUrbanLifecycle.ordinaryPanOverlayShown}, status \`${r.denseUrbanLifecycle.ordinaryPanReadinessAfter}\`); L→R ${r.denseUrbanLifecycle.localToRegionalMs} ms (local disposed: ${r.denseUrbanLifecycle.outgoingLocalDisposedInRegional}); post-zoom-out detail chunks remaining: ${r.denseUrbanLifecycle.postZoomOutDetailChunkCount} (post-GC ${formatMdNullable(r.denseUrbanLifecycle.postZoomOutRegionalHeap.diagnosticPostGcJsHeapMiB, ' MiB')}).`
     );
     lines.push(
       `- **Rapid toggle / cancellation:** final mode \`${r.rapidToggleCancellation.finalMode}\`, status \`${r.rapidToggleCancellation.finalStatus}\`, error ${r.rapidToggleCancellation.arrivalErrorMeters} m, cancelled transitions recorded: ${r.rapidToggleCancellation.cancelledHistoryEntries}, settled in ${r.rapidToggleCancellation.settleMs} ms.`
@@ -2006,12 +2231,12 @@ export function renderDualMapBenchmarkMarkdown(report: DualMapBenchmarkReport): 
     }
     lines.push('');
     lines.push(
-      '| Cycle | Dest Tile | Readiness (R/L) | L→R (ms) | R→L (ms) | Err (m) | Local Tiles (Loaded/Pend) | Local Req | Transfer (KiB) | Reg Post-GC (MiB) | Local Post-GC (MiB) | WebGL Geom/Tex | Post-Local P95 (ms) |'
+      '| Cycle | Dest Tile | Readiness (R/L) | L→R (ms) | R→L (ms) | Err (m) | Readiness Tiles (L/P) | Quiescence (ms) | Final Tiles (L/P) | Local Req | Transfer (KiB) | Reg Post-GC (MiB) | Local Post-GC (MiB) | WebGL Geom/Tex | Post-Local P95 (ms) |'
     );
-    lines.push('|---:|---|---|---:|---:|---:|---|---:|---:|---:|---:|---|---:|');
+    lines.push('|---:|---|---|---:|---:|---:|---|---:|---|---:|---:|---:|---:|---|---:|');
     for (const c of r.cycles) {
       lines.push(
-        `| ${c.cycleIndex} | \`${c.destinationTileId}\` | ${c.regionalReadinessStatus}/${c.localReadinessStatus} | ${c.localToRegionalMs} | ${c.regionalToLocalMs} | ${c.arrivalErrorMeters} | ${formatMdNullable(c.localLoadedTiles)}/${formatMdNullable(c.localPendingTiles)} | ${c.localTileRequests} | ${(c.transferBytes / 1024).toFixed(1)} | ${formatMdNullable(c.regionalHeap.diagnosticPostGcJsHeapMiB)} | ${formatMdNullable(c.localHeap.diagnosticPostGcJsHeapMiB)} | ${formatMdNullable(c.localWebGlGeometries)}/${formatMdNullable(c.localWebGlTextures)} | ${c.postLocalFramePacing.p95Ms} |`
+        `| ${c.cycleIndex} | \`${c.destinationTileId}\` | ${c.regionalReadinessStatus}/${c.localReadinessStatus} | ${c.localToRegionalMs} | ${c.regionalToLocalMs} | ${c.arrivalErrorMeters} | ${formatMdNullable(c.localLoadedTilesAtReadiness)}/${formatMdNullable(c.localPendingTilesAtReadiness)} | ${formatMdNullable(c.streamingQuiescenceMs)}${c.streamingQuiescenceTimedOut ? ' (TIMEOUT)' : ''} | ${formatMdNullable(c.localLoadedTiles)}/${formatMdNullable(c.localPendingTiles)} | ${c.localTileRequests} | ${(c.transferBytes / 1024).toFixed(1)} | ${formatMdNullable(c.regionalHeap.diagnosticPostGcJsHeapMiB)} | ${formatMdNullable(c.localHeap.diagnosticPostGcJsHeapMiB)} | ${formatMdNullable(c.localWebGlGeometries)}/${formatMdNullable(c.localWebGlTextures)} | ${c.postLocalFramePacing.p95Ms} |`
       );
     }
     lines.push('');
@@ -2116,6 +2341,7 @@ export async function runDualMapLifecycleBenchmark(
         cycles: cli.cycles,
         viewportWidth: cli.viewportWidth,
         viewportHeight: cli.viewportHeight,
+        quiescenceTimeoutMs: cli.quiescenceTimeoutMs,
         manifest,
         regionalManifest,
       });
@@ -2165,6 +2391,7 @@ export async function runDualMapLifecycleBenchmark(
       gpuRenderer: detectedGpuRenderer,
       isSoftwareWebGL: isSoftwareWebGLRenderer(detectedGpuRenderer ?? ''),
       cyclesPerPolicy: cli.cycles,
+      streamingQuiescenceTimeoutMs: cli.quiescenceTimeoutMs,
       measurementDisclaimer:
         'Chromium JS heap (settled and diagnostic post-GC via CDP HeapProfiler.collectGarbage) and WebGL gl.info counters measure JavaScript object retention and tracked Three.js allocations only. They do NOT establish total OS browser process or GPU driver memory release.',
       runs,

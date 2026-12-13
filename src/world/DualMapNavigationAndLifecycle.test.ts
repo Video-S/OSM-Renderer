@@ -56,6 +56,8 @@ import {
   parseDualMapBenchmarkCli,
   parseLocalStreamingDiagnosticsSnapshot,
   selectDenseUrbanDestination,
+  waitForStreamingQuiescence,
+  type LocalWebGlAndStreamingCounters,
 } from '../../benchmarks/dualMapLifecycleRunner';
 
 function makeBoxGeometryData(
@@ -1569,6 +1571,149 @@ describe('TKT-044 — Dual-Map Navigation and Resource Lifecycle', () => {
     assert.throws(
       () => selectDenseUrbanDestination(manifest, disjointManifest),
       /overlaps/i
+    );
+  });
+
+  test('18. Streaming quiescence polling separates delayed background completion from readiness and fails on stuck pending tiles', async () => {
+    const makeCounters = (
+      loadedTiles: number,
+      pendingTiles: number,
+      failedTiles = 0
+    ): LocalWebGlAndStreamingCounters => ({
+      diagnosticsAvailable: true,
+      geometries: loadedTiles * 4,
+      textures: 1,
+      loadedTiles,
+      pendingTiles,
+      failedTiles,
+      activeTileGeometries: loadedTiles * 3,
+      tileCpuGeometryBytes: loadedTiles * 1024,
+    });
+
+    // 18a. Already quiescent at destination readiness -> 0 polls, 0 ms
+    let clock = 1000;
+    const qImmediate = await waitForStreamingQuiescence({
+      initialCounters: makeCounters(9, 0),
+      readCounters: () => makeCounters(9, 0),
+      timeoutMs: 1000,
+      pollIntervalMs: 50,
+      nowFn: () => clock,
+      sleepFn: async (ms) => {
+        clock += ms;
+      },
+    });
+    assert.equal(qImmediate.quiesced, true);
+    assert.equal(qImmediate.timedOut, false);
+    assert.equal(qImmediate.pollCount, 0);
+    assert.equal(qImmediate.elapsedMs, 0);
+    assert.equal(qImmediate.initialLoadedTiles, 8 + 1);
+    assert.equal(qImmediate.initialPendingTiles, 0);
+    assert.equal(qImmediate.finalPendingTiles, 0);
+
+    // 18b. Delayed completion (cycle-4 pattern: 8 loaded, 1 pending preload tile -> drains to 9/0 after 3 polls / 150 ms)
+    clock = 2000;
+    const delayedSequence: LocalWebGlAndStreamingCounters[] = [
+      makeCounters(8, 1),
+      makeCounters(8, 1),
+      makeCounters(9, 0),
+    ];
+    let seqIdx = 0;
+    const qDelayed = await waitForStreamingQuiescence({
+      initialCounters: makeCounters(8, 1),
+      readCounters: () => delayedSequence[Math.min(seqIdx++, delayedSequence.length - 1)],
+      timeoutMs: 1000,
+      pollIntervalMs: 50,
+      nowFn: () => clock,
+      sleepFn: async (ms) => {
+        clock += ms;
+      },
+    });
+    assert.equal(qDelayed.quiesced, true);
+    assert.equal(qDelayed.timedOut, false);
+    assert.equal(qDelayed.pollCount, 3);
+    assert.equal(qDelayed.elapsedMs, 150);
+    assert.equal(qDelayed.initialLoadedTiles, 8);
+    assert.equal(qDelayed.initialPendingTiles, 1);
+    assert.equal(qDelayed.finalLoadedTiles, 9);
+    assert.equal(qDelayed.finalPendingTiles, 0);
+    assert.equal(qDelayed.failureReason, null);
+
+    // 18c. Permanently stuck pending tile work -> fails deterministically after timeout
+    clock = 5000;
+    const qStuck = await waitForStreamingQuiescence({
+      initialCounters: makeCounters(8, 1),
+      readCounters: () => makeCounters(8, 1),
+      timeoutMs: 250,
+      pollIntervalMs: 50,
+      nowFn: () => clock,
+      sleepFn: async (ms) => {
+        clock += ms;
+      },
+    });
+    assert.equal(qStuck.quiesced, false);
+    assert.equal(qStuck.timedOut, true);
+    assert.equal(qStuck.pollCount, 5);
+    assert.equal(qStuck.elapsedMs, 250);
+    assert.equal(qStuck.initialPendingTiles, 1);
+    assert.equal(qStuck.finalPendingTiles, 1);
+    assert.match(qStuck.failureReason ?? '', /timed out/i);
+
+    // 18d. Missing diagnostics or failed tiles fail immediately without timeout waiting
+    clock = 7000;
+    const qMissing = await waitForStreamingQuiescence({
+      initialCounters: parseLocalStreamingDiagnosticsSnapshot(null, null),
+      readCounters: () => parseLocalStreamingDiagnosticsSnapshot(null, null),
+      timeoutMs: 500,
+      pollIntervalMs: 50,
+      nowFn: () => clock,
+      sleepFn: async (ms) => {
+        clock += ms;
+      },
+    });
+    assert.equal(qMissing.quiesced, false);
+    assert.equal(qMissing.timedOut, false);
+    assert.equal(qMissing.diagnosticsAvailable, false);
+    assert.equal(qMissing.finalPendingTiles, null);
+
+    const qFailedMidDrain = await waitForStreamingQuiescence({
+      initialCounters: makeCounters(8, 1, 0),
+      readCounters: () => makeCounters(8, 0, 1),
+      timeoutMs: 500,
+      pollIntervalMs: 50,
+      nowFn: () => clock,
+      sleepFn: async (ms) => {
+        clock += ms;
+      },
+    });
+    assert.equal(qFailedMidDrain.quiesced, false);
+    assert.equal(qFailedMidDrain.timedOut, false);
+    assert.equal(qFailedMidDrain.finalFailedTiles, 1);
+    assert.match(qFailedMidDrain.failureReason ?? '', /failed tile/i);
+  });
+
+  test('19. Benchmark CLI parses direct npx tsx --flag=value PowerShell invocations including viewport and quiescence timeout', () => {
+    const cli = parseDualMapBenchmarkCli(
+      [
+        '--mosaic=data/osm/twente-full-1024m-foliage-fix/mosaic.json',
+        '--vector-pack=data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite',
+        '--policy=full_release',
+        '--cycles=6',
+        '--viewport=1920x1080',
+        '--quiescence-timeout-ms=12000',
+        '--output-json=benchmarks/results/owner-tkt044-correction-full-release.json',
+        '--output-md=benchmarks/results/owner-tkt044-correction-full-release.md',
+      ],
+      {},
+      '/workspace'
+    );
+    assert.equal(cli.policySelection, 'full_release');
+    assert.equal(cli.cycles, 6);
+    assert.equal(cli.viewportWidth, 1920);
+    assert.equal(cli.viewportHeight, 1080);
+    assert.equal(cli.quiescenceTimeoutMs, 12_000);
+    assert.equal(
+      cli.outputJsonPath,
+      path.resolve('/workspace', 'benchmarks/results/owner-tkt044-correction-full-release.json')
     );
   });
 });

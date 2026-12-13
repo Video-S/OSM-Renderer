@@ -11,7 +11,13 @@ import {
   geoToUtm32N,
   utm32NToGeo,
 } from '../tiling/RegionalProjection';
-import type { RegionalVectorFeature } from './RegionalVectorMapContract';
+import {
+  RVMAP_FORMAT_ID,
+  RVMAP_SCHEMA_VERSION,
+  type EncodedRegionalVectorLayerPayload,
+  type RegionalOsmElementType,
+  type RegionalVectorFeature,
+} from './RegionalVectorMapContract';
 
 let registered = false;
 
@@ -48,8 +54,30 @@ export function ensureUtm32NOlProjection(): Projection {
 }
 
 /**
+ * Parses stable OSM entity type and numeric ID from an `RVMAP1` feature ID
+ * (e.g. `osm:way:12345`, `osm:relation:67890:outer:1`, `osm:node:42`).
+ */
+export function parseOsmIdentityFromFeatureId(featureId: string): {
+  osmType: RegionalOsmElementType;
+  osmId: number;
+} {
+  const match = /^osm:(node|way|relation|synthetic):(\d+)/.exec(featureId);
+  if (match) {
+    return {
+      osmType: match[1] as RegionalOsmElementType,
+      osmId: Number(match[2]),
+    };
+  }
+  return { osmType: 'way', osmId: 0 };
+}
+
+/**
  * Converts a decoded `RVMAP1` `RegionalVectorFeature` (already in EPSG:25832 UTM meters)
  * into an OpenLayers `Feature` while preserving stable OSM identity and provenance metadata.
+ *
+ * Retained for deterministic tests and the `v12_baseline` comparison mode. Production runtime
+ * decoding prefers `decodeEncodedPayloadToOlFeatures(..., { compact: true })` to avoid
+ * intermediate nested coordinate arrays and redundant per-feature property objects.
  */
 export function regionalFeatureToOlFeature(
   feat: RegionalVectorFeature
@@ -84,4 +112,197 @@ export function regionalFeatureToOlFeature(
     nonAuthoritativeDisplayGeometry: true,
   });
   return olFeature;
+}
+
+export interface DecodedOlLayerPayload {
+  features: Feature<Geometry>[];
+  featureCount: number;
+  vertexCount: number;
+}
+
+function decodeDeltaRingIntoFlat(
+  delta: readonly number[],
+  originEasting: number,
+  originNorthing: number,
+  invScale: number,
+  target: number[],
+  offset: number
+): number {
+  let px = 0;
+  let py = 0;
+  let writeIdx = offset;
+  const len = delta.length - (delta.length & 1);
+  for (let i = 0; i < len; i += 2) {
+    px += delta[i];
+    py += delta[i + 1];
+    target[writeIdx++] = originEasting + px * invScale;
+    target[writeIdx++] = originNorthing + py * invScale;
+  }
+  return writeIdx;
+}
+
+function decodeOsmTypeShort(code: 'n' | 'w' | 'r' | 's'): RegionalOsmElementType {
+  if (code === 'n') return 'node';
+  if (code === 'w') return 'way';
+  if (code === 'r') return 'relation';
+  return 'synthetic';
+}
+
+/**
+ * Decodes an encoded `RVMAP1` v1.2.0 layer or spatial chunk payload directly into
+ * OpenLayers `Feature<Geometry>` instances using flat coordinate arrays (`'XY'` layout +
+ * `ends`/`endss`) without allocating intermediate `RegionalVectorFeature` objects or
+ * nested `[easting, northing]` vertex tuples.
+ *
+ * When `compact` is `true` (default):
+ * - Uses `setProperties(props, true)` (`silent = true`) to suppress hundreds of thousands
+ *   of transient OpenLayers `ObjectEvent` allocations during chunk insertion.
+ * - Omits null optional properties and derivable constants (`featureDomain`, `featureId`,
+ *   `nonAuthoritativeDisplayGeometry`, `osmType`, `osmId`, `anchorUtm`, `layerId`),
+ *   keeping only properties actively read by `RegionalMapStyles` and click inspection.
+ *   `featureId` remains stored on `feature.getId()`, `osmType`/`osmId` are parsed on
+ *   click via `parseOsmIdentityFromFeatureId()`, and `anchorUtm` falls back to the
+ *   geometry extent center on click.
+ */
+export function decodeEncodedPayloadToOlFeatures(
+  payload: EncodedRegionalVectorLayerPayload,
+  options?: { compact?: boolean }
+): DecodedOlLayerPayload {
+  if (
+    !payload ||
+    payload.format !== RVMAP_FORMAT_ID ||
+    payload.schemaVersion !== RVMAP_SCHEMA_VERSION ||
+    !Array.isArray(payload.features)
+  ) {
+    throw new Error(
+      `Invalid RVMAP1 layer payload (format=${String(payload?.format)}, schema=${String(payload?.schemaVersion)}).`
+    );
+  }
+  const { originEasting, originNorthing, coordScale, layerId } = payload;
+  if (!Number.isFinite(coordScale) || coordScale <= 0) {
+    throw new Error(`Invalid RVMAP1 coordScale: ${String(coordScale)}`);
+  }
+
+  const compact = options?.compact !== false;
+  const invScale = 1 / coordScale;
+  const rawFeatures = payload.features;
+  const count = rawFeatures.length;
+  const olFeatures: Feature<Geometry>[] = new Array(count);
+  let totalVertices = 0;
+
+  for (let i = 0; i < count; i++) {
+    const f = rawFeatures[i];
+    let geometry: Geometry;
+
+    if (f.gt === 'P') {
+      const arr = f.c as number[];
+      geometry = new Point([
+        originEasting + (arr[0] ?? 0) * invScale,
+        originNorthing + (arr[1] ?? 0) * invScale,
+      ]);
+      totalVertices += 1;
+    } else if (f.gt === 'L') {
+      const delta = f.c as number[];
+      const flatLen = delta.length - (delta.length & 1);
+      const flat = new Array<number>(flatLen);
+      decodeDeltaRingIntoFlat(delta, originEasting, originNorthing, invScale, flat, 0);
+      geometry = new LineString(flat, 'XY');
+      totalVertices += flatLen >> 1;
+    } else if (f.gt === 'A') {
+      const rings = f.c as number[][];
+      let totalFlatLen = 0;
+      for (let r = 0; r < rings.length; r++) {
+        totalFlatLen += rings[r].length - (rings[r].length & 1);
+      }
+      const flat = new Array<number>(totalFlatLen);
+      const ends = new Array<number>(rings.length);
+      let offset = 0;
+      for (let r = 0; r < rings.length; r++) {
+        offset = decodeDeltaRingIntoFlat(
+          rings[r],
+          originEasting,
+          originNorthing,
+          invScale,
+          flat,
+          offset
+        );
+        ends[r] = offset;
+      }
+      geometry = new Polygon(flat, 'XY', ends);
+      totalVertices += totalFlatLen >> 1;
+    } else {
+      const polys = f.c as number[][][];
+      let totalFlatLen = 0;
+      for (let p = 0; p < polys.length; p++) {
+        const rings = polys[p];
+        for (let r = 0; r < rings.length; r++) {
+          totalFlatLen += rings[r].length - (rings[r].length & 1);
+        }
+      }
+      const flat = new Array<number>(totalFlatLen);
+      const endss = new Array<number[]>(polys.length);
+      let offset = 0;
+      for (let p = 0; p < polys.length; p++) {
+        const rings = polys[p];
+        const ends = new Array<number>(rings.length);
+        for (let r = 0; r < rings.length; r++) {
+          offset = decodeDeltaRingIntoFlat(
+            rings[r],
+            originEasting,
+            originNorthing,
+            invScale,
+            flat,
+            offset
+          );
+          ends[r] = offset;
+        }
+        endss[p] = ends;
+      }
+      geometry = new MultiPolygon(flat, 'XY', endss);
+      totalVertices += totalFlatLen >> 1;
+    }
+
+    const olFeature = new Feature<Geometry>(geometry);
+    olFeature.setId(f.id);
+
+    if (compact) {
+      const props: Record<string, unknown> = { kind: f.k };
+      if (f.n) props.name = f.n;
+      if (f.ref) props.ref = f.ref;
+      if (typeof f.ar === 'number') props.areaSqMeters = f.ar;
+      if (typeof f.ln === 'number') props.lengthMeters = f.ln;
+      olFeature.setProperties(props, true);
+    } else {
+      olFeature.setProperties(
+        {
+          featureDomain: 'static_geography',
+          featureId: f.id,
+          osmType: decodeOsmTypeShort(f.ot),
+          osmId: f.oid,
+          layerId,
+          kind: f.k,
+          name: f.n ?? null,
+          ref: f.ref ?? null,
+          rank: f.rk,
+          anchorUtm: [
+            originEasting + f.a[0] * invScale,
+            originNorthing + f.a[1] * invScale,
+          ],
+          areaSqMeters: f.ar ?? null,
+          lengthMeters: f.ln ?? null,
+          tags: f.t ?? null,
+          nonAuthoritativeDisplayGeometry: true,
+        },
+        true
+      );
+    }
+
+    olFeatures[i] = olFeature;
+  }
+
+  return {
+    features: olFeatures,
+    featureCount: count,
+    vertexCount: totalVertices,
+  };
 }

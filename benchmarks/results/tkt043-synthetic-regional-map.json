@@ -1,6 +1,6 @@
 {
   "ticket": "TKT-043",
-  "generatedAtIso": "2026-12-13T15:30:06.042Z",
+  "generatedAtIso": "2026-12-13T16:24:19.283Z",
   "environment": {
     "platform": "linux",
     "arch": "x64",
@@ -10,16 +10,16 @@
       "width": 1280,
       "height": 720
     },
+    "memoryPolicy": "optimized",
     "executionContext": "synthetic_harness",
     "offlineAirGappedVerified": true,
+    "externalRequestsAttempted": [],
     "externalMapRequestsAttempted": [],
-    "externalFontOrOtherRequestsBlocked": [
-      "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
-    ],
+    "externalFontOrOtherRequestsBlocked": [],
     "pageErrors": []
   },
   "packageMetrics": {
-    "packPath": "/tmp/tkt043-rvmap-bench-cgTeYi/twente-full-synthetic.rvmap.sqlite",
+    "packPath": "/tmp/tkt043-rvmap-bench-3I3cGI/twente-full-synthetic.rvmap.sqlite",
     "schemaVersion": "1.2.0",
     "regionId": "twente-full-1024m-synthetic",
     "snapshotId": "synthetic-twente-corridor-v1",
@@ -129,66 +129,76 @@
     ]
   },
   "startup": {
-    "pageLoadToReadyMs": 3733.14,
-    "manifestLoadMs": 49.4,
-    "initialOverviewLoadMs": 91.9,
+    "pageLoadToReadyMs": 3275.92,
+    "manifestLoadMs": 40.3,
+    "initialOverviewLoadMs": 72.4,
     "overlaysEnabledAtStartup": 0,
     "overviewLayerTimings": {
       "extract_boundary": {
-        "fetchMs": 85.8,
-        "decodeMs": 0.7,
-        "convertMs": 0.3,
+        "fetchMs": 67.4,
+        "decodeMs": 0,
+        "convertMs": 0.9,
         "commitMs": 0.6,
-        "totalMs": 87.4,
+        "totalMs": 68.9,
         "featureCount": 1,
         "vertexCount": 299,
         "compressedBytes": 1951
       },
       "land_water_overview": {
-        "fetchMs": 86.5,
-        "decodeMs": 0.3,
-        "convertMs": 1,
-        "commitMs": 0.7,
-        "totalMs": 88.5,
+        "fetchMs": 67.9,
+        "decodeMs": 0,
+        "convertMs": 0.6,
+        "commitMs": 0.6,
+        "totalMs": 69.1,
         "featureCount": 19,
         "vertexCount": 95,
         "compressedBytes": 1253
       },
       "transport_primary": {
-        "fetchMs": 88.7,
-        "decodeMs": 0.1,
+        "fetchMs": 69.3,
+        "decodeMs": 0,
         "convertMs": 0.3,
-        "commitMs": 0.2,
-        "totalMs": 89.3,
+        "commitMs": 0.1,
+        "totalMs": 69.7,
         "featureCount": 10,
         "vertexCount": 46,
         "compressedBytes": 995
       },
       "settlements_major": {
-        "fetchMs": 87.8,
+        "fetchMs": 68.6,
         "decodeMs": 0,
-        "convertMs": 0.3,
-        "commitMs": 0.3,
-        "totalMs": 88.4,
+        "convertMs": 0.2,
+        "commitMs": 0.2,
+        "totalMs": 69,
         "featureCount": 13,
         "vertexCount": 13,
         "compressedBytes": 640
       }
     },
-    "jsHeapUsedMiB": 80.25
+    "jsHeapUsedMiB": 80.4,
+    "jsHeapPostGcMiB": 79.97
   },
   "memory": {
     "supported": true,
-    "postOverviewLoadMiB": 80.25,
-    "postColdDetailZoomMiB": 86.87,
-    "postContinuousPanMiB": 98.52,
-    "postOverlayStressMiB": 107.85,
-    "peakJsHeapUsedMiB": 107.85
+    "diagnosticGcSupported": true,
+    "postOverviewLoadMiB": 80.4,
+    "postOverviewPostGcMiB": 79.97,
+    "postColdDetailZoomMiB": 83.44,
+    "postColdDetailZoomPostGcMiB": 80.82,
+    "postContinuousPanMiB": 89.58,
+    "postContinuousPanPostGcMiB": 81.84,
+    "postUrbanMultiHubMiB": 84.97,
+    "postUrbanMultiHubPostGcMiB": 82.38,
+    "postZoomOutReleaseMiB": 83.53,
+    "postZoomOutReleasePostGcMiB": 81.92,
+    "postOverlayStressMiB": 89.32,
+    "postOverlayStressPostGcMiB": 83.32,
+    "peakJsHeapUsedMiB": 91.44
   },
   "coldDetailZoom": {
     "startResolutionMetersPerPx": 42,
     "endResolutionMetersPerPx": 3,
-    "totalWallMs": 1118.9,
+    "totalWallMs": 664.4,
     "layersBefore": [
       "extract_boundary",
       "land_water_overview",
@@ -218,115 +228,128 @@
         "totalAvailableChunks": 6,
         "loadedChunkCount": 1,
         "loadingChunkCount": 0,
+        "queuedChunkCount": 0,
         "failedChunkCount": 0,
         "evictedChunkCount": 0,
+        "inactiveReleaseCount": 0,
+        "reloadedChunkCount": 0,
+        "staleChunksAbortedCount": 0,
+        "staleChunksSkippedCount": 0,
         "activeFeatureCount": 94,
         "activeCompressedBytes": 1892,
-        "maxLoadedChunksBudget": 16
+        "activeEstimatedBytes": 78960,
+        "peakLoadedChunkCount": 1,
+        "peakActiveFeatureCount": 94,
+        "peakEstimatedBytes": 78960,
+        "maxLoadedChunksBudget": 10,
+        "maxLoadedFeaturesBudget": 45000,
+        "maxEstimatedBytesBudget": 50331648,
+        "inactiveReleasePending": false,
+        "lastReloadTotalMs": null
       }
     },
     "failedLayers": [],
     "rafFramePacing": {
-      "sampleCount": 40,
-      "avgMs": 27.91,
-      "p50Ms": 33.3,
-      "p95Ms": 33.4,
-      "p99Ms": 53.71,
+      "sampleCount": 20,
+      "avgMs": 33.34,
+      "p50Ms": 33.35,
+      "p95Ms": 50.93,
+      "p99Ms": 63.55,
       "maxMs": 66.7,
-      "framesOver16_7ms": 25,
-      "framesOver33_3ms": 11
+      "framesOver16_7ms": 14,
+      "framesOver33_3ms": 10
     },
     "asyncCanvasRenderCost": {
-      "sampleCount": 38,
-      "avgMs": 1.38,
-      "p50Ms": 0.5,
-      "p95Ms": 0.84,
-      "p99Ms": 21.64,
-      "maxMs": 33.7
+      "sampleCount": 18,
+      "avgMs": 3.44,
+      "p50Ms": 0.55,
+      "p95Ms": 10.98,
+      "p99Ms": 37.64,
+      "maxMs": 44.3
     },
     "layerTimings": {
       "extract_boundary": {
-        "fetchMs": 85.8,
-        "decodeMs": 0.7,
-        "convertMs": 0.3,
+        "fetchMs": 67.4,
+        "decodeMs": 0,
+        "convertMs": 0.9,
         "commitMs": 0.6,
-        "totalMs": 87.4,
+        "totalMs": 68.9,
         "featureCount": 1,
         "vertexCount": 299,
         "compressedBytes": 1951
       },
       "land_water_overview": {
-        "fetchMs": 86.5,
-        "decodeMs": 0.3,
-        "convertMs": 1,
-        "commitMs": 0.7,
-        "totalMs": 88.5,
+        "fetchMs": 67.9,
+        "decodeMs": 0,
+        "convertMs": 0.6,
+        "commitMs": 0.6,
+        "totalMs": 69.1,
         "featureCount": 19,
         "vertexCount": 95,
         "compressedBytes": 1253
       },
       "transport_primary": {
-        "fetchMs": 88.7,
-        "decodeMs": 0.1,
+        "fetchMs": 69.3,
+        "decodeMs": 0,
         "convertMs": 0.3,
-        "commitMs": 0.2,
-        "totalMs": 89.3,
+        "commitMs": 0.1,
+        "totalMs": 69.7,
         "featureCount": 10,
         "vertexCount": 46,
         "compressedBytes": 995
       },
       "settlements_major": {
-        "fetchMs": 87.8,
+        "fetchMs": 68.6,
         "decodeMs": 0,
-        "convertMs": 0.3,
-        "commitMs": 0.3,
-        "totalMs": 88.4,
+        "convertMs": 0.2,
+        "commitMs": 0.2,
+        "totalMs": 69,
         "featureCount": 13,
         "vertexCount": 13,
         "compressedBytes": 640
       },
       "transport_secondary": {
-        "fetchMs": 104.9,
-        "decodeMs": 0.1,
-        "convertMs": 0.3,
-        "commitMs": 0.3,
-        "totalMs": 105.6,
+        "fetchMs": 102.5,
+        "decodeMs": 0,
+        "convertMs": 0.4,
+        "commitMs": 1.4,
+        "totalMs": 104.3,
         "featureCount": 4,
         "vertexCount": 13,
         "compressedBytes": 534
       },
       "settlements_minor": {
-        "fetchMs": 83.8,
+        "fetchMs": 111.2,
         "decodeMs": 0,
-        "convertMs": 0.2,
-        "commitMs": 0.2,
-        "totalMs": 84.2,
+        "convertMs": 0.3,
+        "commitMs": 0.1,
+        "totalMs": 111.6,
         "featureCount": 7,
         "vertexCount": 7,
         "compressedBytes": 515
       },
       "buildings_major": {
-        "fetchMs": 101.5,
-        "decodeMs": 0.2,
+        "fetchMs": 121.6,
+        "decodeMs": 0,
         "convertMs": 0.4,
         "commitMs": 0.3,
-        "totalMs": 102.4,
+        "totalMs": 122.3,
         "featureCount": 8,
         "vertexCount": 40,
         "compressedBytes": 790
       },
       "buildings_detail": {
-        "fetchMs": 106.7,
-        "decodeMs": 0.4,
-        "convertMs": 3.5,
-        "commitMs": 2,
-        "totalMs": 112.6,
+        "fetchMs": 104.8,
+        "decodeMs": 0,
+        "convertMs": 1.1,
+        "commitMs": 1.6,
+        "totalMs": 107.5,
         "featureCount": 94,
         "vertexCount": 470,
         "compressedBytes": 1892
       }
     },
-    "peakJsHeapUsedMiB": 88.65
+    "peakJsHeapUsedMiB": 84.39
   },
   "realPointerDragRegional": {
     "scaleId": "regional",
@@ -335,24 +358,24 @@
     "dragPixelsY": 120,
     "pointerMoveSteps": 28,
     "rafFramePacing": {
-      "sampleCount": 65,
+      "sampleCount": 66,
       "avgMs": 16.66,
       "p50Ms": 16.7,
-      "p95Ms": 16.7,
+      "p95Ms": 16.8,
       "p99Ms": 16.8,
       "maxMs": 16.8,
-      "framesOver16_7ms": 3,
+      "framesOver16_7ms": 5,
       "framesOver33_3ms": 0
     },
     "asyncCanvasRenderCost": {
       "sampleCount": 39,
-      "avgMs": 0.53,
+      "avgMs": 0.48,
       "p50Ms": 0.5,
-      "p95Ms": 0.81,
-      "p99Ms": 1.02,
-      "maxMs": 1.1
+      "p95Ms": 0.8,
+      "p99Ms": 0.92,
+      "maxMs": 1
     },
-    "peakJsHeapUsedMiB": 85.79
+    "peakJsHeapUsedMiB": 83.2
   },
   "panZoomScales": [
     {
@@ -365,77 +388,76 @@
         "settlements_major",
         "transport_secondary",
         "settlements_minor",
-        "buildings_major",
-        "buildings_detail"
+        "buildings_major"
       ],
-      "loadedFeatureCount": 156,
-      "loadedVertexCount": 983,
-      "loadedChunkCount": 1,
+      "loadedFeatureCount": 62,
+      "loadedVertexCount": 513,
+      "loadedChunkCount": 0,
       "evictedChunkCount": 0,
       "interactiveDragRafPacing": {
-        "sampleCount": 66,
-        "avgMs": 16.67,
+        "sampleCount": 34,
+        "avgMs": 16.66,
         "p50Ms": 16.7,
-        "p95Ms": 16.8,
-        "p99Ms": 16.8,
+        "p95Ms": 16.7,
+        "p99Ms": 16.77,
         "maxMs": 16.8,
-        "framesOver16_7ms": 6,
+        "framesOver16_7ms": 1,
         "framesOver33_3ms": 0
       },
       "interactiveDragCanvasRender": {
-        "sampleCount": 67,
-        "avgMs": 0.56,
+        "sampleCount": 35,
+        "avgMs": 0.51,
         "p50Ms": 0.5,
-        "p95Ms": 0.87,
-        "p99Ms": 0.9,
-        "maxMs": 0.9
+        "p95Ms": 0.9,
+        "p99Ms": 1.16,
+        "maxMs": 1.3
       },
-      "settledRerenderMs": 7.7,
+      "settledRerenderMs": 6,
       "uncachedRerenderRafPacing": {
-        "sampleCount": 65,
-        "avgMs": 17.18,
+        "sampleCount": 34,
+        "avgMs": 16.67,
         "p50Ms": 16.7,
-        "p95Ms": 16.8,
-        "p99Ms": 33.3,
-        "maxMs": 33.3,
-        "framesOver16_7ms": 7,
+        "p95Ms": 16.73,
+        "p99Ms": 16.8,
+        "maxMs": 16.8,
+        "framesOver16_7ms": 2,
         "framesOver33_3ms": 0
       },
       "uncachedRerenderCanvasRender": {
-        "sampleCount": 65,
-        "avgMs": 9.03,
-        "p50Ms": 7.7,
-        "p95Ms": 17.64,
-        "p99Ms": 29.28,
-        "maxMs": 39.9
+        "sampleCount": 34,
+        "avgMs": 6.34,
+        "p50Ms": 5.8,
+        "p95Ms": 8.54,
+        "p99Ms": 12.15,
+        "maxMs": 13.8
       },
       "continuousPanRafPacing": {
-        "sampleCount": 66,
-        "avgMs": 16.67,
+        "sampleCount": 34,
+        "avgMs": 16.66,
         "p50Ms": 16.7,
-        "p95Ms": 16.8,
-        "p99Ms": 16.8,
+        "p95Ms": 16.7,
+        "p99Ms": 16.77,
         "maxMs": 16.8,
-        "framesOver16_7ms": 6,
+        "framesOver16_7ms": 1,
         "framesOver33_3ms": 0
       },
       "continuousPanCanvasRender": {
-        "sampleCount": 67,
-        "avgMs": 0.56,
+        "sampleCount": 35,
+        "avgMs": 0.51,
         "p50Ms": 0.5,
-        "p95Ms": 0.87,
-        "p99Ms": 0.9,
-        "maxMs": 0.9
+        "p95Ms": 0.9,
+        "p99Ms": 1.16,
+        "maxMs": 1.3
       },
       "syncRenderStepCost": {
-        "sampleCount": 16,
-        "avgMs": 8.81,
-        "p50Ms": 7.75,
-        "p95Ms": 14.43,
-        "p99Ms": 18.09,
-        "maxMs": 19
+        "sampleCount": 8,
+        "avgMs": 6.64,
+        "p50Ms": 5.75,
+        "p95Ms": 10.56,
+        "p99Ms": 11.23,
+        "maxMs": 11.4
       },
-      "peakJsHeapUsedMiB": 90.11
+      "peakJsHeapUsedMiB": 86.47
     },
     {
       "scaleId": "regional",
@@ -447,77 +469,76 @@
         "settlements_major",
         "transport_secondary",
         "settlements_minor",
-        "buildings_major",
-        "buildings_detail"
+        "buildings_major"
       ],
-      "loadedFeatureCount": 156,
-      "loadedVertexCount": 983,
-      "loadedChunkCount": 1,
+      "loadedFeatureCount": 62,
+      "loadedVertexCount": 513,
+      "loadedChunkCount": 0,
       "evictedChunkCount": 0,
       "interactiveDragRafPacing": {
-        "sampleCount": 66,
-        "avgMs": 16.92,
+        "sampleCount": 33,
+        "avgMs": 16.67,
         "p50Ms": 16.7,
-        "p95Ms": 16.77,
-        "p99Ms": 22.57,
-        "maxMs": 33.3,
-        "framesOver16_7ms": 4,
+        "p95Ms": 16.7,
+        "p99Ms": 16.77,
+        "maxMs": 16.8,
+        "framesOver16_7ms": 1,
         "framesOver33_3ms": 0
       },
       "interactiveDragCanvasRender": {
-        "sampleCount": 67,
-        "avgMs": 0.5,
-        "p50Ms": 0.5,
-        "p95Ms": 0.67,
-        "p99Ms": 0.83,
+        "sampleCount": 34,
+        "avgMs": 0.48,
+        "p50Ms": 0.4,
+        "p95Ms": 0.83,
+        "p99Ms": 0.9,
         "maxMs": 0.9
       },
-      "settledRerenderMs": 8.9,
+      "settledRerenderMs": 7.4,
       "uncachedRerenderRafPacing": {
-        "sampleCount": 66,
+        "sampleCount": 33,
         "avgMs": 16.67,
         "p50Ms": 16.7,
-        "p95Ms": 16.8,
-        "p99Ms": 16.8,
+        "p95Ms": 16.7,
+        "p99Ms": 16.77,
         "maxMs": 16.8,
-        "framesOver16_7ms": 5,
+        "framesOver16_7ms": 1,
         "framesOver33_3ms": 0
       },
       "uncachedRerenderCanvasRender": {
-        "sampleCount": 66,
-        "avgMs": 8.61,
-        "p50Ms": 8.25,
-        "p95Ms": 11.3,
-        "p99Ms": 12.64,
-        "maxMs": 14.2
+        "sampleCount": 33,
+        "avgMs": 7.27,
+        "p50Ms": 6.5,
+        "p95Ms": 10.52,
+        "p99Ms": 11.67,
+        "maxMs": 11.7
       },
       "continuousPanRafPacing": {
-        "sampleCount": 66,
-        "avgMs": 16.92,
+        "sampleCount": 33,
+        "avgMs": 16.67,
         "p50Ms": 16.7,
-        "p95Ms": 16.77,
-        "p99Ms": 22.57,
-        "maxMs": 33.3,
-        "framesOver16_7ms": 4,
+        "p95Ms": 16.7,
+        "p99Ms": 16.77,
+        "maxMs": 16.8,
+        "framesOver16_7ms": 1,
         "framesOver33_3ms": 0
       },
       "continuousPanCanvasRender": {
-        "sampleCount": 67,
-        "avgMs": 0.5,
-        "p50Ms": 0.5,
-        "p95Ms": 0.67,
-        "p99Ms": 0.83,
+        "sampleCount": 34,
+        "avgMs": 0.48,
+        "p50Ms": 0.4,
+        "p95Ms": 0.83,
+        "p99Ms": 0.9,
         "maxMs": 0.9
       },
       "syncRenderStepCost": {
-        "sampleCount": 16,
-        "avgMs": 8.66,
-        "p50Ms": 8.5,
-        "p95Ms": 10.25,
-        "p99Ms": 12.05,
-        "maxMs": 12.5
+        "sampleCount": 8,
+        "avgMs": 7.09,
+        "p50Ms": 6.5,
+        "p95Ms": 9.28,
+        "p99Ms": 9.7,
+        "maxMs": 9.8
       },
-      "peakJsHeapUsedMiB": 92.99
+      "peakJsHeapUsedMiB": 87.35
     },
     {
       "scaleId": "district",
@@ -537,69 +558,69 @@
       "loadedChunkCount": 2,
       "evictedChunkCount": 0,
       "interactiveDragRafPacing": {
-        "sampleCount": 49,
-        "avgMs": 22.79,
+        "sampleCount": 26,
+        "avgMs": 21.15,
         "p50Ms": 16.7,
         "p95Ms": 33.4,
-        "p99Ms": 33.4,
-        "maxMs": 33.4,
-        "framesOver16_7ms": 19,
-        "framesOver33_3ms": 8
+        "p99Ms": 33.48,
+        "maxMs": 33.5,
+        "framesOver16_7ms": 8,
+        "framesOver33_3ms": 3
       },
       "interactiveDragCanvasRender": {
-        "sampleCount": 50,
-        "avgMs": 0.48,
+        "sampleCount": 27,
+        "avgMs": 0.46,
         "p50Ms": 0.4,
-        "p95Ms": 0.7,
-        "p99Ms": 1.1,
-        "maxMs": 1.3
+        "p95Ms": 0.78,
+        "p99Ms": 1.71,
+        "maxMs": 2
       },
-      "settledRerenderMs": 14.7,
+      "settledRerenderMs": 11.1,
       "uncachedRerenderRafPacing": {
-        "sampleCount": 61,
-        "avgMs": 18.3,
+        "sampleCount": 30,
+        "avgMs": 18.34,
         "p50Ms": 16.7,
-        "p95Ms": 33.4,
-        "p99Ms": 33.4,
-        "maxMs": 33.4,
-        "framesOver16_7ms": 7,
-        "framesOver33_3ms": 4
+        "p95Ms": 25.93,
+        "p99Ms": 45.19,
+        "maxMs": 50,
+        "framesOver16_7ms": 4,
+        "framesOver33_3ms": 2
       },
       "uncachedRerenderCanvasRender": {
-        "sampleCount": 61,
-        "avgMs": 12.14,
-        "p50Ms": 11.3,
-        "p95Ms": 16.3,
-        "p99Ms": 19.18,
-        "maxMs": 19.3
+        "sampleCount": 30,
+        "avgMs": 11.45,
+        "p50Ms": 8.9,
+        "p95Ms": 23.91,
+        "p99Ms": 43.41,
+        "maxMs": 49.3
       },
       "continuousPanRafPacing": {
-        "sampleCount": 49,
-        "avgMs": 22.79,
+        "sampleCount": 26,
+        "avgMs": 21.15,
         "p50Ms": 16.7,
         "p95Ms": 33.4,
-        "p99Ms": 33.4,
-        "maxMs": 33.4,
-        "framesOver16_7ms": 19,
-        "framesOver33_3ms": 8
+        "p99Ms": 33.48,
+        "maxMs": 33.5,
+        "framesOver16_7ms": 8,
+        "framesOver33_3ms": 3
       },
       "continuousPanCanvasRender": {
-        "sampleCount": 50,
-        "avgMs": 0.48,
+        "sampleCount": 27,
+        "avgMs": 0.46,
         "p50Ms": 0.4,
-        "p95Ms": 0.7,
-        "p99Ms": 1.1,
-        "maxMs": 1.3
+        "p95Ms": 0.78,
+        "p99Ms": 1.71,
+        "maxMs": 2
       },
       "syncRenderStepCost": {
-        "sampleCount": 16,
-        "avgMs": 12.12,
-        "p50Ms": 11.8,
-        "p95Ms": 15.13,
-        "p99Ms": 15.19,
-        "maxMs": 15.2
+        "sampleCount": 8,
+        "avgMs": 11.38,
+        "p50Ms": 9.6,
+        "p95Ms": 19.49,
+        "p99Ms": 23.02,
+        "maxMs": 23.9
       },
-      "peakJsHeapUsedMiB": 98.3
+      "peakJsHeapUsedMiB": 89.17
     },
     {
       "scaleId": "local",
@@ -619,71 +640,144 @@
       "loadedChunkCount": 2,
       "evictedChunkCount": 0,
       "interactiveDragRafPacing": {
-        "sampleCount": 49,
-        "avgMs": 22.79,
-        "p50Ms": 16.7,
-        "p95Ms": 33.4,
-        "p99Ms": 42.03,
-        "maxMs": 50,
-        "framesOver16_7ms": 18,
-        "framesOver33_3ms": 7
-      },
-      "interactiveDragCanvasRender": {
-        "sampleCount": 50,
-        "avgMs": 0.4,
-        "p50Ms": 0.4,
-        "p95Ms": 0.6,
-        "p99Ms": 0.75,
-        "maxMs": 0.9
-      },
-      "settledRerenderMs": 17.1,
-      "uncachedRerenderRafPacing": {
-        "sampleCount": 50,
-        "avgMs": 22.33,
+        "sampleCount": 26,
+        "avgMs": 21.15,
         "p50Ms": 16.7,
         "p95Ms": 33.4,
         "p99Ms": 33.4,
         "maxMs": 33.4,
-        "framesOver16_7ms": 17,
-        "framesOver33_3ms": 9
+        "framesOver16_7ms": 9,
+        "framesOver33_3ms": 4
+      },
+      "interactiveDragCanvasRender": {
+        "sampleCount": 27,
+        "avgMs": 0.27,
+        "p50Ms": 0.3,
+        "p95Ms": 0.4,
+        "p99Ms": 0.4,
+        "maxMs": 0.4
+      },
+      "settledRerenderMs": 11.4,
+      "uncachedRerenderRafPacing": {
+        "sampleCount": 33,
+        "avgMs": 17.17,
+        "p50Ms": 16.7,
+        "p95Ms": 16.7,
+        "p99Ms": 27.99,
+        "maxMs": 33.3,
+        "framesOver16_7ms": 1,
+        "framesOver33_3ms": 0
       },
       "uncachedRerenderCanvasRender": {
-        "sampleCount": 50,
-        "avgMs": 15.69,
-        "p50Ms": 14.6,
-        "p95Ms": 22.67,
-        "p99Ms": 24.01,
-        "maxMs": 24.4
+        "sampleCount": 33,
+        "avgMs": 11.97,
+        "p50Ms": 11,
+        "p95Ms": 17.16,
+        "p99Ms": 18.56,
+        "maxMs": 19.1
       },
       "continuousPanRafPacing": {
-        "sampleCount": 49,
-        "avgMs": 22.79,
+        "sampleCount": 26,
+        "avgMs": 21.15,
         "p50Ms": 16.7,
         "p95Ms": 33.4,
-        "p99Ms": 42.03,
-        "maxMs": 50,
-        "framesOver16_7ms": 18,
-        "framesOver33_3ms": 7
+        "p99Ms": 33.4,
+        "maxMs": 33.4,
+        "framesOver16_7ms": 9,
+        "framesOver33_3ms": 4
       },
       "continuousPanCanvasRender": {
-        "sampleCount": 50,
-        "avgMs": 0.4,
-        "p50Ms": 0.4,
-        "p95Ms": 0.6,
-        "p99Ms": 0.75,
-        "maxMs": 0.9
+        "sampleCount": 27,
+        "avgMs": 0.27,
+        "p50Ms": 0.3,
+        "p95Ms": 0.4,
+        "p99Ms": 0.4,
+        "maxMs": 0.4
       },
       "syncRenderStepCost": {
-        "sampleCount": 16,
-        "avgMs": 15.69,
-        "p50Ms": 15.2,
-        "p95Ms": 19.98,
-        "p99Ms": 21.59,
-        "maxMs": 22
+        "sampleCount": 8,
+        "avgMs": 12.81,
+        "p50Ms": 12.2,
+        "p95Ms": 15.69,
+        "p99Ms": 15.86,
+        "maxMs": 15.9
       },
-      "peakJsHeapUsedMiB": 102.1
+      "peakJsHeapUsedMiB": 91.44
     }
   ],
+  "memoryLifecycle": {
+    "policyMode": "optimized",
+    "totalAvailableBuildingChunks": 6,
+    "urbanMultiHub": {
+      "hubsVisited": 11,
+      "hubLabels": [
+        "Hengelo",
+        "Enschede",
+        "Almelo",
+        "Oldenzaal",
+        "Borne",
+        "Haaksbergen",
+        "Rijssen",
+        "Wierden",
+        "Losser",
+        "Goor",
+        "Chunk(86,1412)"
+      ],
+      "distinctChunksObserved": 6,
+      "residentChunksAfter": 6,
+      "peakResidentChunks": 6,
+      "residentBuildingFeaturesAfter": 470,
+      "peakResidentBuildingFeatures": 470,
+      "evictedChunkCount": 0,
+      "peakJsHeapUsedMiB": 84.85,
+      "heapAfter": {
+        "settledMiB": 84.97,
+        "postGcMiB": 82.38
+      }
+    },
+    "evictedRevisit": {
+      "targetHubLabel": "Hengelo",
+      "revisitWallMs": 22.17,
+      "reloadedChunksDelta": 0,
+      "loadedChunksAfterRevisit": 6,
+      "failedLayersAfterRevisit": 0,
+      "heapAfter": {
+        "settledMiB": 82.89,
+        "postGcMiB": 82.45
+      }
+    },
+    "zoomOutRelease": {
+      "gracePeriodMs": 600,
+      "preReleaseLoadedChunks": 6,
+      "preReleaseBuildingFeatures": 470,
+      "preReleaseHeap": {
+        "settledMiB": 82.89,
+        "postGcMiB": 82.45
+      },
+      "duringGraceLoadedChunks": 6,
+      "postReleaseLoadedChunks": 0,
+      "postReleaseBuildingFeatures": 0,
+      "inactiveReleaseCount": 7,
+      "postReleaseHeap": {
+        "settledMiB": 83.53,
+        "postGcMiB": 81.92
+      },
+      "postGcHeapReclaimedMiB": 0.53
+    },
+    "rapidStaleChurn": {
+      "jumpsExecuted": 6,
+      "dwellMsPerJump": 25,
+      "staleChunksAbortedDelta": 0,
+      "loadedChunksAfterChurn": 6,
+      "evictedChunksAfterChurn": 0,
+      "failedLayersAfterChurn": 0,
+      "peakJsHeapUsedMiB": 86.91,
+      "heapAfter": {
+        "settledMiB": 84.95,
+        "postGcMiB": 82.44
+      }
+    }
+  },
   "coordinateRoundTrip": {
     "maxUtmErrorMeters": 0,
     "toleranceMeters": 0.25,
@@ -764,20 +858,21 @@
   "dynamicOverlays": {
     "baselineUnits": {
       "unitCount": 6,
-      "steps": 45,
-      "avgStepMs": 1.931,
-      "maxStepMs": 12.4
+      "steps": 20,
+      "avgStepMs": 2,
+      "maxStepMs": 3.4
     },
     "stressedUnits": {
       "unitCount": 60,
-      "steps": 45,
-      "avgStepMs": 6.471,
-      "maxStepMs": 19.8
+      "steps": 20,
+      "avgStepMs": 5.385,
+      "maxStepMs": 13
     }
   },
   "validation": {
     "status": "passed",
     "checks": {
+      "zeroExternalRequests": true,
       "zeroExternalMapRequests": true,
       "zeroPageErrors": true,
       "packIntegrityValid": true,
@@ -785,8 +880,60 @@
       "coldDetailLayersTriggered": true,
       "allDetailTiersLoadedOnZoom": true,
       "zeroFailedDetailLayers": true,
-      "coordinateRoundTripPassed": true
+      "coordinateRoundTripPassed": true,
+      "evictionExercised": true,
+      "inactiveZoomOutReleased": true,
+      "revisitReloadedCleanly": true,
+      "rapidChurnSettledCleanly": true
     },
     "reasons": []
+  },
+  "baselineComparison": {
+    "baselinePolicy": "baseline",
+    "optimizedPolicy": "optimized",
+    "baseline": {
+      "pageLoadToReadyMs": 3661.14,
+      "coldZoomWallMs": 651.8,
+      "regionalDragP95Ms": 16.7,
+      "localDragP95Ms": 33.38,
+      "postOverviewPostGcMiB": 80,
+      "postColdZoomPostGcMiB": 80.9,
+      "postPanPostGcMiB": 81.9,
+      "postUrbanChurnPostGcMiB": 82.51,
+      "postZoomOutReleasePostGcMiB": 82.65,
+      "peakJsHeapUsedMiB": 91.5,
+      "peakResidentChunks": 6,
+      "peakResidentBuildingFeatures": 470,
+      "evictedChunkCount": 0,
+      "inactiveReleaseCount": 0,
+      "staleChunksAbortedCount": 0,
+      "postZoomOutLoadedChunks": 6,
+      "evictedRevisitWallMs": 25.66
+    },
+    "optimized": {
+      "pageLoadToReadyMs": 3275.92,
+      "coldZoomWallMs": 664.4,
+      "regionalDragP95Ms": 16.7,
+      "localDragP95Ms": 33.4,
+      "postOverviewPostGcMiB": 79.97,
+      "postColdZoomPostGcMiB": 80.82,
+      "postPanPostGcMiB": 81.84,
+      "postUrbanChurnPostGcMiB": 82.38,
+      "postZoomOutReleasePostGcMiB": 81.92,
+      "peakJsHeapUsedMiB": 91.44,
+      "peakResidentChunks": 6,
+      "peakResidentBuildingFeatures": 470,
+      "evictedChunkCount": 0,
+      "inactiveReleaseCount": 7,
+      "staleChunksAbortedCount": 0,
+      "postZoomOutLoadedChunks": 0,
+      "evictedRevisitWallMs": 22.17
+    },
+    "deltas": {
+      "peakHeapReductionMiB": 0.06,
+      "peakHeapReductionPct": 0.1,
+      "postUrbanChurnPostGcReductionMiB": 0.13,
+      "postZoomOutPostGcReductionMiB": 0.73
+    }
   }
 }

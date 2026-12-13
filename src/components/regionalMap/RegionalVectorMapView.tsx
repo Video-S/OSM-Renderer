@@ -10,6 +10,7 @@ import type Geometry from 'ol/geom/Geometry.js';
 import VectorLayer from 'ol/layer/Vector.js';
 import VectorImageLayer from 'ol/layer/VectorImage.js';
 import VectorSource from 'ol/source/Vector.js';
+import { getCenter as getExtentCenter, isEmpty as isExtentEmpty } from 'ol/extent.js';
 import { Draw, Modify, defaults as defaultInteractions } from 'ol/interaction.js';
 import ScaleLine from 'ol/control/ScaleLine.js';
 import {
@@ -46,10 +47,14 @@ import {
   type RegionalVectorMapManifest,
 } from '../../world/regionalMap/RegionalVectorMapContract';
 import {
+  REGIONAL_DEFAULT_MEMORY_POLICY,
+  REGIONAL_V12_BASELINE_MEMORY_POLICY,
   RegionalLayerLifecycleController,
+  type RegionalChunkMemoryPolicy,
   type RegionalLayerChunkStats,
   type RegionalLayerLifecycleSnapshot,
   type RegionalLayerTimingBreakdown,
+  type RegionalMemoryPolicyMode,
 } from '../../world/regionalMap/RegionalLayerLifecycle';
 import {
   ALL_OVERLAYS_VISIBLE,
@@ -69,7 +74,9 @@ import {
   type SyntheticMovingUnit,
 } from '../../world/regionalMap/RegionalOperationalOverlays';
 import {
+  decodeEncodedPayloadToOlFeatures,
   ensureUtm32NOlProjection,
+  parseOsmIdentityFromFeatureId,
   regionalFeatureToOlFeature,
 } from '../../world/regionalMap/RegionalMapProjectionOl';
 import {
@@ -140,6 +147,7 @@ export interface RegionalColdDetailZoomMetrics {
 
 export interface RegionalVectorMapDiagnostics {
   ready: boolean;
+  memoryPolicy: RegionalMemoryPolicyMode;
   sourceKind: 'sqlite_pack' | 'synthetic_fallback' | null;
   regionId: string | null;
   snapshotId: string | null;
@@ -155,6 +163,13 @@ export interface RegionalVectorMapDiagnostics {
   chunkStatsByLayer: Partial<Record<RegionalVectorLayerId, RegionalLayerChunkStats>>;
   loadedChunkCount: number;
   evictedChunkCount: number;
+  inactiveReleaseCount: number;
+  reloadedChunkCount: number;
+  staleChunksAbortedCount: number;
+  activeEstimatedBytes: number;
+  peakLoadedChunkCount: number;
+  peakActiveFeatureCount: number;
+  peakEstimatedBytes: number;
   loadedFeatureCount: number;
   loadedVertexCount: number;
   totalCompressedBytesLoaded: number;
@@ -175,6 +190,10 @@ interface RegionalVectorMapHarnessApi {
   waitUntilReady: (timeoutMs?: number) => Promise<RegionalVectorMapDiagnostics>;
   getDiagnostics: () => RegionalVectorMapDiagnostics;
   getMemorySample: () => RegionalMemorySample;
+  getLoadedChunkKeys: (layerId?: RegionalVectorLayerId) => string[];
+  flushInactiveReleases: () => number;
+  jumpViewNoWait: (centerUtm: [number, number], resolutionMetersPerPx: number) => void;
+  waitForInflight: () => Promise<void>;
   retryFailedLayers: () => Promise<void>;
   setOverlayVisibility: (
     vis: Partial<OperationalOverlayVisibility>,
@@ -264,6 +283,42 @@ function readBrowserMemorySample(): RegionalMemorySample {
 
 export interface RegionalVectorMapViewProps {
   apiBaseUrl?: string;
+  memoryPolicy?: RegionalMemoryPolicyMode;
+}
+
+function resolveRuntimeMemoryPolicy(
+  propMode?: RegionalMemoryPolicyMode
+): RegionalChunkMemoryPolicy {
+  const params =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const queryMode = params?.get('memoryPolicy')?.trim().toLowerCase();
+  const mode: RegionalMemoryPolicyMode =
+    propMode ?? (queryMode === 'baseline' ? 'baseline' : 'optimized');
+
+  const base: RegionalChunkMemoryPolicy =
+    mode === 'baseline'
+      ? { ...REGIONAL_V12_BASELINE_MEMORY_POLICY }
+      : { ...REGIONAL_DEFAULT_MEMORY_POLICY };
+
+  // Optional diagnostic overrides (used by synthetic benchmark stress checks; default production values untouched)
+  if (params && mode === 'optimized') {
+    const maxChunksRaw = params.get('maxChunks');
+    if (maxChunksRaw !== null) {
+      const n = Number(maxChunksRaw);
+      if (Number.isFinite(n) && n >= 1) base.maxLoadedChunksPerLayer = Math.round(n);
+    }
+    const maxFeaturesRaw = params.get('maxChunkFeatures');
+    if (maxFeaturesRaw !== null) {
+      const n = Number(maxFeaturesRaw);
+      if (Number.isFinite(n) && n >= 100) base.maxLoadedFeaturesPerLayer = Math.round(n);
+    }
+    const graceRaw = params.get('chunkGraceMs');
+    if (graceRaw !== null) {
+      const n = Number(graceRaw);
+      if (Number.isFinite(n) && n >= 0) base.inactiveChunkReleaseGraceMs = Math.round(n);
+    }
+  }
+  return base;
 }
 
 const STATIC_LAYER_TOGGLES: ReadonlyArray<{ id: RegionalVectorLayerId; label: string }> = [
@@ -279,9 +334,13 @@ const STATIC_LAYER_TOGGLES: ReadonlyArray<{ id: RegionalVectorLayerId; label: st
 
 export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
   apiBaseUrl = '/api/regional-map',
+  memoryPolicy,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const olMapRef = useRef<OlMap | null>(null);
+  const resolvedMemoryPolicyRef = useRef<RegionalChunkMemoryPolicy>(
+    resolveRuntimeMemoryPolicy(memoryPolicy)
+  );
 
   // OpenLayers VectorSources separated cleanly by static geography vs dynamic synthetic state
   const staticSourcesRef = useRef<Record<RegionalVectorLayerId, VectorSource> | null>(null);
@@ -557,6 +616,7 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       }
 
       let bestFeature: Feature<Geometry> | null = null;
+      let bestLayerId: string = '';
       const priorityOrder: Record<string, number> = {
         synthetic_unit: 5,
         synthetic_route: 4,
@@ -568,13 +628,17 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
 
       map.forEachFeatureAtPixel(
         pixel,
-        (f) => {
+        (f, layer) => {
           const feat = f as Feature<Geometry>;
-          const domain = String(feat.get('featureDomain') ?? '');
+          const layerTag = layer ? String(layer.get('regionalLayerId') ?? '') : '';
+          const domain = String(
+            feat.get('featureDomain') ?? (layerTag ? 'static_geography' : '')
+          );
           const prio = priorityOrder[domain] ?? 0;
           if (prio > bestPriority) {
             bestPriority = prio;
             bestFeature = feat;
+            bestLayerId = layerTag;
           }
           return false;
         },
@@ -607,12 +671,27 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       const featureId = String(feat.get('featureId') ?? feat.getId() ?? 'unknown');
 
       if (domain === 'static_geography') {
-        const anchor = (feat.get('anchorUtm') as [number, number] | undefined) ?? coordinateUtm;
+        let anchor = feat.get('anchorUtm') as [number, number] | undefined;
+        if (!anchor) {
+          const geom = feat.getGeometry();
+          const ext = geom ? geom.getExtent() : null;
+          if (ext && !isExtentEmpty(ext)) {
+            const c = getExtentCenter(ext);
+            anchor = [c[0], c[1]];
+          } else {
+            anchor = coordinateUtm;
+          }
+        }
         const name = (feat.get('name') as string | null) ?? null;
         const ref = (feat.get('ref') as string | null) ?? null;
         const kind = String(feat.get('kind') ?? 'feature');
-        const osmType = (feat.get('osmType') as RegionalVectorFeature['osmType']) ?? 'way';
-        const osmId = Number(feat.get('osmId') ?? 0);
+        const parsedOsm = parseOsmIdentityFromFeatureId(featureId);
+        const osmType =
+          (feat.get('osmType') as RegionalVectorFeature['osmType'] | undefined) ??
+          parsedOsm.osmType;
+        const rawOsmId = feat.get('osmId');
+        const osmId = typeof rawOsmId === 'number' ? rawOsmId : parsedOsm.osmId;
+        const layerLabel = String(feat.get('layerId') ?? bestLayerId ?? '');
         const dest = setDestinationMarker(coordinateUtm[0], coordinateUtm[1], {
           id: featureId,
           name: name ?? ref ?? undefined,
@@ -623,7 +702,7 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         const attrs: Array<{ label: string; value: string }> = [
           { label: 'Stable Feature ID', value: featureId },
           { label: 'Category', value: kind.replace(/_/g, ' ') },
-          { label: 'Layer', value: String(feat.get('layerId') ?? '') },
+          { label: 'Layer', value: layerLabel },
         ];
         if (ref) attrs.push({ label: 'Route Ref', value: ref });
         if (feat.get('areaSqMeters')) {
@@ -834,7 +913,10 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       zIndex: 45,
     });
 
-    staticLayersRef.current = {
+    const staticLayerMap: Record<
+      RegionalVectorLayerId,
+      VectorLayer<VectorSource> | VectorImageLayer<VectorSource>
+    > = {
       extract_boundary: extractLayer,
       land_water_overview: landWaterLayer,
       transport_primary: transportPrimaryLayer,
@@ -844,6 +926,10 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       buildings_major: buildingsMajorLayer,
       buildings_detail: buildingsDetailLayer,
     };
+    for (const id of REGIONAL_VECTOR_LAYER_IDS) {
+      staticLayerMap[id].set('regionalLayerId', id);
+    }
+    staticLayersRef.current = staticLayerMap;
 
     // Dynamic operational overlay layers (strictly decoupled from static geography; default OFF for clean geography)
     const intelSource = new VectorSource();
@@ -1057,9 +1143,17 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         manifestRef.current = loadedManifest;
         setManifest(loadedManifest);
 
+        const activePolicy = resolveRuntimeMemoryPolicy(memoryPolicy);
+        resolvedMemoryPolicyRef.current = activePolicy;
+
         const controller = new RegionalLayerLifecycleController<Feature<Geometry>[]>({
           manifest: loadedManifest,
-          maxLoadedChunksPerLayer: 16,
+          maxLoadedChunksPerLayer: activePolicy.maxLoadedChunksPerLayer,
+          maxLoadedFeaturesPerLayer: activePolicy.maxLoadedFeaturesPerLayer,
+          maxEstimatedBytesPerLayer: activePolicy.maxEstimatedBytesPerLayer,
+          inactiveChunkReleaseGraceMs: activePolicy.inactiveChunkReleaseGraceMs,
+          maxConcurrentChunkLoads: activePolicy.maxConcurrentChunkLoads,
+          cancelStaleChunkRequests: activePolicy.cancelStaleChunkRequests,
           fetchLayerPayload: async (url, layerId, signal) => {
             const layerRes = await fetch(url, { signal });
             if (!layerRes.ok) {
@@ -1067,6 +1161,18 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
             }
             return (await layerRes.json()) as EncodedRegionalVectorLayerPayload;
           },
+          ...(activePolicy.compactOlFeatures
+            ? {
+                convertEncodedPayload: (encoded) => {
+                  const res = decodeEncodedPayloadToOlFeatures(encoded, { compact: true });
+                  return {
+                    converted: res.features,
+                    featureCount: res.featureCount,
+                    vertexCount: res.vertexCount,
+                  };
+                },
+              }
+            : {}),
           convertFeatures: (decoded) => decoded.map(regionalFeatureToOlFeature),
           commitLayer: (layerId, olFeatures) => {
             const src = staticSources[layerId];
@@ -1079,8 +1185,8 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
             if (!src) return;
             const mapKey = `${layerId}/${chunkKey}`;
             const prev = chunkFeaturesRef.current.get(mapKey);
-            if (prev) {
-              for (const f of prev) src.removeFeature(f);
+            if (prev && prev.length > 0) {
+              src.removeFeatures(prev);
             }
             chunkFeaturesRef.current.set(mapKey, olFeatures);
             if (olFeatures.length > 0) {
@@ -1091,10 +1197,23 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
             const src = staticSources[layerId];
             const mapKey = `${layerId}/${chunkKey}`;
             const prev = chunkFeaturesRef.current.get(mapKey);
-            if (src && prev) {
-              for (const f of prev) src.removeFeature(f);
+            if (src && prev && prev.length > 0) {
+              src.removeFeatures(prev);
             }
             chunkFeaturesRef.current.delete(mapKey);
+          },
+          clearLayerChunks: (layerId) => {
+            const src = staticSources[layerId];
+            if (src) {
+              src.clear(true);
+            }
+            const prefix = `${layerId}/`;
+            for (const key of Array.from(chunkFeaturesRef.current.keys())) {
+              if (key.startsWith(prefix)) {
+                chunkFeaturesRef.current.delete(key);
+              }
+            }
+            staticLayersRef.current?.[layerId]?.changed();
           },
           onStateChange: (snapshot) => {
             if (!disposed) {
@@ -1166,6 +1285,14 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       lifecycleRef.current?.dispose();
       lifecycleRef.current = null;
       chunkFeaturesRef.current.clear();
+      for (const id of REGIONAL_VECTOR_LAYER_IDS) {
+        staticSources[id].clear(true);
+      }
+      intelSource.clear(true);
+      zonesSource.clear(true);
+      routesSource.clear(true);
+      unitsSource.clear(true);
+      destinationSource.clear(true);
       isReadyRef.current = false;
       map.setTarget(undefined);
       olMapRef.current = null;
@@ -1173,6 +1300,7 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
   }, [
     apiBaseUrl,
     inspectHitAtCoordinate,
+    memoryPolicy,
     reloadNonce,
     syncOperationalLayersFromState,
   ]);
@@ -1335,6 +1463,7 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
 
       return {
         ready: isReadyRef.current,
+        memoryPolicy: resolvedMemoryPolicyRef.current.mode,
         sourceKind: m?.sourceKind ?? null,
         regionId: m?.metadata.regionId ?? null,
         snapshotId: m?.metadata.snapshotId ?? null,
@@ -1350,6 +1479,13 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         chunkStatsByLayer,
         loadedChunkCount: snap?.loadedChunkCount ?? 0,
         evictedChunkCount: snap?.evictedChunkCount ?? 0,
+        inactiveReleaseCount: snap?.inactiveReleaseCount ?? 0,
+        reloadedChunkCount: snap?.reloadedChunkCount ?? 0,
+        staleChunksAbortedCount: snap?.staleChunksAbortedCount ?? 0,
+        activeEstimatedBytes: snap?.activeEstimatedBytes ?? 0,
+        peakLoadedChunkCount: snap?.peakLoadedChunkCount ?? 0,
+        peakActiveFeatureCount: snap?.peakActiveFeatureCount ?? 0,
+        peakEstimatedBytes: snap?.peakEstimatedBytes ?? 0,
         loadedFeatureCount: snap?.loadedFeatureCount ?? 0,
         loadedVertexCount: snap?.loadedVertexCount ?? 0,
         totalCompressedBytesLoaded: snap?.totalCompressedBytesLoaded ?? 0,
@@ -1381,6 +1517,30 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       },
       getDiagnostics: buildDiagnostics,
       getMemorySample: readBrowserMemorySample,
+      getLoadedChunkKeys: (layerId = 'buildings_detail') =>
+        lifecycleRef.current?.getLoadedChunkKeys(layerId) ?? [],
+      flushInactiveReleases: () => lifecycleRef.current?.flushInactiveReleases() ?? 0,
+      jumpViewNoWait: (centerUtm, resolutionMetersPerPx) => {
+        const map = olMapRef.current;
+        if (!map) return;
+        map.getView().setCenter(centerUtm);
+        map.getView().setResolution(resolutionMetersPerPx);
+        const controller = lifecycleRef.current;
+        if (controller && !controller.isDisposed()) {
+          void controller.ensureForViewport(
+            resolutionMetersPerPx,
+            readCurrentViewportBounds()
+          );
+        }
+      },
+      waitForInflight: async () => {
+        const controller = lifecycleRef.current;
+        if (controller && !controller.isDisposed()) {
+          await controller.waitForInflight();
+        }
+        olMapRef.current?.renderSync();
+        await waitNextFrame();
+      },
       retryFailedLayers: async () => {
         const controller = lifecycleRef.current;
         if (!controller || controller.isDisposed()) return;

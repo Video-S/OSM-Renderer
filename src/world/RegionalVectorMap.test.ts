@@ -36,10 +36,15 @@ import {
   type RegionalVectorMapManifest,
 } from './regionalMap/RegionalVectorMapContract';
 import {
+  decodeEncodedPayloadToOlFeatures,
   ensureUtm32NOlProjection,
+  parseOsmIdentityFromFeatureId,
   regionalFeatureToOlFeature,
 } from './regionalMap/RegionalMapProjectionOl';
-import { RegionalLayerLifecycleController } from './regionalMap/RegionalLayerLifecycle';
+import {
+  RegionalLayerLifecycleController,
+  estimateRegionalChunkMemoryBytes,
+} from './regionalMap/RegionalLayerLifecycle';
 import {
   DEFAULT_OVERLAY_VISIBILITY,
   addOperationalRoute,
@@ -1915,4 +1920,656 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
     const u2 = styleMovingUnitFeature(unit);
     assert.equal(u1, u2, 'Moving unit style must be memoized by quantized heading bucket');
   });
+
+  it('decodes RVMAP1 payloads directly into flat OpenLayers geometries with exact coordinate parity and lean compact properties', () => {
+    const originE = 340_000;
+    const originN = 5_790_000;
+    const fixtures: RegionalVectorFeature[] = [
+      {
+        id: 'osm:node:101',
+        osmType: 'node',
+        osmId: 101,
+        layerId: 'settlements_major',
+        kind: 'place_town',
+        geomType: 'Point',
+        coords: [345_123.5, 5_792_456.25],
+        anchorUtm: [345_123.5, 5_792_456.25],
+        name: 'Hengelo',
+        rank: 90,
+      },
+      {
+        id: 'osm:way:202',
+        osmType: 'way',
+        osmId: 202,
+        layerId: 'transport_primary',
+        kind: 'motorway',
+        geomType: 'LineString',
+        coords: [
+          [344_000, 5_791_000],
+          [345_000, 5_791_500],
+          [346_200, 5_792_100],
+        ],
+        anchorUtm: [345_000, 5_791_500],
+        ref: 'A1',
+        lengthMeters: 2450,
+        rank: 100,
+      },
+      {
+        id: 'osm:way:303',
+        osmType: 'way',
+        osmId: 303,
+        layerId: 'buildings_detail',
+        kind: 'building_residential',
+        geomType: 'Polygon',
+        coords: [
+          [
+            [345_000, 5_792_000],
+            [345_030, 5_792_000],
+            [345_030, 5_792_030],
+            [345_000, 5_792_030],
+            [345_000, 5_792_000],
+          ],
+          [
+            [345_008, 5_792_008],
+            [345_008, 5_792_020],
+            [345_020, 5_792_020],
+            [345_020, 5_792_008],
+            [345_008, 5_792_008],
+          ],
+        ],
+        anchorUtm: [345_015, 5_792_015],
+        areaSqMeters: 756,
+        rank: 10,
+      },
+      {
+        id: 'osm:relation:404:outer:0',
+        osmType: 'relation',
+        osmId: 404,
+        layerId: 'buildings_detail',
+        kind: 'building_industrial',
+        geomType: 'MultiPolygon',
+        coords: [
+          [
+            [
+              [345_100, 5_792_000],
+              [345_120, 5_792_000],
+              [345_120, 5_792_015],
+              [345_100, 5_792_015],
+              [345_100, 5_792_000],
+            ],
+          ],
+          [
+            [
+              [345_140, 5_792_000],
+              [345_155, 5_792_000],
+              [345_155, 5_792_010],
+              [345_140, 5_792_010],
+              [345_140, 5_792_000],
+            ],
+          ],
+        ],
+        anchorUtm: [345_125, 5_792_007],
+        areaSqMeters: 450,
+        rank: 20,
+      },
+    ];
+
+    const encoded = encodeRegionalLayerPayload({
+      layerId: 'buildings_detail',
+      originEasting: originE,
+      originNorthing: originN,
+      features: fixtures,
+    });
+
+    const referenceOl = decodeRegionalLayerPayload(encoded.payload).map(regionalFeatureToOlFeature);
+    const compactResult = decodeEncodedPayloadToOlFeatures(encoded.payload, { compact: true });
+
+    assert.equal(compactResult.featureCount, fixtures.length);
+    assert.equal(compactResult.vertexCount, encoded.vertexCount);
+    assert.equal(compactResult.features.length, referenceOl.length);
+
+    for (let i = 0; i < fixtures.length; i++) {
+      const refFeat = referenceOl[i];
+      const cmpFeat = compactResult.features[i];
+      assert.equal(cmpFeat.getId(), refFeat.getId());
+      assert.equal(cmpFeat.get('kind'), refFeat.get('kind'));
+      assert.equal(cmpFeat.getGeometry()?.getType(), refFeat.getGeometry()?.getType());
+      assert.deepEqual(
+        (cmpFeat.getGeometry() as any).getCoordinates(),
+        (refFeat.getGeometry() as any).getCoordinates(),
+        `Flat-decoded coordinates must match nested decode for ${fixtures[i].id}`
+      );
+    }
+
+    // Compact building omits redundant/null keys while preserving click-derivable OSM identity
+    const compactBuilding = compactResult.features[2];
+    assert.equal(compactBuilding.get('featureDomain'), undefined);
+    assert.equal(compactBuilding.get('anchorUtm'), undefined);
+    assert.equal(compactBuilding.get('tags'), undefined);
+    assert.equal(compactBuilding.get('areaSqMeters'), 756);
+    assert.deepEqual(parseOsmIdentityFromFeatureId(String(compactBuilding.getId())), {
+      osmType: 'way',
+      osmId: 303,
+    });
+    assert.deepEqual(parseOsmIdentityFromFeatureId('osm:relation:404:outer:0'), {
+      osmType: 'relation',
+      osmId: 404,
+    });
+  });
+
+  it('enforces adaptive feature-count and estimated-byte budgets while strictly protecting visible viewport chunks', async () => {
+    const { metadata } = buildSyntheticRegionalVectorMapDataset('twente-pilot');
+    const chunkCoords: Array<[number, number]> = [
+      [85, 1414],
+      [86, 1414],
+      [87, 1414],
+      [88, 1414],
+    ];
+    const featuresPerChunk = 200;
+    const chunkPayloads = new Map<string, ReturnType<typeof encodeRegionalLayerPayload>['payload']>();
+
+    for (const [cx, cy] of chunkCoords) {
+      const key = formatRegionalChunkKey(cx, cy);
+      const baseE = cx * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200;
+      const baseN = cy * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200;
+      const feats: RegionalVectorFeature[] = [];
+      for (let i = 0; i < featuresPerChunk; i++) {
+        const ox = baseE + (i % 20) * 15;
+        const oy = baseN + Math.floor(i / 20) * 15;
+        feats.push({
+          id: `osm:way:${cx * 10000 + i}`,
+          osmType: 'way',
+          osmId: cx * 10000 + i,
+          layerId: 'buildings_detail',
+          kind: 'building_residential',
+          geomType: 'Polygon',
+          coords: [
+            [
+              [ox, oy],
+              [ox + 10, oy],
+              [ox + 10, oy + 10],
+              [ox, oy + 10],
+              [ox, oy],
+            ],
+          ],
+          anchorUtm: [ox + 5, oy + 5],
+          areaSqMeters: 100,
+          rank: 10,
+        });
+      }
+      chunkPayloads.set(
+        key,
+        encodeRegionalLayerPayload({
+          layerId: 'buildings_detail',
+          originEasting: metadata.originEasting,
+          originNorthing: metadata.originNorthing,
+          features: feats,
+          chunk: { cx, cy, chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS },
+        }).payload
+      );
+    }
+
+    const manifest: RegionalVectorMapManifest = {
+      available: true,
+      sourceKind: 'sqlite_pack',
+      packPath: null,
+      fileSizeBytes: 8192,
+      metadata,
+      layers: REGIONAL_VECTOR_LAYER_IDS.map((layerId) => {
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
+        if (layerId === 'buildings_detail') {
+          return {
+            layerId,
+            label: spec.label,
+            tier: spec.tier,
+            deliveryMode: 'chunked' as const,
+            chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
+            chunkCount: chunkCoords.length,
+            minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
+            maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
+            featureCount: chunkCoords.length * featuresPerChunk,
+            vertexCount: chunkCoords.length * featuresPerChunk * 5,
+            rawBytes: 8192,
+            compressedBytes: 2048,
+            sha256: '0'.repeat(64),
+            url: null,
+            chunkUrlTemplate: '/api/regional-map/layers/buildings_detail/chunks/{cx}/{cy}',
+            availableChunks: chunkCoords.map(([cx, cy]) => [cx, cy, featuresPerChunk, 512] as const),
+          };
+        }
+        return {
+          layerId,
+          label: spec.label,
+          tier: spec.tier,
+          deliveryMode: 'monolithic' as const,
+          chunkSizeMeters: null,
+          chunkCount: 0,
+          minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
+          maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
+          featureCount: 0,
+          vertexCount: 0,
+          rawBytes: 64,
+          compressedBytes: 32,
+          sha256: '0'.repeat(64),
+          url: `/api/regional-map/layers/${layerId}`,
+          chunkUrlTemplate: null,
+        };
+      }),
+    };
+
+    const resident = new Set<string>();
+    const evicted: string[] = [];
+    // Chunk count cap is generous (10), but feature cap (350) & byte cap are tight (< 2 dense chunks)
+    const oneChunkEstBytes = estimateRegionalChunkMemoryBytes(featuresPerChunk, featuresPerChunk * 5);
+    const controller = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+      manifest,
+      maxLoadedChunksPerLayer: 10,
+      maxLoadedFeaturesPerLayer: 350,
+      maxEstimatedBytesPerLayer: Math.round(oneChunkEstBytes * 1.8),
+      inactiveChunkReleaseGraceMs: null,
+      fetchLayerPayload: async (url, layerId) => {
+        if (layerId === 'buildings_detail') {
+          const m = /chunks\/(-?\d+)\/(-?\d+)$/.exec(url)!;
+          return chunkPayloads.get(formatRegionalChunkKey(Number(m[1]), Number(m[2])))!;
+        }
+        return encodeRegionalLayerPayload({
+          layerId,
+          originEasting: metadata.originEasting,
+          originNorthing: metadata.originNorthing,
+          features: [],
+        }).payload;
+      },
+      convertFeatures: (decoded) => decoded,
+      commitLayer: () => {},
+      commitLayerChunk: (_id, key) => {
+        resident.add(key);
+      },
+      evictLayerChunk: (_id, key) => {
+        resident.delete(key);
+        evicted.push(key);
+      },
+    });
+
+    // 1. Viewport showing 3 dense chunks (600 features > 350 cap): ALL 3 visible chunks MUST be protected!
+    await controller.ensureForViewport(3, {
+      minEasting: 85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxEasting: 87 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+      minNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+    });
+    assert.deepEqual([...resident].sort(), ['85:1414', '86:1414', '87:1414']);
+    assert.equal(evicted.length, 0, 'Visible viewport chunks must never be evicted even above soft budget');
+
+    // 2. Panning to single chunk 88:1414 allows adaptive feature/byte budget to evict ALL 3 non-visible dense chunks!
+    await controller.ensureForViewport(3, {
+      minEasting: 88 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxEasting: 88 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+      minNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+    });
+    assert.deepEqual([...resident], ['88:1414']);
+    assert.equal(evicted.length, 3, 'All 3 out-of-viewport dense chunks must be evicted to satisfy feature/byte budget');
+    assert.ok(controller.getSnapshot().activeEstimatedBytes <= oneChunkEstBytes * 1.1);
+    controller.dispose();
+  });
+
+  it('releases inactive building chunks after zoom-out grace period and cancels release on rapid zoom reversal', async () => {
+    const { metadata } = buildSyntheticRegionalVectorMapDataset('twente-pilot');
+    const chunkKey = formatRegionalChunkKey(85, 1414);
+    const payload = encodeRegionalLayerPayload({
+      layerId: 'buildings_detail',
+      originEasting: metadata.originEasting,
+      originNorthing: metadata.originNorthing,
+      features: [
+        {
+          id: 'osm:way:7701',
+          osmType: 'way',
+          osmId: 7701,
+          layerId: 'buildings_detail',
+          kind: 'building_residential',
+          geomType: 'Polygon',
+          coords: [
+            [
+              [85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50, 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50],
+              [85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 65, 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50],
+              [85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 65, 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 65],
+              [85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50, 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 65],
+              [85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50, 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50],
+            ],
+          ],
+          anchorUtm: [85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 57, 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 57],
+          areaSqMeters: 225,
+          rank: 10,
+        },
+      ],
+      chunk: { cx: 85, cy: 1414, chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS },
+    }).payload;
+
+    const manifest: RegionalVectorMapManifest = {
+      available: true,
+      sourceKind: 'sqlite_pack',
+      packPath: null,
+      fileSizeBytes: 2048,
+      metadata,
+      layers: REGIONAL_VECTOR_LAYER_IDS.map((layerId) => {
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
+        if (layerId === 'buildings_detail') {
+          return {
+            layerId,
+            label: spec.label,
+            tier: spec.tier,
+            deliveryMode: 'chunked' as const,
+            chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
+            chunkCount: 1,
+            minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
+            maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
+            featureCount: 1,
+            vertexCount: 5,
+            rawBytes: 256,
+            compressedBytes: 128,
+            sha256: '0'.repeat(64),
+            url: null,
+            chunkUrlTemplate: '/api/regional-map/layers/buildings_detail/chunks/{cx}/{cy}',
+            availableChunks: [[85, 1414, 1, 128] as const],
+          };
+        }
+        return {
+          layerId,
+          label: spec.label,
+          tier: spec.tier,
+          deliveryMode: 'monolithic' as const,
+          chunkSizeMeters: null,
+          chunkCount: 0,
+          minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
+          maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
+          featureCount: 0,
+          vertexCount: 0,
+          rawBytes: 64,
+          compressedBytes: 32,
+          sha256: '0'.repeat(64),
+          url: `/api/regional-map/layers/${layerId}`,
+          chunkUrlTemplate: null,
+        };
+      }),
+    };
+
+    let fetchCount = 0;
+    let clearLayerCalls = 0;
+    const resident = new Set<string>();
+    const controller = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+      manifest,
+      inactiveChunkReleaseGraceMs: 120,
+      fetchLayerPayload: async (_url, layerId) => {
+        if (layerId === 'buildings_detail') {
+          fetchCount += 1;
+          return payload;
+        }
+        return encodeRegionalLayerPayload({
+          layerId,
+          originEasting: metadata.originEasting,
+          originNorthing: metadata.originNorthing,
+          features: [],
+        }).payload;
+      },
+      convertFeatures: (decoded) => decoded,
+      commitLayer: () => {},
+      commitLayerChunk: (_id, key) => {
+        resident.add(key);
+      },
+      clearLayerChunks: () => {
+        clearLayerCalls += 1;
+        resident.clear();
+      },
+    });
+
+    const localBox = {
+      minEasting: 85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 10,
+      maxEasting: 85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+      minNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 10,
+      maxNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+    };
+
+    // 1. Load at 3 m/px
+    await controller.ensureForViewport(3, localBox);
+    assert.deepEqual([...resident], [chunkKey]);
+    assert.equal(fetchCount, 1);
+
+    // 2. Zoom out to 24 m/px, then rapidly zoom back in after 40 ms (before 120 ms grace expires)
+    await controller.ensureForViewport(24, localBox);
+    assert.equal(controller.getSnapshot().byLayer.buildings_detail.chunkStats?.inactiveReleasePending, true);
+    await new Promise((r) => setTimeout(r, 40));
+    await controller.ensureForViewport(3, localBox);
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(clearLayerCalls, 0, 'Rapid zoom reversal before grace expiry must cancel release');
+    assert.equal(fetchCount, 1, 'Cancelled release must avoid unnecessary chunk reload');
+    assert.deepEqual([...resident], [chunkKey]);
+
+    // 3. Zoom out to 24 m/px and wait past 120 ms grace period -> must release via clearLayerChunks
+    await controller.ensureForViewport(24, localBox);
+    await new Promise((r) => setTimeout(r, 180));
+    assert.equal(clearLayerCalls, 1, 'Inactive chunked layer must release via clearLayerChunks after grace period');
+    assert.equal(resident.size, 0);
+    assert.equal(controller.getSnapshot().loadedChunkCount, 0);
+    assert.equal(controller.getSnapshot().inactiveReleaseCount, 1);
+
+    // 4. Revisit local zoom -> reloads cleanly and records reloadedChunkCount
+    await controller.ensureForViewport(3, localBox);
+    assert.equal(fetchCount, 2);
+    assert.deepEqual([...resident], [chunkKey]);
+    assert.equal(controller.getSnapshot().reloadedChunkCount, 1);
+    controller.dispose();
+  });
+
+  it('caps concurrent chunk loads, aborts out-of-viewport inflight requests, and drops late stale responses without evicting active chunks', async () => {
+    const { metadata } = buildSyntheticRegionalVectorMapDataset('twente-pilot');
+    const chunkCoords: Array<[number, number]> = [
+      [85, 1414],
+      [86, 1414],
+      [87, 1414],
+      [88, 1414],
+      [89, 1414],
+      [90, 1414],
+    ];
+    const emptyChunkPayload = (cx: number, cy: number) =>
+      encodeRegionalLayerPayload({
+        layerId: 'buildings_detail',
+        originEasting: metadata.originEasting,
+        originNorthing: metadata.originNorthing,
+        features: [
+          {
+            id: `osm:way:${cx * 100 + cy}`,
+            osmType: 'way',
+            osmId: cx * 100 + cy,
+            layerId: 'buildings_detail',
+            kind: 'building_residential',
+            geomType: 'Polygon',
+            coords: [
+              [
+                [cx * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50, cy * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50],
+                [cx * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 60, cy * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50],
+                [cx * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 60, cy * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 60],
+                [cx * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50, cy * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 60],
+                [cx * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50, cy * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50],
+              ],
+            ],
+            anchorUtm: [cx * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 55, cy * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 55],
+            areaSqMeters: 100,
+            rank: 10,
+          },
+        ],
+        chunk: { cx, cy, chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS },
+      }).payload;
+
+    const manifest: RegionalVectorMapManifest = {
+      available: true,
+      sourceKind: 'sqlite_pack',
+      packPath: null,
+      fileSizeBytes: 4096,
+      metadata,
+      layers: REGIONAL_VECTOR_LAYER_IDS.map((layerId) => {
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
+        if (layerId === 'buildings_detail') {
+          return {
+            layerId,
+            label: spec.label,
+            tier: spec.tier,
+            deliveryMode: 'chunked' as const,
+            chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
+            chunkCount: chunkCoords.length,
+            minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
+            maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
+            featureCount: chunkCoords.length,
+            vertexCount: chunkCoords.length * 5,
+            rawBytes: 1024,
+            compressedBytes: 512,
+            sha256: '0'.repeat(64),
+            url: null,
+            chunkUrlTemplate: '/api/regional-map/layers/buildings_detail/chunks/{cx}/{cy}',
+            availableChunks: chunkCoords.map(([cx, cy]) => [cx, cy, 1, 128] as const),
+          };
+        }
+        return {
+          layerId,
+          label: spec.label,
+          tier: spec.tier,
+          deliveryMode: 'monolithic' as const,
+          chunkSizeMeters: null,
+          chunkCount: 0,
+          minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
+          maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
+          featureCount: 0,
+          vertexCount: 0,
+          rawBytes: 64,
+          compressedBytes: 32,
+          sha256: '0'.repeat(64),
+          url: `/api/regional-map/layers/${layerId}`,
+          chunkUrlTemplate: null,
+        };
+      }),
+    };
+
+    let activeFetches = 0;
+    let maxObservedConcurrency = 0;
+    const abortedSignals: string[] = [];
+    let releaseLateStaleChunk!: () => void;
+    const committedKeys: string[] = [];
+    const resident = new Set<string>();
+
+    const controller = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+      manifest,
+      maxLoadedChunksPerLayer: 2,
+      maxConcurrentChunkLoads: 2,
+      cancelStaleChunkRequests: true,
+      fetchLayerPayload: async (url, layerId, signal) => {
+        if (layerId !== 'buildings_detail') {
+          return encodeRegionalLayerPayload({
+            layerId,
+            originEasting: metadata.originEasting,
+            originNorthing: metadata.originNorthing,
+            features: [],
+          }).payload;
+        }
+        const m = /chunks\/(-?\d+)\/(-?\d+)$/.exec(url)!;
+        const cx = Number(m[1]);
+        const cy = Number(m[2]);
+        const key = formatRegionalChunkKey(cx, cy);
+
+        activeFetches += 1;
+        maxObservedConcurrency = Math.max(maxObservedConcurrency, activeFetches);
+        signal.addEventListener('abort', () => {
+          abortedSignals.push(key);
+        });
+
+        try {
+          if (key === '85:1414') {
+            // Simulate a late response that resolves EVEN IF abort fired, verifying post-fetch staleness guard
+            await new Promise<void>((resolve) => {
+              releaseLateStaleChunk = resolve;
+            });
+            return emptyChunkPayload(cx, cy);
+          }
+          await new Promise((r) => setTimeout(r, 15));
+          return emptyChunkPayload(cx, cy);
+        } finally {
+          activeFetches -= 1;
+        }
+      },
+      convertFeatures: (decoded) => decoded,
+      commitLayer: () => {},
+      commitLayerChunk: (_id, key) => {
+        committedKeys.push(key);
+        resident.add(key);
+      },
+      evictLayerChunk: (_id, key) => {
+        resident.delete(key);
+      },
+    });
+
+    // 1. Request chunks 85..88 concurrently -> max concurrency must stay <= 2
+    const p1 = controller.ensureForViewport(3, {
+      minEasting: 85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxEasting: 88 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+      minNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+    });
+    await new Promise((r) => setTimeout(r, 5));
+
+    // 2. Immediately pan far east to chunks 89..90 while 85:1414 is still pending!
+    const p2 = controller.ensureForViewport(3, {
+      minEasting: 89 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxEasting: 90 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+      minNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+      maxNorthing: 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+    });
+
+    await p2;
+    assert.deepEqual([...resident].sort(), ['89:1414', '90:1414']);
+
+    // 3. Now let late stale chunk 85:1414 resolve AFTER viewport moved to 89..90
+    if (releaseLateStaleChunk) releaseLateStaleChunk();
+    await p1;
+
+    assert.ok(maxObservedConcurrency <= 2, `Expected max concurrency <= 2, got ${maxObservedConcurrency}`);
+    assert.equal(
+      committedKeys.includes('85:1414'),
+      false,
+      'Late stale chunk 85:1414 must NEVER commit obsolete geometry after viewport moved away'
+    );
+    assert.deepEqual(
+      [...resident].sort(),
+      ['89:1414', '90:1414'],
+      'Late stale completion must NEVER evict currently visible chunks 89:1414 or 90:1414'
+    );
+    assert.ok(
+      controller.getSnapshot().staleChunksAbortedCount > 0,
+      'Controller must account for aborted/skipped stale chunks'
+    );
+    controller.dispose();
+  });
+
+  it('keeps index.html strictly free of external font/CDN URLs and parses benchmark memory policy flags', () => {
+    const htmlPath = path.resolve(process.cwd(), 'index.html');
+    const html = fs.readFileSync(htmlPath, 'utf-8');
+    assert.equal(/fonts\.googleapis\.com|fonts\.gstatic\.com/i.test(html), false, 'index.html must not load external Google Fonts');
+    assert.equal(/<link[^>]+href=["']https?:\/\//i.test(html), false, 'index.html must not contain external <link href="http(s)://..."> requests');
+    assert.equal(/<script[^>]+src=["']https?:\/\//i.test(html), false, 'index.html must not contain external <script src="http(s)://..."> requests');
+
+    const cmpCli = parseRegionalVectorMapBenchmarkCli(
+      ['--pack=data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite', '--compare-baseline', '--chunk-grace-ms=4000'],
+      {},
+      '/workspace'
+    );
+    assert.equal(cmpCli.compareBaseline, true);
+    assert.equal(cmpCli.memoryPolicy, 'optimized');
+    assert.equal(cmpCli.chunkGraceMsOverride, 4000);
+
+    const baseCli = parseRegionalVectorMapBenchmarkCli(
+      ['--synthetic', '--memory-policy=baseline'],
+      {},
+      '/workspace'
+    );
+    assert.equal(baseCli.memoryPolicy, 'baseline');
+    assert.equal(baseCli.compareBaseline, false);
+  });
 });
+

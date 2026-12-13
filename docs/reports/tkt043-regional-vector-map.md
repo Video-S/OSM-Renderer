@@ -1,7 +1,7 @@
 # TKT-043 — Lightweight Regional Vector Map Implementation & Verification Report
 
-- **Date:** 2026-12-13 (Follow-up Evaluation & Optimization Pass — `RVMAP1` v1.2.0)
-- **Ticket:** [`tickets/TKT-043-regional-vector-map.md`](../../tickets/TKT-043-regional-vector-map.md) (`in_progress` — pending owner real-Twente v1.2.0 regeneration, hardware benchmarking, and visual acceptance)
+- **Date:** 2026-12-13 (Final Runtime Memory Optimization & Housekeeping Pass — `RVMAP1` v1.2.0 unchanged)
+- **Ticket:** [`tickets/TKT-043-regional-vector-map.md`](../../tickets/TKT-043-regional-vector-map.md) (`in_progress` — owner visually accepted v1.2.0 on real Twente; pending final owner hardware memory comparison on existing `twente-full-v12.rvmap.sqlite`)
 - **Decision Record:** [`ADR-0019`](../decisions/ADR-0019-lightweight-regional-vector-map.md)
 
 ---
@@ -35,73 +35,97 @@ Following owner evaluation of the initial v1.1.0 build on real Twente data, thre
   3. **Uncached per-frame full re-rasterization** (`mode: 'uncached_rerender'` without interaction hint — directly comparable to v1.1.0), and
   4. **Isolated `renderSync()` CPU draw cost** across `overview (42)`, `regional (16)`, `district (5)`, and `local (2.5 m/px)`.
 
+### C. Targeted Runtime Memory Optimization & Housekeeping Pass (`RVMAP1` v1.2.0 Unchanged)
+- **Owner Real-Twente v1.2.0 Baseline Evidence:**
+  - Owner accepted visual usefulness, complete building representation, and interactive responsiveness on `twente-full-v12.rvmap.sqlite` (`18.66 MiB`, `484,964` total features).
+  - Remaining concern was runtime JS heap consumption: `91.1 MiB` initial overview → `354.6 MiB` post-cold-zoom → `822.5 MiB` post-pan → **`1,046.3 MiB` peak observed JS heap** (max `9` resident building chunks, `0` evictions).
+- **Allocation & Retention Audit Findings (Not a Leak, but High Retained + Transient Footprint):**
+  1. **Duplicate Geometry & Tuple Allocations:** `decodeRegionalLayerPayload` materialized full `RegionalVectorFeature` arrays with nested `[easting, northing]` tuple arrays for every vertex before `regionalFeatureToOlFeature` converted them into OpenLayers geometries, doubling transient peak allocations during chunk decode.
+  2. **Heavy Per-Feature Property Maps & `ObjectEvent` Dispatch:** Each OpenLayers building `Feature` stored redundant OSM/label/bounds properties (`osmType`, `osmId`, `layer`, `label`, `areaSqM`, `centroid`, `bbox`, etc.) via default `Feature` construction/event hooks across tens of thousands of footprints.
+  3. **Chunk-Count-Only Budget (`16` chunks) Ignored Urban Density & Never Released on Zoom-Out:** Urban `4,096 m` chunks (Enschede/Hengelo) hold vastly more features than rural chunks, so `9` resident chunks stayed below `16` (`0` evictions) and remained permanently resident even after zooming back out to overview scale.
+  4. **Unbounded Parallel Chunk Fetches & Per-Feature Removal Loops:** Multiple chunks decoded and inserted simultaneously during rapid pan/zoom, while eviction called `removeFeature()` in a per-feature loop.
+- **Implemented Runtime Improvements (100% Compatible with Existing `twente-full-v12.rvmap.sqlite` — Zero Pack Regeneration Needed):**
+  1. **Direct Flat-Coordinate OL Decode & Compact Metadata (`RegionalMapProjectionOl.ts`):** `decodeEncodedPayloadToOlFeatures(payload, { compact: true })` decodes `RVMAP1` v1.2.0 delta coordinates straight into flat OpenLayers coordinate arrays (`LineString(flat, 'XY')`, `Polygon(flat, 'XY', ends)`, `MultiPolygon(flat, 'XY', endss)`), attaches minimal properties silently (`setProperties(props, true)`), and resolves OSM provenance (`parseOsmIdentityFromFeatureId`) and extent center lazily on click inspection.
+  2. **Adaptive Residency Budgets (`RegionalLayerLifecycle.ts`, `REGIONAL_DEFAULT_MEMORY_POLICY`):** Supplements `maxLoadedChunksPerLayer = 10` with `maxLoadedFeaturesPerLayer = 45,000` and `maxEstimatedBytesPerLayer = 48 MiB` (`estimateRegionalChunkMemoryBytes`: `featureCount * 640 + vertexCount * 40`), strictly protecting live `activeViewportKeys` from eviction.
+  3. **Inactive Zoom-Out Release with Grace Period:** Releases all `buildings_detail` chunks via `VectorSource.clear(true)` after `inactiveChunkReleaseGraceMs = 4,000 ms` above `6 m/px`; rapid zoom reversals cancel the timer cleanly with zero reload cost.
+  4. **Bounded Preparation Concurrency & Per-Chunk Abort/Stale Guards:** Caps concurrent chunk fetch/decode/commit at `maxConcurrentChunkLoads = 2` (prioritized nearest viewport center), aborts departed chunks via per-chunk `AbortController`, and rejects late stale completions before commit or eviction. Batched `VectorSource.removeFeatures(prev)` replaces per-feature eviction loops, and unmount clears all sources.
+  5. **Reproducible Baseline A/B Mode & Benchmark Memory Lifecycle Suite:** `?memoryPolicy=baseline` reproduces v1.2.0 behavior on the exact same pack. `benchmarks/regionalVectorMapRunner.ts` adds `--compare-baseline`, diagnostic-only `--js-flags=--expose-gc` + CDP `HeapProfiler.collectGarbage` (separating transient peak, settled heap, and post-GC retained heap — never used in runtime app code), and a 4-phase `memoryLifecycle` stress suite (urban multi-hub churn & eviction, evicted-area revisit reload cost, zoom-out inactive release & grace period, and rapid-navigation stale-request churn).
+- **Offline & Dependency Housekeeping:**
+  - **Strict Air-Gapped HTML Cleanup (`index.html`):** Removed the 3 external `fonts.googleapis.com` / `fonts.gstatic.com` `<link>` tags; `benchmarks/regionalVectorMapRunner.ts` now fails on **any** external network request with zero font exemptions.
+  - **Lockfile & Non-Breaking `npm audit` Classification (`package-lock.json`):** Generated/synchronized `package-lock.json` and applied non-breaking `npm audit fix` (zero changes to `package.json`), resolving **2 of 8** advisories cleanly (`ws 8.22.0 -> 8.23.2` high, `cross-spawn 7.0.6 -> 7.1.2` critical). The remaining **6** reported advisories were intentionally not force-upgraded (`--force` would introduce breaking downgrades) and have **zero browser / offline regional-map runtime exposure**:
+    - *Server-side legacy live-Overpass XML path only (`3` entries in prod tree):* `xmldom@0.6.0` (critical, no upstream fix; used only by `src/server/osm/osmDataHandler.ts` live Overpass XML fallback & 2 topology tests) and `@xmldom/xmldom@0.8.3` / `osmtogeojson@3.0.0-beta.5` (`--force` would downgrade `osmtogeojson` to `2.2.12`, breaking multipolygon conversion).
+    - *Dev-only (`3` entries in `devDependencies`):* `minimatch@10.2.6` (moderate) via `typedoc@0.28.20` / `typedoc-plugin-markdown` (used strictly by `npm run docs:api`; `--force` would downgrade `typedoc` to `0.23.25`).
+
 ---
 
 ## 2. Deterministic Verification Results (Sandbox / Synthetic Harness)
 
-> **Evidence Boundary:** All results below were measured in the Linux sandbox against the deterministic synthetic Twente fixture (`RVMAP1` v1.2.0, `532` features across `8` layers including `470` `buildings_detail` footprints spanning `6` aligned `4,096 m` spatial chunks) and minimal canonical-schema SQLite OSM stores. They **do not** substitute for regenerating and benchmarking the real 49.2 × 41.0 km Twente pack from `overijssel-261114-8ae28196.sqlite` on owner hardware.
+> **Evidence Boundary:** All results below were measured in the Linux sandbox against the deterministic synthetic Twente fixture (`RVMAP1` v1.2.0, `532` features across `8` layers including `470` `buildings_detail` footprints spanning `6` aligned `4,096 m` spatial chunks) and minimal canonical-schema SQLite OSM stores. Because the synthetic fixture has only `6` populated building chunks (`<= 10` chunk limit / `470 <= 45,000` feature limit), LRU eviction is additionally exercised deterministically in unit tests; real multi-hundred-thousand-building heap savings must be measured on owner hardware against `twente-full-v12.rvmap.sqlite`.
 
 ### Automated Tests & Build Checks (`2026-12-13`)
-- `npx tsx --test src/world/RegionalVectorMap.test.ts` — **13 / 13 passed** (`0` failed):
-  1. Douglas-Peucker simplification & decimeter delta codec (`<= 0.15 m`)
-  2. Direct preparation from canonical-schema SQLite OSM store (zero `OSMTILE1`; **all** valid physical buildings preserved — large industrial in `buildings_major`, ordinary `house`, `detached`, `shed`, `garage`, generic `building=yes` in `buildings_detail`; only `demolished`, `proposed`, `< 1.0 m²` sliver, and non-building clutter omitted; overwrite guard & provenance checks)
-  3. Coordinate round-trip across Hengelo, Enschede, Almelo, Oldenzaal, German border outside Overijssel extract, and `1,024 m` tile seam (`tx_340_ty_5660`) within `< 0.01 m`
-  4. Offline HTTP handler security (strict `:layerId` allowlist, deflate passthrough, explicit `503` on missing configured pack, zero external URLs)
-  5. Deterministic synthetic operational overlay stepping, route waypoint editing, and zone polygon editing
-  6. CLI argument parser verification for Bash and PowerShell invocations
-  7. Multipolygon correctness: disconnected outers, segment stitching, CCW/CW inner holes, large industrial courtyard (`buildings_major`), **small residential `288 m²` courtyard house (`buildings_detail`, `osm:relation:6004`, retaining `30 m²` courtyard hole)**, and incomplete relation preservation
-  8. Transport continuity: short `18 m` primary bridge, `12 m` rail switch, `25 m` tertiary connector, pinned T-junction vertex, isolated stub omission
-  9. Session-scoped monolithic layer loading lifecycle (coalescing, explicit error capture, retry recovery, `dispose()` abort safety)
-  10. Canonical provenance defaults & `NODE_ENV=production` `503` enforcement
-  11. **Spatial `4,096 m` chunking, SQLite `layer_chunks` integrity & tamper detection, and strict HTTP `/chunks/:cx/:cy` security validation** (rejecting path traversal `../1`, non-integers `1.5`/`abc`, out-of-range coords, and chunk/monolithic endpoint mismatches with `400`; `404` on empty chunks; tamper detection via `verifyAllLayersIntegrity()`)
-  12. **Viewport-scoped spatial chunk streaming with bounded LRU eviction** (`maxLoadedChunksPerLayer: 4` across 6 chunks evicting oldest chunks cleanly, failure isolation without passive retry storms, explicit `retryFailedLayers()` recovery)
-  13. **Default-off synthetic operational overlays & `RegionalMapStyles` memoization** (identical cached `Style` instances across calls, fill-only buildings at `8 m/px` vs stroked at `3 m/px`)
-- Full `npm test` suite — **555 tests across 54 suites: 543 passed, 9 failed, 3 skipped** (all 9 failures are pre-existing unrelated road/railway geometry tests; `+3` new passing tests, zero regressions).
+- `npx tsx --test src/world/RegionalVectorMap.test.ts` — **18 / 18 passed** (`0` failed, `0` skipped):
+  1–13. All prior `RVMAP1` v1.2.0 tests (codec, direct canonical SQLite prep with complete physical buildings, `EPSG:25832` round-trip, offline HTTP security, overlay stepping/editing, CLI parser, multipolygon holes & incomplete relations, visual transport continuity, session-scoped layer lifecycle, canonical provenance & prod `503`, `4,096 m` spatial chunking + SQLite integrity/tamper detection + `/chunks/:cx/:cy` security, viewport chunk streaming + LRU eviction, default-off overlays + style memoization).
+  14. **Direct flat-coordinate OpenLayers decoding (`decodeEncodedPayloadToOlFeatures`) parity & compact metadata:** Verifies exact geometry/coordinate parity with legacy `decodeRegionalLayerPayload` + `regionalFeatureToOlFeature` across `LineString`, `Polygon`, and `MultiPolygon` (with inner holes), compact property omission, and `parseOsmIdentityFromFeatureId` round-trip.
+  15. **Adaptive feature-count & estimated-byte residency budgets with live-viewport protection:** Verifies dense chunks trigger LRU eviction well below chunk-count caps while strictly protecting live `activeViewportKeys`.
+  16. **Inactive zoom-out release & rapid zoom-reversal cancellation:** Verifies `buildings_detail` chunks remain resident during `inactiveChunkReleaseGraceMs`, cancel release cleanly on rapid zoom reversal, and release via `clearLayerChunks` after grace expiry.
+  17. **Bounded chunk preparation concurrency (`maxConcurrentChunkLoads = 2`), per-chunk abort, and late stale-response rejection:** Verifies in-flight concurrency never exceeds cap, departed chunks abort cleanly, and late responses never commit obsolete geography or evict live viewport chunks.
+  18. **Strict offline `index.html` asset audit & benchmark CLI flag parsing:** Verifies zero external `http(s)://` font/CDN `<link>` or `<script>` tags in `index.html` and verifies `--memory-policy`, `--compare-baseline`, and `--chunk-grace-ms` parsing.
+- Full `npm test` suite — **560 tests across 54 suites: 548 passed, 9 failed, 3 skipped** (all 9 failures are pre-existing unrelated road/railway geometry tests; `+5` new passing tests, zero regressions).
 - `npm run docs:api` — **passed (`0` errors, `5` pre-existing warnings)**.
 - `npm run lint` (`tsc --noEmit`) & `npm run build` (`vite build`) — **passed (`0` errors)**; `0 kB` added to default 3D viewer entry bundle.
 
-### Synthetic Headless Chromium Benchmark (`benchmarks/results/tkt043-synthetic-regional-map.json`)
-Executed via `npx tsx benchmarks/regionalVectorMapRunner.ts --synthetic --output=benchmarks/results/tkt043-synthetic-regional-map.json --markdown=benchmarks/results/tkt043-synthetic-regional-map.md` under strict air-gapped Playwright route blocking (`1280×720`, software-composited Linux headless Chromium):
+### Synthetic Headless Chromium `--compare-baseline` Benchmark (`benchmarks/results/tkt043-synthetic-regional-map.json`)
+Executed via `npx tsx benchmarks/regionalVectorMapRunner.ts --synthetic --compare-baseline --quick --output=benchmarks/results/tkt043-synthetic-regional-map.json --markdown=benchmarks/results/tkt043-synthetic-regional-map.md` under strict air-gapped Playwright route blocking (`1280×720`, software-composited Linux headless Chromium, diagnostic-only `--expose-gc` + CDP GC):
 
-| Metric | Measured (Synthetic Linux Headless Harness, `RVMAP1` v1.2.0) |
-| --- | --- |
-| Offline Air-Gapped Audit | **PASSED** (`0` external map requests, `0` page errors, `0` failed layers, `0` demo overlays enabled at startup) |
-| Synthetic Pack Size (`twente-full` extent) | `52.0 KiB` SQLite (`532` features, `2,863` vertices, `105.7 KiB` raw → `16.2 KiB` deflated `6.52×`, `6` verified `buildings_detail` chunks) |
-| Startup (`manifest` / `overview layers` / cold Vite ready) | `49.4 ms` / `91.9 ms` / `3733.1 ms` |
-| JS Heap Memory (`performance.memory`) | Post-Overview `80.3 MiB` · Post-Cold-Zoom `86.9 MiB` · Post-Pan `98.5 MiB` · Post-Overlay-Stress `107.8 MiB` · **Peak `107.8 MiB`** |
-| **Cold Zoom-In (`42 → 3 m/px`, 40 rAF frames)** | Triggered all 4 detail layers (`transport_secondary`, `settlements_minor`, `buildings_major`, `buildings_detail` chunk with `94` buildings converted in `3.5 ms` + committed in `2.0 ms`); rAF P95 `33.40 ms`, Async Canvas2D P95 `0.84 ms` |
-| **Real Playwright Pointer Drag (`DragPan` at `16 m/px`, 65 frames)** | **rAF Avg `16.66 ms` · P95 `16.70 ms` · Max `16.80 ms` (`0` frames `> 33.3 ms`)** · Async Canvas2D P95 **`0.81 ms`** |
-| **Interactive Drag (`ViewHint.INTERACTING`) — Drag Canvas2D P95 / Settled Re-Render** | Overview `0.87 ms` / `7.70 ms` · Regional `0.67 ms` / `8.90 ms` · District `0.70 ms` / `14.70 ms` · Local `0.60 ms` / `17.10 ms` *(17×–38× less Canvas2D work during drag than uncached re-rendering)* |
-| **Uncached Full Re-Render Pan (No Interaction Hint) — Async Canvas2D P95** | Overview `17.64 ms` · Regional `11.30 ms` · District `16.30 ms` · Local `22.67 ms` |
-| **Isolated Sync `renderSync()` CPU Draw Cost (16 steps/scale)** | Overview P95 `14.43 ms` · Regional P95 `10.25 ms` · District P95 `15.13 ms` · Local P95 `19.98 ms` |
-| Dynamic Synthetic Overlays (explicitly enabled, `6` / `60` units, 45 steps) | Baseline Avg `1.93 ms` (Max `12.40 ms`) · Stressed Avg `6.47 ms` (Max `19.80 ms`) |
-| Coordinate Round-Trip (`EPSG:25832`, 5 fixtures incl. DE border) | **Max error `0.0000 m`** (tolerance `<= 0.25 m`; all 5 passed) |
+| Metric | v1.2.0 Baseline (Synthetic) | Optimized Default (Synthetic) | Notes |
+| --- | ---: | ---: | --- |
+| Strict Offline Air-Gapped Audit | **PASSED** (`0` external reqs) | **PASSED** (`0` external reqs) | Zero external requests of **any** kind (including fonts) |
+| Synthetic Pack (`twente-full` extent) | `52.0 KiB` (`532` features, `6` chunks) | `52.0 KiB` (`532` features, `6` chunks) | Unchanged `RVMAP1` v1.2.0 format |
+| Peak Observed JS Heap | `91.5 MiB` | `91.4 MiB` | Transient + retained peak |
+| Post-Overview Retained (Post-GC) | `80.0 MiB` | `80.0 MiB` | Settled `80.4 MiB` |
+| Post-Cold-Zoom Retained (Post-GC) | `80.9 MiB` | `80.8 MiB` | Settled `83.4 MiB` |
+| Post-Urban-Churn Retained (Post-GC) | `82.5 MiB` | `82.4 MiB` | Settled `85.0 MiB` (synthetic has `6` total chunks) |
+| Post-Zoom-Out Retained (Post-GC) | `82.7 MiB` | `81.9 MiB` | Settled `83.5 MiB` (`-0.5 MiB` reclaimed on tiny fixture) |
+| Zoom-Out Chunks Remaining / Released | `6` / `0` | **`0` / `7`** | Released after grace period via `VectorSource.clear(true)` |
+| Real Pointer Drag (`DragPan`, `16 m/px`) | — | rAF Avg `16.66 ms` · P95 **`16.80 ms`** | `0` frames `> 33.3 ms`; Canvas2D P95 `0.80 ms` |
+| Regional / Local Interactive Drag P95 | `16.70 ms` / `33.38 ms` | `16.70 ms` / `33.40 ms` | Interactivity fully preserved |
+| Coordinate Round-Trip (`EPSG:25832`) | — | **Max error `0.0000 m`** | All 5 fixtures incl. DE border passed (`<= 0.25 m`) |
 
 ---
 
-## 3. Reproducible Owner Commands (Real Full Twente Dataset — `RVMAP1` v1.2.0)
+## 3. Reproducible Owner Commands (Existing Real Twente `RVMAP1` v1.2.0 Pack — No Regeneration Required)
 
-> **Safety Guarantee:** These commands write exclusively to `data/osm/regional-vector-map/*.rvmap.sqlite` and **never modify or overwrite** existing `OSMTILE1` mosaics or `overijssel-261114-8ae28196.sqlite`. Because `RVMAP1` schema upgraded from `1.1.0` to `1.2.0` (complete buildings + `layer_chunks` table), pass `--force` if replacing a previous `twente-full.rvmap.sqlite`, or write to a new filename (`twente-full-v12.rvmap.sqlite`) to keep both side by side.
+> **Zero Regeneration Guarantee:** The runtime memory optimizations are **100% compatible** with the existing `data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite` pack (`RVMAP1` v1.2.0). Do **not** regenerate or overwrite `twente-full-v12.rvmap.sqlite` or any `OSMTILE1` mosaics.
 
-### Step A — Generate the Full Twente `RVMAP1` v1.2.0 Pack from Canonical OSM SQLite
+### Step A — Run Side-by-Side `v1.2.0 Baseline` vs. `Optimized` Memory & Responsiveness Benchmark (Recommended)
+
+This runs both `?memoryPolicy=baseline` and `?memoryPolicy=optimized` back-to-back against your existing `twente-full-v12.rvmap.sqlite`, recording peak, settled, and diagnostic post-GC retained JS heap, urban multi-hub eviction, evicted-area reload latency, zoom-out inactive release, rapid stale-request churn, and strict `0`-external-request air-gapped verification.
 
 **Windows PowerShell:**
 ```powershell
-npx tsx scripts/build-regional-vector-map.ts `
-  --preset=twente-full `
-  --index=data/osm/overijssel-261114-8ae28196.sqlite `
-  --out=data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite
+npx tsx benchmarks/regionalVectorMapRunner.ts `
+  --pack=data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite `
+  --compare-baseline `
+  --viewport=1920x1080 `
+  --stress-units=60 `
+  --output=benchmarks/results/tkt043-owner-twente-full-v12-memory.json `
+  --markdown=benchmarks/results/tkt043-owner-twente-full-v12-memory.md
 ```
 
 **Bash (Linux / macOS / Git Bash):**
 ```bash
-npx tsx scripts/build-regional-vector-map.ts \
-  --preset=twente-full \
-  --index=data/osm/overijssel-261114-8ae28196.sqlite \
-  --out=data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite
+npx tsx benchmarks/regionalVectorMapRunner.ts \
+  --pack=data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite \
+  --compare-baseline \
+  --viewport=1920x1080 \
+  --stress-units=60 \
+  --output=benchmarks/results/tkt043-owner-twente-full-v12-memory.json \
+  --markdown=benchmarks/results/tkt043-owner-twente-full-v12-memory.md
 ```
 
-### Step B — Launch Locally & Visually Inspect Complete Buildings + Clean Default Geography
+*(Optional single-policy run: omit `--compare-baseline` to run only the default `optimized` policy, or pass `--memory-policy=baseline` for baseline only.)*
+
+### Step B — Optional Interactive Sanity Check (`?view=regional-map`)
 
 **Windows PowerShell:**
 ```powershell
@@ -115,36 +139,23 @@ OVERIJSSEL_REGIONAL_VECTOR_MAP_PATH=data/osm/regional-vector-map/twente-full-v12
 ```
 
 Open **`http://localhost:3000/?view=regional-map`**:
-- Confirm startup displays clean, unobstructed geography with synthetic operational overlays disabled by default (toggleable with one click via **Show All** in the Operational Overlays panel).
-- Zoom into residential neighborhoods in Hengelo, Enschede, Almelo, and villages (`<= 14 m/px` for `buildings_major`, `<= 6 m/px` for spatially chunked `buildings_detail`) and verify ordinary houses, terraced rows, sheds, garages, and multipolygon courtyards render consistently with stable OSM IDs on click.
+- Click buildings in `buildings_major` and `buildings_detail` to confirm OSM identity inspection (`osm:way:*` / `osm:relation:*`) remains intact with compact feature metadata.
+- Zoom into dense urban areas (Enschede / Hengelo), pan across multiple hubs, then zoom back out above `6 m/px` and wait `> 4 s` to confirm smooth inactive chunk release without visible glitches; test rapid zoom-out/zoom-in within `< 4 s` to confirm zero reload flicker.
 
-### Step C — Run Reproducible Hardware Benchmark on Real Full Twente v1.2.0 Pack
+### Reference — Rebuilding `twente-full-v12.rvmap.sqlite` (Only if Pack Is Missing)
 
-**Windows PowerShell:**
 ```powershell
-npx tsx benchmarks/regionalVectorMapRunner.ts `
-  --pack=data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite `
-  --viewport=1920x1080 `
-  --stress-units=60 `
-  --output=benchmarks/results/tkt043-owner-twente-full-v12.json `
-  --markdown=benchmarks/results/tkt043-owner-twente-full-v12.md
-```
-
-**Bash:**
-```bash
-npx tsx benchmarks/regionalVectorMapRunner.ts \
-  --pack=data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite \
-  --viewport=1920x1080 \
-  --stress-units=60 \
-  --output=benchmarks/results/tkt043-owner-twente-full-v12.json \
-  --markdown=benchmarks/results/tkt043-owner-twente-full-v12.md
+npx tsx scripts/build-regional-vector-map.ts `
+  --preset=twente-full `
+  --index=data/osm/overijssel-261114-8ae28196.sqlite `
+  --out=data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite
 ```
 
 ---
 
 ## 4. Limitations & Open Acceptance Gates
 
-1. **Owner Real-Twente v1.2.0 Generation & Hardware Benchmark:** Must run Steps A & C against `overijssel-261114-8ae28196.sqlite` on owner hardware to measure real full-Twente v1.2.0 `.rvmap.sqlite` file size, total building counts (`buildings_major` + `buildings_detail` across `4,096 m` chunks), real pointer-drag `rAF` pacing, interactive drag vs. settled re-rasterization latency, uncached re-render improvement over v1.1.0 (`73.52 ms` regional baseline), and peak JS heap.
-2. **Owner Visual Acceptance:** Visual legibility of complete residential/urban building footprints, `14 m/px` / `6 m/px` tier transitions, fill-only vs. stroked building styling at `4.5 m/px`, multipolygon holes, corridor continuity, and operational overlay usability remain the project owner's responsibility.
-3. **Dense Urban Chunk Tuning Headroom:** If owner hardware measurements on real Enschede/Hengelo centers show high settled re-rasterization cost or large single-chunk payloads at `<= 6 m/px`, `RVMAP_DEFAULT_CHUNK_SIZE_METERS` (`4,096 m` → `2,048 m`) or `buildings_detail` activation threshold (`6 m/px` → `4.5 m/px`) can be tuned cleanly without architectural changes.
+1. **Owner Hardware Memory Comparison (`--compare-baseline` on Existing `twente-full-v12.rvmap.sqlite`):** Visual usefulness, complete building representation, and interactive responsiveness were already accepted by the owner on v1.2.0. The remaining closure gate is running Step A on owner hardware to confirm acceptable peak and post-GC retained JS heap reduction across urban churn, evicted-hub revisit reload cost, and zoom-out inactive release relative to the `1,046.3 MiB` v1.2.0 baseline.
+2. **Dense Urban Tuning Headroom:** If owner hardware measurements on real Enschede/Hengelo centers still exceed desired heap headroom, the runtime policy thresholds (`maxLoadedFeaturesPerLayer`, `maxEstimatedBytesPerLayer`, `maxLoadedChunksPerLayer`) can be adjusted cleanly via `RegionalLayerLifecycle.ts` (and tested via `?maxChunkFeatures=...&maxChunks=...`) without changing `RVMAP1` v1.2.0.
+3. **Remaining `npm audit` Advisories (No Browser / Regional Map Exposure):** `xmldom@0.6.0` / `osmtogeojson` affect only the legacy server-side live-Overpass XML path and `minimatch` affects only dev-only `typedoc`; left unmodified to avoid breaking changes.
 4. **Out of Scope (Deferred to TKT-044+):** Dual-map mode switching & camera/lifecycle handoff with the 3D local viewer (`TKT-044`), authoritative regional routing graph, gameplay simulation rules, and cross-session static asset distribution (`TKT-046`).

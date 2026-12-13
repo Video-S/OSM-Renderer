@@ -2,17 +2,22 @@
  * Reproducible Regional Vector Map Benchmark Runner (TKT-043)
  *
  * Evaluates the standalone offline Regional Vector Map (`?view=regional-map`) under
- * air-gapped network conditions (all non-localhost requests aborted and audited):
+ * strict air-gapped network conditions (ALL non-localhost requests aborted and audited;
+ * zero exemptions including external fonts):
  * - Package disk size, raw/compressed layer payload sizes, feature/vertex counts, spatial chunks
  * - Manifest & initial overview startup latency (with clean default geography / demo overlays off)
  * - Cold continuous zoom from overview (42 m/px) to local (3 m/px), loading all 4 detail layers
  *   including spatially chunked `buildings_detail`
  * - Genuine Playwright pointer drag (`DragPan` / `ViewHint.INTERACTING`) at regional scale (16 m/px)
- * - Steady-state pan across overview (42), regional (16), district (5), and local (2.5 m/px),
- *   explicitly distinguishing:
- *     (a) interactive drag (`ViewHint.INTERACTING` offscreen blit) + settled post-drag re-rasterization
- *     (b) uncached per-frame full Canvas2D re-rasterization (programmatic pan without interaction hint)
- *     (c) isolated synchronous `renderSync()` CPU draw cost
+ * - Steady-state pan across overview (42), regional (16), district (5), and local (2.5 m/px)
+ * - Memory & chunk-lifecycle stress suite (with diagnostic-only Chromium `--expose-gc` +
+ *   CDP `HeapProfiler.collectGarbage` to distinguish retained heap from transient allocations):
+ *     (a) Repeated navigation across dense urban hubs triggering actual adaptive LRU eviction
+ *     (b) Revisiting previously evicted urban chunks (reload latency & residency)
+ *     (c) Zooming out past `buildings_detail`'s visibility threshold (grace period & full release)
+ *     (d) Rapid navigation while chunk requests are pending (stale cancellation & zero obsolete retention)
+ * - Optional `--compare-baseline` mode running `v1.2.0` (`?memoryPolicy=baseline`) vs
+ *   `optimized` (default) back-to-back on the exact same `RVMAP1` v1.2.0 pack
  * - Coordinate round-trip accuracy between OpenLayers EPSG:25832 and RegionalProjection / TileGrid
  * - Dynamic synthetic operational overlay update cost (baseline & stressed unit counts)
  */
@@ -42,6 +47,7 @@ import type {
 import type {
   RegionalLayerChunkStats,
   RegionalLayerTimingBreakdown,
+  RegionalMemoryPolicyMode,
 } from '../src/world/regionalMap/RegionalLayerLifecycle';
 
 export interface RegionalVectorMapBenchmarkCli {
@@ -50,6 +56,9 @@ export interface RegionalVectorMapBenchmarkCli {
   allowSyntheticPack: boolean;
   allowCustomSnapshot: boolean;
   preset: RegionalMosaicPresetId;
+  memoryPolicy: RegionalMemoryPolicyMode;
+  compareBaseline: boolean;
+  chunkGraceMsOverride: number | null;
   viewportWidth: number;
   viewportHeight: number;
   panStepsPerScale: number;
@@ -80,6 +89,11 @@ export interface CanvasRenderCostSummary {
   p95Ms: number;
   p99Ms: number;
   maxMs: number;
+}
+
+export interface HeapMilestoneSample {
+  settledMiB: number | null;
+  postGcMiB: number | null;
 }
 
 export interface RegionalColdDetailZoomResult {
@@ -137,6 +151,102 @@ export interface RegionalScalePanResult {
   peakJsHeapUsedMiB: number | null;
 }
 
+export interface RegionalMemoryLifecycleResult {
+  policyMode: RegionalMemoryPolicyMode;
+  totalAvailableBuildingChunks: number;
+  urbanMultiHub: {
+    hubsVisited: number;
+    hubLabels: string[];
+    distinctChunksObserved: number;
+    residentChunksAfter: number;
+    peakResidentChunks: number;
+    residentBuildingFeaturesAfter: number;
+    peakResidentBuildingFeatures: number;
+    evictedChunkCount: number;
+    peakJsHeapUsedMiB: number | null;
+    heapAfter: HeapMilestoneSample;
+  };
+  evictedRevisit: {
+    targetHubLabel: string;
+    revisitWallMs: number;
+    reloadedChunksDelta: number;
+    loadedChunksAfterRevisit: number;
+    failedLayersAfterRevisit: number;
+    heapAfter: HeapMilestoneSample;
+  };
+  zoomOutRelease: {
+    gracePeriodMs: number | null;
+    preReleaseLoadedChunks: number;
+    preReleaseBuildingFeatures: number;
+    preReleaseHeap: HeapMilestoneSample;
+    duringGraceLoadedChunks: number | null;
+    postReleaseLoadedChunks: number;
+    postReleaseBuildingFeatures: number;
+    inactiveReleaseCount: number;
+    postReleaseHeap: HeapMilestoneSample;
+    postGcHeapReclaimedMiB: number | null;
+  };
+  rapidStaleChurn: {
+    jumpsExecuted: number;
+    dwellMsPerJump: number;
+    staleChunksAbortedDelta: number;
+    loadedChunksAfterChurn: number;
+    evictedChunksAfterChurn: number;
+    failedLayersAfterChurn: number;
+    peakJsHeapUsedMiB: number | null;
+    heapAfter: HeapMilestoneSample;
+  };
+}
+
+export interface RegionalBaselineComparisonSummary {
+  baselinePolicy: RegionalMemoryPolicyMode;
+  optimizedPolicy: RegionalMemoryPolicyMode;
+  baseline: {
+    pageLoadToReadyMs: number;
+    coldZoomWallMs: number;
+    regionalDragP95Ms: number;
+    localDragP95Ms: number;
+    postOverviewPostGcMiB: number | null;
+    postColdZoomPostGcMiB: number | null;
+    postPanPostGcMiB: number | null;
+    postUrbanChurnPostGcMiB: number | null;
+    postZoomOutReleasePostGcMiB: number | null;
+    peakJsHeapUsedMiB: number | null;
+    peakResidentChunks: number;
+    peakResidentBuildingFeatures: number;
+    evictedChunkCount: number;
+    inactiveReleaseCount: number;
+    staleChunksAbortedCount: number;
+    postZoomOutLoadedChunks: number;
+    evictedRevisitWallMs: number;
+  };
+  optimized: {
+    pageLoadToReadyMs: number;
+    coldZoomWallMs: number;
+    regionalDragP95Ms: number;
+    localDragP95Ms: number;
+    postOverviewPostGcMiB: number | null;
+    postColdZoomPostGcMiB: number | null;
+    postPanPostGcMiB: number | null;
+    postUrbanChurnPostGcMiB: number | null;
+    postZoomOutReleasePostGcMiB: number | null;
+    peakJsHeapUsedMiB: number | null;
+    peakResidentChunks: number;
+    peakResidentBuildingFeatures: number;
+    evictedChunkCount: number;
+    inactiveReleaseCount: number;
+    staleChunksAbortedCount: number;
+    postZoomOutLoadedChunks: number;
+    evictedRevisitWallMs: number;
+  };
+  deltas: {
+    peakHeapReductionMiB: number | null;
+    peakHeapReductionPct: number | null;
+    postUrbanChurnPostGcReductionMiB: number | null;
+    postZoomOutPostGcReductionMiB: number | null;
+  };
+}
+
 export interface RegionalCoordinateRoundTripFixtureResult {
   name: string;
   inputLon: number;
@@ -161,8 +271,10 @@ export interface RegionalVectorMapBenchmarkReport {
     nodeVersion: string;
     gpuBackend: ChromiumGpuBackend;
     viewport: { width: number; height: number };
+    memoryPolicy: RegionalMemoryPolicyMode;
     executionContext: 'synthetic_harness' | 'real_osm_pack';
     offlineAirGappedVerified: boolean;
+    externalRequestsAttempted: string[];
     externalMapRequestsAttempted: string[];
     externalFontOrOtherRequestsBlocked: string[];
     pageErrors: string[];
@@ -201,18 +313,29 @@ export interface RegionalVectorMapBenchmarkReport {
     overlaysEnabledAtStartup: number;
     overviewLayerTimings: Record<string, RegionalLayerTimingBreakdown>;
     jsHeapUsedMiB: number | null;
+    jsHeapPostGcMiB: number | null;
   };
   memory: {
     supported: boolean;
+    diagnosticGcSupported: boolean;
     postOverviewLoadMiB: number | null;
+    postOverviewPostGcMiB: number | null;
     postColdDetailZoomMiB: number | null;
+    postColdDetailZoomPostGcMiB: number | null;
     postContinuousPanMiB: number | null;
+    postContinuousPanPostGcMiB: number | null;
+    postUrbanMultiHubMiB: number | null;
+    postUrbanMultiHubPostGcMiB: number | null;
+    postZoomOutReleaseMiB: number | null;
+    postZoomOutReleasePostGcMiB: number | null;
     postOverlayStressMiB: number | null;
+    postOverlayStressPostGcMiB: number | null;
     peakJsHeapUsedMiB: number | null;
   };
   coldDetailZoom: RegionalColdDetailZoomResult;
   realPointerDragRegional: RegionalPointerDragResult;
   panZoomScales: RegionalScalePanResult[];
+  memoryLifecycle: RegionalMemoryLifecycleResult;
   coordinateRoundTrip: {
     maxUtmErrorMeters: number;
     toleranceMeters: number;
@@ -233,9 +356,11 @@ export interface RegionalVectorMapBenchmarkReport {
       maxStepMs: number;
     };
   };
+  baselineComparison?: RegionalBaselineComparisonSummary;
   validation: {
     status: 'passed' | 'failed';
     checks: {
+      zeroExternalRequests: boolean;
       zeroExternalMapRequests: boolean;
       zeroPageErrors: boolean;
       packIntegrityValid: boolean;
@@ -244,6 +369,10 @@ export interface RegionalVectorMapBenchmarkReport {
       allDetailTiersLoadedOnZoom: boolean;
       zeroFailedDetailLayers: boolean;
       coordinateRoundTripPassed: boolean;
+      evictionExercised: boolean;
+      inactiveZoomOutReleased: boolean;
+      revisitReloadedCleanly: boolean;
+      rapidChurnSettledCleanly: boolean;
     };
     reasons: string[];
   };
@@ -262,6 +391,9 @@ export function parseRegionalVectorMapBenchmarkCli(
   let allowSyntheticPack = false;
   let allowCustomSnapshot = env.OVERIJSSEL_ALLOW_CUSTOM_SNAPSHOT === '1';
   let preset: RegionalMosaicPresetId = 'twente-full';
+  let memoryPolicy: RegionalMemoryPolicyMode = 'optimized';
+  let compareBaseline = false;
+  let chunkGraceMsOverride: number | null = null;
   let viewportWidth = 1280;
   let viewportHeight = 720;
   let panStepsPerScale = 16;
@@ -324,6 +456,24 @@ export function parseRegionalVectorMapBenchmarkCli(
         );
       }
       i = res.nextIdx;
+    } else if (arg === '--memory-policy' || arg.startsWith('--memory-policy=')) {
+      const res = readVal(i, '--memory-policy');
+      if (res.value === 'optimized' || res.value === 'baseline') {
+        memoryPolicy = res.value;
+      } else if (res.value) {
+        throw new Error(
+          `Unsupported --memory-policy "${res.value}" (supported: optimized, baseline).`
+        );
+      }
+      i = res.nextIdx;
+    } else if (arg === '--compare-baseline') {
+      compareBaseline = true;
+      memoryPolicy = 'optimized';
+    } else if (arg === '--chunk-grace-ms' || arg.startsWith('--chunk-grace-ms=')) {
+      const res = readVal(i, '--chunk-grace-ms');
+      const n = Number(res.value);
+      if (Number.isFinite(n) && n >= 0) chunkGraceMsOverride = Math.round(n);
+      i = res.nextIdx;
     } else if (arg === '--viewport' || arg.startsWith('--viewport=')) {
       const res = readVal(i, '--viewport');
       const m = /^(\d+)x(\d+)$/i.exec(res.value);
@@ -364,6 +514,7 @@ export function parseRegionalVectorMapBenchmarkCli(
       continuousPanDurationMs = 550;
       coldZoomDurationMs = 500;
       overlaySteps = 20;
+      if (chunkGraceMsOverride === null) chunkGraceMsOverride = 600;
     }
   }
 
@@ -373,6 +524,9 @@ export function parseRegionalVectorMapBenchmarkCli(
     allowSyntheticPack: synthetic || allowSyntheticPack,
     allowCustomSnapshot,
     preset,
+    memoryPolicy,
+    compareBaseline,
+    chunkGraceMsOverride,
     viewportWidth,
     viewportHeight,
     panStepsPerScale,
@@ -427,6 +581,27 @@ function summarizeCanvasRenderCost(samples: readonly number[]): CanvasRenderCost
   };
 }
 
+function fmtMiB(v: number | null | undefined): string {
+  return typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(1)} MiB` : 'n/a';
+}
+
+function fmtSignedHeapDelta(
+  reductionMiB: number | null | undefined,
+  reductionPct?: number | null
+): string {
+  if (typeof reductionMiB !== 'number' || !Number.isFinite(reductionMiB)) return 'n/a';
+  // reductionMiB = baseline - optimized; positive means optimized saved memory (rendered as "-X.X MiB")
+  const signedChange = -reductionMiB;
+  const sign = signedChange > 0 ? '+' : '';
+  const mibPart = `${sign}${signedChange.toFixed(1)} MiB`;
+  if (typeof reductionPct === 'number' && Number.isFinite(reductionPct)) {
+    const signedPct = -reductionPct;
+    const pctSign = signedPct > 0 ? '+' : '';
+    return `${mibPart} (${pctSign}${signedPct.toFixed(1)}%)`;
+  }
+  return mibPart;
+}
+
 export function renderRegionalVectorMapMarkdown(
   report: RegionalVectorMapBenchmarkReport
 ): string {
@@ -434,16 +609,26 @@ export function renderRegionalVectorMapMarkdown(
   lines.push('# TKT-043 Regional Vector Map Benchmark Report');
   lines.push('');
   lines.push(`- **Generated:** ${report.generatedAtIso}`);
-  lines.push(`- **Context:** \`${report.environment.executionContext}\` (${report.environment.platform} / ${report.environment.arch}, Node ${report.environment.nodeVersion})`);
+  lines.push(
+    `- **Context:** \`${report.environment.executionContext}\` · policy \`${report.environment.memoryPolicy}\` (${report.environment.platform} / ${report.environment.arch}, Node ${report.environment.nodeVersion})`
+  );
   lines.push(`- **Viewport:** ${report.environment.viewport.width}×${report.environment.viewport.height}`);
   lines.push(`- **Validation:** **${report.validation.status.toUpperCase()}**`);
-  lines.push(`- **Offline Air-Gapped Check:** ${report.environment.offlineAirGappedVerified ? 'PASSED (0 external map requests)' : 'FAILED'}`);
+  lines.push(
+    `- **Strict Offline Air-Gapped Check:** ${report.environment.offlineAirGappedVerified ? 'PASSED (0 external requests of any kind, including fonts)' : `FAILED (${report.environment.externalRequestsAttempted.length} external requests attempted)`}`
+  );
   lines.push('');
   lines.push('## Package Metrics');
   lines.push('');
-  lines.push(`- **Schema / Region:** \`RVMAP1 v${report.packageMetrics.schemaVersion}\` · \`${report.packageMetrics.regionId}\` (\`${report.packageMetrics.snapshotId}\`, mode \`${report.packageMetrics.snapshotMode}\`)`);
-  lines.push(`- **SQLite Pack Size:** ${report.packageMetrics.fileSizeKiB.toFixed(1)} KiB (${report.packageMetrics.fileSizeBytes.toLocaleString()} bytes)`);
-  lines.push(`- **Totals:** ${report.packageMetrics.totalFeatures.toLocaleString()} features, ${report.packageMetrics.totalVertices.toLocaleString()} vertices, ${(report.packageMetrics.totalRawBytes / 1024).toFixed(1)} KiB raw → ${(report.packageMetrics.totalCompressedBytes / 1024).toFixed(1)} KiB deflated (${report.packageMetrics.compressionRatio.toFixed(2)}×), ${report.packageMetrics.verifiedChunkCount} verified spatial chunks`);
+  lines.push(
+    `- **Schema / Region:** \`RVMAP1 v${report.packageMetrics.schemaVersion}\` · \`${report.packageMetrics.regionId}\` (\`${report.packageMetrics.snapshotId}\`, mode \`${report.packageMetrics.snapshotMode}\`)`
+  );
+  lines.push(
+    `- **SQLite Pack Size:** ${report.packageMetrics.fileSizeKiB.toFixed(1)} KiB (${report.packageMetrics.fileSizeBytes.toLocaleString()} bytes)`
+  );
+  lines.push(
+    `- **Totals:** ${report.packageMetrics.totalFeatures.toLocaleString()} features, ${report.packageMetrics.totalVertices.toLocaleString()} vertices, ${(report.packageMetrics.totalRawBytes / 1024).toFixed(1)} KiB raw → ${(report.packageMetrics.totalCompressedBytes / 1024).toFixed(1)} KiB deflated (${report.packageMetrics.compressionRatio.toFixed(2)}×), ${report.packageMetrics.verifiedChunkCount} verified spatial chunks`
+  );
   lines.push('');
   lines.push('| Layer | Tier | Delivery | Features | Vertices | Raw (KiB) | Compressed (KiB) |');
   lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: |');
@@ -455,17 +640,106 @@ export function renderRegionalVectorMapMarkdown(
     );
   }
   lines.push('');
-  lines.push('## Startup & Memory Milestones');
+  lines.push('## Startup & Memory Milestones (Settled vs. Diagnostic Post-GC Retained Heap)');
   lines.push('');
-  lines.push(`- **Page Load → Overview Ready:** ${report.startup.pageLoadToReadyMs.toFixed(1)} ms (manifest ${report.startup.manifestLoadMs.toFixed(1)} ms, overview layers ${report.startup.initialOverviewLoadMs.toFixed(1)} ms, demo overlays enabled at startup: ${report.startup.overlaysEnabledAtStartup})`);
+  lines.push(
+    `- **Page Load → Overview Ready:** ${report.startup.pageLoadToReadyMs.toFixed(1)} ms (manifest ${report.startup.manifestLoadMs.toFixed(1)} ms, overview layers ${report.startup.initialOverviewLoadMs.toFixed(1)} ms, demo overlays enabled at startup: ${report.startup.overlaysEnabledAtStartup})`
+  );
   if (report.memory.supported) {
     lines.push(
-      `- **JS Heap Memory (Chromium \`performance.memory\`):** Post-Overview ${report.memory.postOverviewLoadMiB?.toFixed(1) ?? 'n/a'} MiB · Post-Cold-Zoom ${report.memory.postColdDetailZoomMiB?.toFixed(1) ?? 'n/a'} MiB · Post-Pan ${report.memory.postContinuousPanMiB?.toFixed(1) ?? 'n/a'} MiB · Post-Overlay-Stress ${report.memory.postOverlayStressMiB?.toFixed(1) ?? 'n/a'} MiB · **Peak Observed: ${report.memory.peakJsHeapUsedMiB?.toFixed(1) ?? 'n/a'} MiB**`
+      `- **Peak Observed JS Heap (Transient + Retained):** **${fmtMiB(report.memory.peakJsHeapUsedMiB)}**`
+    );
+    lines.push('');
+    lines.push('| Milestone | Settled JS Heap | Diagnostic Post-GC Retained Heap |');
+    lines.push('| --- | ---: | ---: |');
+    lines.push(
+      `| Post-Overview Load | ${fmtMiB(report.memory.postOverviewLoadMiB)} | ${fmtMiB(report.memory.postOverviewPostGcMiB)} |`
+    );
+    lines.push(
+      `| Post-Cold-Detail-Zoom | ${fmtMiB(report.memory.postColdDetailZoomMiB)} | ${fmtMiB(report.memory.postColdDetailZoomPostGcMiB)} |`
+    );
+    lines.push(
+      `| Post-Continuous-Pan | ${fmtMiB(report.memory.postContinuousPanMiB)} | ${fmtMiB(report.memory.postContinuousPanPostGcMiB)} |`
+    );
+    lines.push(
+      `| Post-Urban-Multi-Hub Churn | ${fmtMiB(report.memory.postUrbanMultiHubMiB)} | ${fmtMiB(report.memory.postUrbanMultiHubPostGcMiB)} |`
+    );
+    lines.push(
+      `| Post-Zoom-Out Inactive Release | ${fmtMiB(report.memory.postZoomOutReleaseMiB)} | ${fmtMiB(report.memory.postZoomOutReleasePostGcMiB)} |`
+    );
+    lines.push(
+      `| Post-Overlay-Stress | ${fmtMiB(report.memory.postOverlayStressMiB)} | ${fmtMiB(report.memory.postOverlayStressPostGcMiB)} |`
     );
   } else {
     lines.push('- **JS Heap Memory:** `performance.memory` not exposed by browser engine.');
   }
   lines.push('');
+
+  if (report.baselineComparison) {
+    const cmp = report.baselineComparison;
+    lines.push('## Baseline (`v1.2.0`) vs. Optimized Memory Policy Comparison');
+    lines.push('');
+    lines.push('| Metric | v1.2.0 Baseline | Optimized (Default) | Delta / Notes |');
+    lines.push('| --- | ---: | ---: | --- |');
+    lines.push(
+      `| Peak Observed JS Heap | ${fmtMiB(cmp.baseline.peakJsHeapUsedMiB)} | ${fmtMiB(cmp.optimized.peakJsHeapUsedMiB)} | ${fmtSignedHeapDelta(cmp.deltas.peakHeapReductionMiB, cmp.deltas.peakHeapReductionPct)} |`
+    );
+    lines.push(
+      `| Post-Overview Retained (Post-GC) | ${fmtMiB(cmp.baseline.postOverviewPostGcMiB)} | ${fmtMiB(cmp.optimized.postOverviewPostGcMiB)} | Direct flat OL decode + lean props |`
+    );
+    lines.push(
+      `| Post-Cold-Zoom Retained (Post-GC) | ${fmtMiB(cmp.baseline.postColdZoomPostGcMiB)} | ${fmtMiB(cmp.optimized.postColdZoomPostGcMiB)} | Concurrency cap=2 + lean buildings |`
+    );
+    lines.push(
+      `| Post-Urban-Churn Retained (Post-GC) | ${fmtMiB(cmp.baseline.postUrbanChurnPostGcMiB)} | ${fmtMiB(cmp.optimized.postUrbanChurnPostGcMiB)} | ${fmtSignedHeapDelta(cmp.deltas.postUrbanChurnPostGcReductionMiB)} |`
+    );
+    lines.push(
+      `| Post-Zoom-Out Retained (Post-GC) | ${fmtMiB(cmp.baseline.postZoomOutReleasePostGcMiB)} | ${fmtMiB(cmp.optimized.postZoomOutReleasePostGcMiB)} | ${fmtSignedHeapDelta(cmp.deltas.postZoomOutPostGcReductionMiB)} |`
+    );
+    lines.push(
+      `| Peak Resident Building Chunks | ${cmp.baseline.peakResidentChunks} | ${cmp.optimized.peakResidentChunks} | Adaptive chunk + feature + byte budget |`
+    );
+    lines.push(
+      `| Peak Resident Building Features | ${cmp.baseline.peakResidentBuildingFeatures.toLocaleString()} | ${cmp.optimized.peakResidentBuildingFeatures.toLocaleString()} | Visible viewport strictly protected |`
+    );
+    lines.push(
+      `| Evicted Chunks (LRU) | ${cmp.baseline.evictedChunkCount} | ${cmp.optimized.evictedChunkCount} | Adaptive LRU eviction |`
+    );
+    lines.push(
+      `| Zoom-Out Chunks Remaining / Released | ${cmp.baseline.postZoomOutLoadedChunks} / ${cmp.baseline.inactiveReleaseCount} | ${cmp.optimized.postZoomOutLoadedChunks} / ${cmp.optimized.inactiveReleaseCount} | Released via \`VectorSource.clear(true)\` |`
+    );
+    lines.push(
+      `| Stale Chunks Aborted / Skipped | ${cmp.baseline.staleChunksAbortedCount} | ${cmp.optimized.staleChunksAbortedCount} | Rapid navigation churn |`
+    );
+    lines.push(
+      `| Evicted Hub Revisit Reload Wall | ${cmp.baseline.evictedRevisitWallMs.toFixed(1)} ms | ${cmp.optimized.evictedRevisitWallMs.toFixed(1)} ms | Reload trade-off after eviction |`
+    );
+    lines.push(
+      `| Regional Interactive Drag P95 | ${cmp.baseline.regionalDragP95Ms.toFixed(2)} ms | ${cmp.optimized.regionalDragP95Ms.toFixed(2)} ms | Interactivity preserved |`
+    );
+    lines.push(
+      `| Local Interactive Drag P95 | ${cmp.baseline.localDragP95Ms.toFixed(2)} ms | ${cmp.optimized.localDragP95Ms.toFixed(2)} ms | Interactivity preserved |`
+    );
+    lines.push('');
+  }
+
+  const ml = report.memoryLifecycle;
+  lines.push('## Memory & Spatial Chunk Lifecycle Stress Suite');
+  lines.push('');
+  lines.push(
+    `- **1. Urban Multi-Hub Navigation (${ml.urbanMultiHub.hubsVisited} stops across ${ml.totalAvailableBuildingChunks} available building chunks):** Observed ${ml.urbanMultiHub.distinctChunksObserved} distinct chunks; resident after churn = ${ml.urbanMultiHub.residentChunksAfter} chunks (${ml.urbanMultiHub.residentBuildingFeaturesAfter.toLocaleString()} detail buildings); peak resident = ${ml.urbanMultiHub.peakResidentChunks} chunks (${ml.urbanMultiHub.peakResidentBuildingFeatures.toLocaleString()} detail buildings); **evictions = ${ml.urbanMultiHub.evictedChunkCount}**; Settled ${fmtMiB(ml.urbanMultiHub.heapAfter.settledMiB)} / Post-GC ${fmtMiB(ml.urbanMultiHub.heapAfter.postGcMiB)} (Peak ${fmtMiB(ml.urbanMultiHub.peakJsHeapUsedMiB)})`
+  );
+  lines.push(
+    `- **2. Evicted Area Revisit (${ml.evictedRevisit.targetHubLabel}):** Wall reload = **${ml.evictedRevisit.revisitWallMs.toFixed(1)} ms**, reloaded chunks = ${ml.evictedRevisit.reloadedChunksDelta}, resident chunks after = ${ml.evictedRevisit.loadedChunksAfterRevisit}, failed layers = ${ml.evictedRevisit.failedLayersAfterRevisit}; Settled ${fmtMiB(ml.evictedRevisit.heapAfter.settledMiB)} / Post-GC ${fmtMiB(ml.evictedRevisit.heapAfter.postGcMiB)}`
+  );
+  lines.push(
+    `- **3. Zoom-Out Inactive Release (3 → 24 m/px, grace ${ml.zoomOutRelease.gracePeriodMs !== null ? `${ml.zoomOutRelease.gracePeriodMs} ms` : 'disabled'}):** Pre-release = ${ml.zoomOutRelease.preReleaseLoadedChunks} chunks (${ml.zoomOutRelease.preReleaseBuildingFeatures.toLocaleString()} detail buildings, Post-GC ${fmtMiB(ml.zoomOutRelease.preReleaseHeap.postGcMiB)}) → During grace = ${ml.zoomOutRelease.duringGraceLoadedChunks ?? 'n/a'} chunks → Post-release = **${ml.zoomOutRelease.postReleaseLoadedChunks} chunks** (${ml.zoomOutRelease.inactiveReleaseCount} released, Post-GC ${fmtMiB(ml.zoomOutRelease.postReleaseHeap.postGcMiB)}, reclaimed **${fmtMiB(ml.zoomOutRelease.postGcHeapReclaimedMiB)}**)`
+  );
+  lines.push(
+    `- **4. Rapid Navigation Stale-Request Churn (${ml.rapidStaleChurn.jumpsExecuted} rapid jumps @ ${ml.rapidStaleChurn.dwellMsPerJump} ms dwell):** Stale chunks aborted/skipped = **${ml.rapidStaleChurn.staleChunksAbortedDelta}**, settled resident chunks = ${ml.rapidStaleChurn.loadedChunksAfterChurn}, total evictions = ${ml.rapidStaleChurn.evictedChunksAfterChurn}, failed layers = ${ml.rapidStaleChurn.failedLayersAfterChurn}; Settled ${fmtMiB(ml.rapidStaleChurn.heapAfter.settledMiB)} / Post-GC ${fmtMiB(ml.rapidStaleChurn.heapAfter.postGcMiB)} (Peak ${fmtMiB(ml.rapidStaleChurn.peakJsHeapUsedMiB)})`
+  );
+  lines.push('');
+
   lines.push('## Cold Zoom-In & First-Time Detail Layer / Chunk Loading');
   lines.push('');
   const cz = report.coldDetailZoom;
@@ -540,7 +814,9 @@ export function renderRegionalVectorMapMarkdown(
   lines.push('');
   lines.push('## Coordinate Round-Trip Interoperability (`EPSG:25832`)');
   lines.push('');
-  lines.push(`- **Max UTM Error:** ${report.coordinateRoundTrip.maxUtmErrorMeters.toFixed(4)} m (tolerance <= ${report.coordinateRoundTrip.toleranceMeters} m)`);
+  lines.push(
+    `- **Max UTM Error:** ${report.coordinateRoundTrip.maxUtmErrorMeters.toFixed(4)} m (tolerance <= ${report.coordinateRoundTrip.toleranceMeters} m)`
+  );
   lines.push('');
   lines.push('| Fixture | Expected UTM (E, N) | Error (m) | Tile ID | In Grid | In Overijssel | Status |');
   lines.push('| --- | --- | ---: | --- | --- | --- | --- |');
@@ -553,22 +829,40 @@ export function renderRegionalVectorMapMarkdown(
   return lines.join('\n');
 }
 
-export async function runRegionalVectorMapBenchmark(
-  cli: RegionalVectorMapBenchmarkCli
-): Promise<RegionalVectorMapBenchmarkReport> {
-  const { chromium } = await import('playwright');
+function summarizeReportForComparison(
+  report: RegionalVectorMapBenchmarkReport
+): RegionalBaselineComparisonSummary['optimized'] {
+  const reg = report.panZoomScales.find((s) => s.scaleId === 'regional');
+  const loc = report.panZoomScales.find((s) => s.scaleId === 'local');
+  return {
+    pageLoadToReadyMs: report.startup.pageLoadToReadyMs,
+    coldZoomWallMs: report.coldDetailZoom.totalWallMs,
+    regionalDragP95Ms: reg?.interactiveDragRafPacing.p95Ms ?? 0,
+    localDragP95Ms: loc?.interactiveDragRafPacing.p95Ms ?? 0,
+    postOverviewPostGcMiB: report.memory.postOverviewPostGcMiB,
+    postColdZoomPostGcMiB: report.memory.postColdDetailZoomPostGcMiB,
+    postPanPostGcMiB: report.memory.postContinuousPanPostGcMiB,
+    postUrbanChurnPostGcMiB: report.memory.postUrbanMultiHubPostGcMiB,
+    postZoomOutReleasePostGcMiB: report.memory.postZoomOutReleasePostGcMiB,
+    peakJsHeapUsedMiB: report.memory.peakJsHeapUsedMiB,
+    peakResidentChunks: report.memoryLifecycle.urbanMultiHub.peakResidentChunks,
+    peakResidentBuildingFeatures: report.memoryLifecycle.urbanMultiHub.peakResidentBuildingFeatures,
+    evictedChunkCount: report.memoryLifecycle.rapidStaleChurn.evictedChunksAfterChurn,
+    inactiveReleaseCount: report.memoryLifecycle.zoomOutRelease.inactiveReleaseCount,
+    staleChunksAbortedCount: report.memoryLifecycle.rapidStaleChurn.staleChunksAbortedDelta,
+    postZoomOutLoadedChunks: report.memoryLifecycle.zoomOutRelease.postReleaseLoadedChunks,
+    evictedRevisitWallMs: report.memoryLifecycle.evictedRevisit.revisitWallMs,
+  };
+}
 
-  let tempDir: string | null = null;
-  let activePackPath = cli.packPath;
-  if (cli.synthetic || !activePackPath) {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt043-rvmap-bench-'));
-    activePackPath = path.join(tempDir, `${cli.preset}-synthetic.rvmap.sqlite`);
-    writeSyntheticRegionalVectorMapPack({
-      outPath: activePackPath,
-      preset: cli.preset,
-      force: true,
-    });
-  }
+async function runSinglePolicyPass(params: {
+  cli: RegionalVectorMapBenchmarkCli;
+  activePackPath: string;
+  policyMode: RegionalMemoryPolicyMode;
+  writeFiles: boolean;
+}): Promise<RegionalVectorMapBenchmarkReport> {
+  const { cli, activePackPath, policyMode } = params;
+  const { chromium } = await import('playwright');
 
   const verifyStore = new RegionalVectorMapSqliteStore(activePackPath, {
     allowSynthetic: cli.allowSyntheticPack,
@@ -604,14 +898,21 @@ export async function runRegionalVectorMapBenchmark(
   const port = typeof address === 'object' && address ? address.port : 3000;
   const baseUrl = `http://127.0.0.1:${port}`;
 
+  const externalRequestsAttempted: string[] = [];
   const externalMapRequestsAttempted: string[] = [];
   const externalFontOrOtherRequestsBlocked: string[] = [];
   const pageErrors: string[] = [];
 
   let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
   try {
-    const launchArgs = resolveChromiumLaunchArgs({ gpuBackend: cli.gpuBackend });
-    let executablePath: string | undefined = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim() || undefined;
+    // Diagnostic-only `--js-flags=--expose-gc` enables post-GC retained heap measurement in the
+    // benchmark runner without ever invoking forced GC in application runtime code.
+    const launchArgs = [
+      ...resolveChromiumLaunchArgs({ gpuBackend: cli.gpuBackend }),
+      '--js-flags=--expose-gc',
+    ];
+    let executablePath: string | undefined =
+      process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim() || undefined;
     if (!executablePath) {
       const defaultPath = chromium.executablePath();
       if (!fs.existsSync(defaultPath)) {
@@ -635,12 +936,13 @@ export async function runRegionalVectorMapBenchmark(
       viewport: { width: cli.viewportWidth, height: cli.viewportHeight },
     });
     const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
 
     page.on('pageerror', (err) => {
       pageErrors.push(err.message || String(err));
     });
 
-    // Strict air-gapped offline enforcement: abort all non-localhost requests and classify them
+    // Strict air-gapped offline enforcement: abort ALL non-localhost requests (zero exemptions)
     await page.route('**/*', (route) => {
       const url = route.request().url();
       if (
@@ -650,6 +952,7 @@ export async function runRegionalVectorMapBenchmark(
       ) {
         return route.continue();
       }
+      externalRequestsAttempted.push(url);
       if (url.includes('fonts.googleapis.com') || url.includes('fonts.gstatic.com')) {
         externalFontOrOtherRequestsBlocked.push(url);
       } else {
@@ -658,8 +961,16 @@ export async function runRegionalVectorMapBenchmark(
       return route.abort('internetdisconnected');
     });
 
+    const queryParams = new URLSearchParams({ view: 'regional-map' });
+    if (policyMode === 'baseline') {
+      queryParams.set('memoryPolicy', 'baseline');
+    } else if (cli.chunkGraceMsOverride !== null) {
+      queryParams.set('chunkGraceMs', String(cli.chunkGraceMsOverride));
+    }
+    const targetUrl = `${baseUrl}/?${queryParams.toString()}`;
+
     const tNav0 = performance.now();
-    await page.goto(`${baseUrl}/?view=regional-map`, { waitUntil: 'domcontentloaded' });
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => Boolean((window as any).__REGIONAL_VECTOR_MAP_HARNESS__), {
       timeout: 20_000,
     });
@@ -670,6 +981,7 @@ export async function runRegionalVectorMapBenchmark(
 
     let peakJsHeapUsedMiB: number | null = null;
     let memoryApiSupported = false;
+    let diagnosticGcSupported = false;
     const recordMemory = (val: number | null, supported: boolean) => {
       if (supported) memoryApiSupported = true;
       if (val !== null) {
@@ -683,8 +995,34 @@ export async function runRegionalVectorMapBenchmark(
       recordMemory(m.usedJsHeapMiB, m.supported);
       return m;
     };
+    const measureSettledAndPostGc = async (): Promise<HeapMilestoneSample> => {
+      const settled = await readPageMemory();
+      let gcRan = false;
+      try {
+        await cdp.send('HeapProfiler.collectGarbage');
+        gcRan = true;
+      } catch {
+        // fallback below
+      }
+      const jsGcRan = (await page.evaluate(() => {
+        if (typeof (window as any).gc === 'function') {
+          (window as any).gc();
+          return true;
+        }
+        return false;
+      })) as boolean;
+      if (gcRan || jsGcRan) {
+        diagnosticGcSupported = true;
+        await page.waitForTimeout(30);
+      }
+      const postGc = await readPageMemory();
+      return {
+        settledMiB: settled.usedJsHeapMiB,
+        postGcMiB: diagnosticGcSupported ? postGc.usedJsHeapMiB : null,
+      };
+    };
 
-    const memPostOverview = await readPageMemory();
+    const heapPostOverview = await measureSettledAndPostGc();
     const overviewLayerTimings = { ...(readyDiag.layerTimings ?? {}) };
 
     // Focus on Hengelo urban center when inside pack bounds so local detail chunks are densely populated
@@ -701,9 +1039,7 @@ export async function runRegionalVectorMapBenchmark(
       ? hengeloN
       : (packMeta.utmBounds.minNorthing + packMeta.utmBounds.maxNorthing) * 0.5;
 
-    // 1. Cold continuous rAF zoom from overview (42 m/px) to local (3 m/px):
-    //    Triggers all 4 detail layers (`transport_secondary`, `settlements_minor`,
-    //    `buildings_major`, and spatially chunked `buildings_detail`) on demand.
+    // 1. Cold continuous rAF zoom from overview (42 m/px) to local (3 m/px)
     const coldZoomRaw = (await page.evaluate(
       async ({ cx, cy, durationMs }) =>
         await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.runContinuousZoomToDetail({
@@ -715,7 +1051,7 @@ export async function runRegionalVectorMapBenchmark(
       { cx: focusE, cy: focusN, durationMs: cli.coldZoomDurationMs }
     )) as RegionalColdDetailZoomMetrics;
     recordMemory(coldZoomRaw.peakJsHeapUsedMiB, coldZoomRaw.memoryApiSupported);
-    const memPostColdZoom = await readPageMemory();
+    const heapPostColdZoom = await measureSettledAndPostGc();
 
     const coldDetailZoom: RegionalColdDetailZoomResult = {
       startResolutionMetersPerPx: coldZoomRaw.startResolutionMetersPerPx,
@@ -734,7 +1070,7 @@ export async function runRegionalVectorMapBenchmark(
       peakJsHeapUsedMiB: coldZoomRaw.peakJsHeapUsedMiB,
     };
 
-    // 2. Real Playwright pointer drag at regional scale (16 m/px) to validate actual DragPan feel
+    // 2. Real Playwright pointer drag at regional scale (16 m/px)
     await page.evaluate(
       async ({ cx, cy }) => {
         await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setView([cx, cy], 16, {
@@ -781,8 +1117,7 @@ export async function runRegionalVectorMapBenchmark(
       peakJsHeapUsedMiB: pointerDragRaw.peakJsHeapUsedMiB,
     };
 
-    // 3. Steady-state per-scale pan across overview (42), regional (16), district (5), and local (2.5 m/px):
-    //    Measures interactive drag (+ settled re-render), uncached full re-rasterization, and renderSync()
+    // 3. Steady-state per-scale pan across overview (42), regional (16), district (5), and local (2.5 m/px)
     const scaleDefs: Array<{
       scaleId: 'overview' | 'regional' | 'district' | 'local';
       resolutionMetersPerPx: number;
@@ -837,7 +1172,6 @@ export async function runRegionalVectorMapBenchmark(
       )) as RegionalContinuousPanMetrics;
       recordMemory(uncachedRaw.peakJsHeapUsedMiB, uncachedRaw.memoryApiSupported);
 
-      // Isolated synchronous Canvas2D renderSync() step measurement
       await page.evaluate(
         async ({ cx, cy, res }) => {
           await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setView([cx, cy], res);
@@ -892,9 +1226,237 @@ export async function runRegionalVectorMapBenchmark(
         peakJsHeapUsedMiB: scalePeakHeap,
       });
     }
-    const memPostPan = await readPageMemory();
+    const heapPostPan = await measureSettledAndPostGc();
 
-    // 4. Coordinate round-trip verification at regional scale
+    // 4. Memory & Spatial Chunk Lifecycle Stress Suite
+    const buildingDetailManifest = packLayers.find((l) => l.layerId === 'buildings_detail');
+    const availableBuildingChunks = buildingDetailManifest?.availableChunks ?? [];
+    const chunkSizeMeters = buildingDetailManifest?.chunkSizeMeters ?? 4_096;
+
+    const namedTwenteHubs: Array<{ label: string; lon: number; lat: number }> = [
+      { label: 'Hengelo', lon: 6.7935, lat: 52.2625 },
+      { label: 'Enschede', lon: 6.8937, lat: 52.2215 },
+      { label: 'Almelo', lon: 6.6625, lat: 52.3567 },
+      { label: 'Oldenzaal', lon: 6.9293, lat: 52.3132 },
+      { label: 'Borne', lon: 6.7536, lat: 52.3016 },
+      { label: 'Haaksbergen', lon: 6.7422, lat: 52.1563 },
+      { label: 'Rijssen', lon: 6.5194, lat: 52.3072 },
+      { label: 'Wierden', lon: 6.5931, lat: 52.3596 },
+      { label: 'Losser', lon: 7.0044, lat: 52.2622 },
+      { label: 'Goor', lon: 6.5861, lat: 52.2356 },
+    ];
+
+    const hubStops: Array<{ label: string; utm: [number, number] }> = [];
+    const seenChunkBucket = new Set<string>();
+    for (const h of namedTwenteHubs) {
+      const [e, n] = geoToUtm32N(h.lon, h.lat);
+      if (
+        e >= packMeta.utmBounds.minEasting &&
+        e <= packMeta.utmBounds.maxEasting &&
+        n >= packMeta.utmBounds.minNorthing &&
+        n <= packMeta.utmBounds.maxNorthing
+      ) {
+        const cx = Math.floor(e / chunkSizeMeters);
+        const cy = Math.floor(n / chunkSizeMeters);
+        const k = `${cx}:${cy}`;
+        if (!seenChunkBucket.has(k)) {
+          seenChunkBucket.add(k);
+          hubStops.push({ label: h.label, utm: [e, n] });
+        }
+      }
+    }
+
+    // Supplement with the densest remaining populated chunks so eviction is guaranteed to trigger
+    // across both real Twente and smaller synthetic presets whenever >10 chunks exist.
+    const sortedDenseChunks = [...availableBuildingChunks].sort((a, b) => b[2] - a[2]);
+    for (const tuple of sortedDenseChunks) {
+      if (hubStops.length >= 14) break;
+      const [cx, cy] = tuple;
+      const k = `${cx}:${cy}`;
+      if (seenChunkBucket.has(k)) continue;
+      seenChunkBucket.add(k);
+      hubStops.push({
+        label: `Chunk(${cx},${cy})`,
+        utm: [(cx + 0.5) * chunkSizeMeters, (cy + 0.5) * chunkSizeMeters],
+      });
+    }
+    if (hubStops.length === 0) {
+      hubStops.push({ label: 'RegionCenter', utm: [focusE, focusN] });
+    }
+
+    // Phase A: Repeated urban multi-hub navigation & eviction
+    const observedChunkKeys = new Set<string>();
+    let urbanPeakHeap: number | null = null;
+    for (const stop of hubStops) {
+      await page.evaluate(
+        async ({ utm }) => {
+          await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setView(utm, 3, {
+            waitForDetailLayers: true,
+          });
+        },
+        { utm: stop.utm }
+      );
+      const keys = (await page.evaluate(() =>
+        (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.getLoadedChunkKeys('buildings_detail')
+      )) as string[];
+      for (const k of keys) observedChunkKeys.add(k);
+      const sample = await readPageMemory();
+      if (sample.usedJsHeapMiB !== null) {
+        urbanPeakHeap =
+          urbanPeakHeap === null
+            ? sample.usedJsHeapMiB
+            : Math.max(urbanPeakHeap, sample.usedJsHeapMiB);
+      }
+    }
+    const diagAfterUrban = (await page.evaluate(() =>
+      (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.getDiagnostics()
+    )) as RegionalVectorMapDiagnostics;
+    const heapAfterUrban = await measureSettledAndPostGc();
+    const bStatsUrban = diagAfterUrban.chunkStatsByLayer.buildings_detail;
+
+    // Phase B: Revisit the first hub (previously evicted under adaptive budgets) to measure reload cost
+    const revisitHub = hubStops[0];
+    const reloadsBeforeRevisit = diagAfterUrban.reloadedChunkCount;
+    const tRevisit0 = performance.now();
+    await page.evaluate(
+      async ({ utm }) => {
+        await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setView(utm, 3, {
+          waitForDetailLayers: true,
+        });
+      },
+      { utm: revisitHub.utm }
+    );
+    const revisitWallMs = Number((performance.now() - tRevisit0).toFixed(2));
+    const diagAfterRevisit = (await page.evaluate(() =>
+      (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.getDiagnostics()
+    )) as RegionalVectorMapDiagnostics;
+    const heapAfterRevisit = await measureSettledAndPostGc();
+
+    // Phase C: Zoom out beyond `buildings_detail`'s visibility threshold (3 -> 24 m/px) & verify grace/release
+    const preReleaseLoadedChunks = diagAfterRevisit.loadedChunkCount;
+    const preReleaseBuildingFeatures =
+      diagAfterRevisit.chunkStatsByLayer.buildings_detail?.activeFeatureCount ?? 0;
+    const effectiveGraceMs =
+      policyMode === 'baseline' ? null : (cli.chunkGraceMsOverride ?? 4_000);
+
+    await page.evaluate(
+      async ({ utm }) => {
+        await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setView(utm, 24, {
+          waitForDetailLayers: true,
+        });
+      },
+      { utm: revisitHub.utm }
+    );
+
+    let duringGraceLoadedChunks: number | null = null;
+    if (effectiveGraceMs !== null && effectiveGraceMs >= 300) {
+      await page.waitForTimeout(120);
+      const midDiag = (await page.evaluate(() =>
+        (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.getDiagnostics()
+      )) as RegionalVectorMapDiagnostics;
+      duringGraceLoadedChunks = midDiag.loadedChunkCount;
+      await page.waitForTimeout(effectiveGraceMs + 250);
+    } else if (effectiveGraceMs !== null) {
+      await page.waitForTimeout(effectiveGraceMs + 150);
+    } else {
+      // Baseline mode: wait briefly to confirm chunks remain retained indefinitely
+      await page.waitForTimeout(350);
+    }
+
+    const diagAfterZoomOut = (await page.evaluate(() =>
+      (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.getDiagnostics()
+    )) as RegionalVectorMapDiagnostics;
+    const heapAfterZoomOut = await measureSettledAndPostGc();
+    const postGcReclaimedMiB =
+      heapAfterRevisit.postGcMiB !== null && heapAfterZoomOut.postGcMiB !== null
+        ? Number((heapAfterRevisit.postGcMiB - heapAfterZoomOut.postGcMiB).toFixed(2))
+        : null;
+
+    // Phase D: Rapid navigation while chunk requests are pending (stale cancellation & zero obsolete retention)
+    const churnStops = hubStops.slice(0, Math.min(6, hubStops.length));
+    const dwellMsPerJump = 25;
+    const abortedBeforeChurn = diagAfterZoomOut.staleChunksAbortedCount;
+    let churnPeakHeap: number | null = null;
+
+    for (let i = 0; i < churnStops.length; i++) {
+      await page.evaluate(
+        ({ utm }) => {
+          (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.jumpViewNoWait(utm, 3);
+        },
+        { utm: churnStops[i].utm }
+      );
+      if (i < churnStops.length - 1) {
+        await page.waitForTimeout(dwellMsPerJump);
+      }
+      const s = await readPageMemory();
+      if (s.usedJsHeapMiB !== null) {
+        churnPeakHeap =
+          churnPeakHeap === null ? s.usedJsHeapMiB : Math.max(churnPeakHeap, s.usedJsHeapMiB);
+      }
+    }
+    await page.evaluate(async () => {
+      await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.waitForInflight();
+    });
+    const diagAfterChurn = (await page.evaluate(() =>
+      (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.getDiagnostics()
+    )) as RegionalVectorMapDiagnostics;
+    const heapAfterChurn = await measureSettledAndPostGc();
+
+    const memoryLifecycle: RegionalMemoryLifecycleResult = {
+      policyMode,
+      totalAvailableBuildingChunks: availableBuildingChunks.length,
+      urbanMultiHub: {
+        hubsVisited: hubStops.length,
+        hubLabels: hubStops.map((h) => h.label),
+        distinctChunksObserved: observedChunkKeys.size,
+        residentChunksAfter: diagAfterUrban.loadedChunkCount,
+        peakResidentChunks: diagAfterUrban.peakLoadedChunkCount,
+        residentBuildingFeaturesAfter: bStatsUrban?.activeFeatureCount ?? 0,
+        peakResidentBuildingFeatures: diagAfterUrban.peakActiveFeatureCount,
+        evictedChunkCount: diagAfterUrban.evictedChunkCount,
+        peakJsHeapUsedMiB: urbanPeakHeap,
+        heapAfter: heapAfterUrban,
+      },
+      evictedRevisit: {
+        targetHubLabel: revisitHub.label,
+        revisitWallMs,
+        reloadedChunksDelta: Math.max(
+          0,
+          diagAfterRevisit.reloadedChunkCount - reloadsBeforeRevisit
+        ),
+        loadedChunksAfterRevisit: diagAfterRevisit.loadedChunkCount,
+        failedLayersAfterRevisit: diagAfterRevisit.failedLayers.length,
+        heapAfter: heapAfterRevisit,
+      },
+      zoomOutRelease: {
+        gracePeriodMs: effectiveGraceMs,
+        preReleaseLoadedChunks,
+        preReleaseBuildingFeatures,
+        preReleaseHeap: heapAfterRevisit,
+        duringGraceLoadedChunks,
+        postReleaseLoadedChunks: diagAfterZoomOut.loadedChunkCount,
+        postReleaseBuildingFeatures:
+          diagAfterZoomOut.chunkStatsByLayer.buildings_detail?.activeFeatureCount ?? 0,
+        inactiveReleaseCount: diagAfterZoomOut.inactiveReleaseCount,
+        postReleaseHeap: heapAfterZoomOut,
+        postGcHeapReclaimedMiB: postGcReclaimedMiB,
+      },
+      rapidStaleChurn: {
+        jumpsExecuted: churnStops.length,
+        dwellMsPerJump,
+        staleChunksAbortedDelta: Math.max(
+          0,
+          diagAfterChurn.staleChunksAbortedCount - abortedBeforeChurn
+        ),
+        loadedChunksAfterChurn: diagAfterChurn.loadedChunkCount,
+        evictedChunksAfterChurn: diagAfterChurn.evictedChunkCount,
+        failedLayersAfterChurn: diagAfterChurn.failedLayers.length,
+        peakJsHeapUsedMiB: churnPeakHeap,
+        heapAfter: heapAfterChurn,
+      },
+    };
+
+    // 5. Coordinate round-trip verification at regional scale
     await page.evaluate(
       async ({ cx, cy }) => {
         await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setView([cx, cy], 32);
@@ -943,7 +1505,7 @@ export async function runRegionalVectorMapBenchmark(
       });
     }
 
-    // 5. Dynamic synthetic operational overlay benchmark (explicitly enable overlays before measuring!)
+    // 6. Dynamic synthetic operational overlay benchmark (explicitly enable overlays before measuring)
     await page.evaluate(async () => {
       await (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.setOverlayVisibility(
         { showUnits: true, showRoutes: true, showZones: true, showIntel: true },
@@ -966,7 +1528,7 @@ export async function runRegionalVectorMapBenchmark(
       cli.overlaySteps
     )) as { avgStepMs: number; maxStepMs: number; unitCount: number };
 
-    const memPostOverlays = await readPageMemory();
+    const heapPostOverlays = await measureSettledAndPostGc();
 
     const finalDiag = (await page.evaluate(() =>
       (window as any).__REGIONAL_VECTOR_MAP_HARNESS__.getDiagnostics()
@@ -978,7 +1540,9 @@ export async function runRegionalVectorMapBenchmark(
       'buildings_major',
       'buildings_detail',
     ] as const;
-    const expectedColdLayers = detailLayerIds.filter((id) => !coldDetailZoom.layersBefore.includes(id));
+    const expectedColdLayers = detailLayerIds.filter(
+      (id) => !coldDetailZoom.layersBefore.includes(id)
+    );
     const coldDetailLayersTriggered =
       expectedColdLayers.length > 0 &&
       expectedColdLayers.every((id) => coldDetailZoom.layersLoadedDuringRun.includes(id)) &&
@@ -991,17 +1555,39 @@ export async function runRegionalVectorMapBenchmark(
     const zeroFailedDetailLayers =
       coldDetailZoom.failedLayers.length === 0 && finalDiag.failedLayers.length === 0;
     const coordinateRoundTripPassed = fixtureResults.every((f) => f.passed);
+    const zeroExternalRequests = externalRequestsAttempted.length === 0;
     const zeroExternalMapRequests = externalMapRequestsAttempted.length === 0;
     const zeroPageErrors = pageErrors.length === 0;
 
+    const evictionExercised =
+      policyMode === 'baseline' ||
+      availableBuildingChunks.length <= 10 ||
+      memoryLifecycle.urbanMultiHub.evictedChunkCount > 0;
+    const inactiveZoomOutReleased =
+      policyMode === 'baseline' ||
+      (memoryLifecycle.zoomOutRelease.postReleaseLoadedChunks === 0 &&
+        memoryLifecycle.zoomOutRelease.inactiveReleaseCount > 0);
+    const revisitReloadedCleanly =
+      memoryLifecycle.evictedRevisit.loadedChunksAfterRevisit > 0 &&
+      memoryLifecycle.evictedRevisit.failedLayersAfterRevisit === 0;
+    const rapidChurnSettledCleanly =
+      memoryLifecycle.rapidStaleChurn.failedLayersAfterChurn === 0 &&
+      memoryLifecycle.rapidStaleChurn.loadedChunksAfterChurn > 0;
+
     const reasons: string[] = [];
-    if (!zeroExternalMapRequests) {
-      reasons.push(`External map requests attempted: ${externalMapRequestsAttempted.join(', ')}`);
+    if (!zeroExternalRequests) {
+      reasons.push(
+        `Strict offline check failed — external requests attempted: ${externalRequestsAttempted.join(', ')}`
+      );
     }
     if (!zeroPageErrors) reasons.push(`Page errors observed: ${pageErrors.join(' | ')}`);
-    if (!packIntegrity.valid) reasons.push(`Pack integrity failed: ${packIntegrity.errors.join('; ')}`);
+    if (!packIntegrity.valid) {
+      reasons.push(`Pack integrity failed: ${packIntegrity.errors.join('; ')}`);
+    }
     if (!overlaysDisabledAtStartup) {
-      reasons.push(`Expected synthetic overlays to start disabled (got ${readyDiag.overlaysEnabledCount} enabled)`);
+      reasons.push(
+        `Expected synthetic overlays to start disabled (got ${readyDiag.overlaysEnabledCount} enabled)`
+      );
     }
     if (!coldDetailLayersTriggered) {
       reasons.push(
@@ -1014,7 +1600,25 @@ export async function runRegionalVectorMapBenchmark(
       );
     }
     if (!zeroFailedDetailLayers) reasons.push('One or more regional layers reported load failures');
-    if (!coordinateRoundTripPassed) reasons.push(`Coordinate round-trip exceeded ${coordToleranceMeters} m tolerance`);
+    if (!coordinateRoundTripPassed) {
+      reasons.push(`Coordinate round-trip exceeded ${coordToleranceMeters} m tolerance`);
+    }
+    if (!evictionExercised) {
+      reasons.push(
+        `Expected adaptive chunk eviction across ${memoryLifecycle.urbanMultiHub.hubsVisited} hubs (${memoryLifecycle.urbanMultiHub.distinctChunksObserved} distinct chunks observed, 0 evicted)`
+      );
+    }
+    if (!inactiveZoomOutReleased) {
+      reasons.push(
+        `Expected inactive zoom-out release to drop loaded building chunks to 0 (remaining: ${memoryLifecycle.zoomOutRelease.postReleaseLoadedChunks}, released: ${memoryLifecycle.zoomOutRelease.inactiveReleaseCount})`
+      );
+    }
+    if (!revisitReloadedCleanly) {
+      reasons.push('Evicted hub revisit did not reload detail chunks cleanly');
+    }
+    if (!rapidChurnSettledCleanly) {
+      reasons.push('Rapid navigation stale-request churn did not settle cleanly');
+    }
 
     const report: RegionalVectorMapBenchmarkReport = {
       ticket: 'TKT-043',
@@ -1025,8 +1629,11 @@ export async function runRegionalVectorMapBenchmark(
         nodeVersion: process.version,
         gpuBackend: cli.gpuBackend,
         viewport: { width: cli.viewportWidth, height: cli.viewportHeight },
-        executionContext: packMeta.snapshotMode === 'synthetic' ? 'synthetic_harness' : 'real_osm_pack',
-        offlineAirGappedVerified: zeroExternalMapRequests,
+        memoryPolicy: policyMode,
+        executionContext:
+          packMeta.snapshotMode === 'synthetic' ? 'synthetic_harness' : 'real_osm_pack',
+        offlineAirGappedVerified: zeroExternalRequests,
+        externalRequestsAttempted,
         externalMapRequestsAttempted,
         externalFontOrOtherRequestsBlocked,
         pageErrors,
@@ -1067,19 +1674,30 @@ export async function runRegionalVectorMapBenchmark(
         initialOverviewLoadMs: readyDiag.initialOverviewLoadMs,
         overlaysEnabledAtStartup: readyDiag.overlaysEnabledCount,
         overviewLayerTimings: overviewLayerTimings as Record<string, RegionalLayerTimingBreakdown>,
-        jsHeapUsedMiB: memPostOverview.usedJsHeapMiB,
+        jsHeapUsedMiB: heapPostOverview.settledMiB,
+        jsHeapPostGcMiB: heapPostOverview.postGcMiB,
       },
       memory: {
         supported: memoryApiSupported,
-        postOverviewLoadMiB: memPostOverview.usedJsHeapMiB,
-        postColdDetailZoomMiB: memPostColdZoom.usedJsHeapMiB,
-        postContinuousPanMiB: memPostPan.usedJsHeapMiB,
-        postOverlayStressMiB: memPostOverlays.usedJsHeapMiB,
+        diagnosticGcSupported,
+        postOverviewLoadMiB: heapPostOverview.settledMiB,
+        postOverviewPostGcMiB: heapPostOverview.postGcMiB,
+        postColdDetailZoomMiB: heapPostColdZoom.settledMiB,
+        postColdDetailZoomPostGcMiB: heapPostColdZoom.postGcMiB,
+        postContinuousPanMiB: heapPostPan.settledMiB,
+        postContinuousPanPostGcMiB: heapPostPan.postGcMiB,
+        postUrbanMultiHubMiB: heapAfterUrban.settledMiB,
+        postUrbanMultiHubPostGcMiB: heapAfterUrban.postGcMiB,
+        postZoomOutReleaseMiB: heapAfterZoomOut.settledMiB,
+        postZoomOutReleasePostGcMiB: heapAfterZoomOut.postGcMiB,
+        postOverlayStressMiB: heapPostOverlays.settledMiB,
+        postOverlayStressPostGcMiB: heapPostOverlays.postGcMiB,
         peakJsHeapUsedMiB,
       },
       coldDetailZoom,
       realPointerDragRegional,
       panZoomScales,
+      memoryLifecycle,
       coordinateRoundTrip: {
         maxUtmErrorMeters: Number(maxUtmErrorMeters.toFixed(5)),
         toleranceMeters: coordToleranceMeters,
@@ -1103,6 +1721,7 @@ export async function runRegionalVectorMapBenchmark(
       validation: {
         status: reasons.length === 0 ? 'passed' : 'failed',
         checks: {
+          zeroExternalRequests,
           zeroExternalMapRequests,
           zeroPageErrors,
           packIntegrityValid: packIntegrity.valid,
@@ -1111,15 +1730,21 @@ export async function runRegionalVectorMapBenchmark(
           allDetailTiersLoadedOnZoom,
           zeroFailedDetailLayers,
           coordinateRoundTripPassed,
+          evictionExercised,
+          inactiveZoomOutReleased,
+          revisitReloadedCleanly,
+          rapidChurnSettledCleanly,
         },
         reasons,
       },
     };
 
-    fs.mkdirSync(path.dirname(cli.outputPath), { recursive: true });
-    fs.writeFileSync(cli.outputPath, JSON.stringify(report, null, 2), 'utf-8');
-    fs.mkdirSync(path.dirname(cli.markdownPath), { recursive: true });
-    fs.writeFileSync(cli.markdownPath, renderRegionalVectorMapMarkdown(report), 'utf-8');
+    if (params.writeFiles) {
+      fs.mkdirSync(path.dirname(cli.outputPath), { recursive: true });
+      fs.writeFileSync(cli.outputPath, JSON.stringify(report, null, 2), 'utf-8');
+      fs.mkdirSync(path.dirname(cli.markdownPath), { recursive: true });
+      fs.writeFileSync(cli.markdownPath, renderRegionalVectorMapMarkdown(report), 'utf-8');
+    }
 
     return report;
   } finally {
@@ -1127,6 +1752,85 @@ export async function runRegionalVectorMapBenchmark(
     regionalController.close();
     await vite.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+export async function runRegionalVectorMapBenchmark(
+  cli: RegionalVectorMapBenchmarkCli
+): Promise<RegionalVectorMapBenchmarkReport> {
+  let tempDir: string | null = null;
+  let activePackPath = cli.packPath;
+  if (cli.synthetic || !activePackPath) {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt043-rvmap-bench-'));
+    activePackPath = path.join(tempDir, `${cli.preset}-synthetic.rvmap.sqlite`);
+    writeSyntheticRegionalVectorMapPack({
+      outPath: activePackPath,
+      preset: cli.preset,
+      force: true,
+    });
+  }
+
+  try {
+    if (!cli.compareBaseline) {
+      return await runSinglePolicyPass({
+        cli,
+        activePackPath,
+        policyMode: cli.memoryPolicy,
+        writeFiles: true,
+      });
+    }
+
+    const baselineReport = await runSinglePolicyPass({
+      cli,
+      activePackPath,
+      policyMode: 'baseline',
+      writeFiles: false,
+    });
+    const optimizedReport = await runSinglePolicyPass({
+      cli,
+      activePackPath,
+      policyMode: 'optimized',
+      writeFiles: false,
+    });
+
+    const bSum = summarizeReportForComparison(baselineReport);
+    const oSum = summarizeReportForComparison(optimizedReport);
+    const peakReductionMiB =
+      bSum.peakJsHeapUsedMiB !== null && oSum.peakJsHeapUsedMiB !== null
+        ? Number((bSum.peakJsHeapUsedMiB - oSum.peakJsHeapUsedMiB).toFixed(2))
+        : null;
+    const peakReductionPct =
+      peakReductionMiB !== null && bSum.peakJsHeapUsedMiB && bSum.peakJsHeapUsedMiB > 0
+        ? Number(((peakReductionMiB / bSum.peakJsHeapUsedMiB) * 100).toFixed(1))
+        : null;
+    const urbanReductionMiB =
+      bSum.postUrbanChurnPostGcMiB !== null && oSum.postUrbanChurnPostGcMiB !== null
+        ? Number((bSum.postUrbanChurnPostGcMiB - oSum.postUrbanChurnPostGcMiB).toFixed(2))
+        : null;
+    const zoomOutReductionMiB =
+      bSum.postZoomOutReleasePostGcMiB !== null && oSum.postZoomOutReleasePostGcMiB !== null
+        ? Number((bSum.postZoomOutReleasePostGcMiB - oSum.postZoomOutReleasePostGcMiB).toFixed(2))
+        : null;
+
+    optimizedReport.baselineComparison = {
+      baselinePolicy: 'baseline',
+      optimizedPolicy: 'optimized',
+      baseline: bSum,
+      optimized: oSum,
+      deltas: {
+        peakHeapReductionMiB: peakReductionMiB,
+        peakHeapReductionPct: peakReductionPct,
+        postUrbanChurnPostGcReductionMiB: urbanReductionMiB,
+        postZoomOutPostGcReductionMiB: zoomOutReductionMiB,
+      },
+    };
+
+    fs.mkdirSync(path.dirname(cli.outputPath), { recursive: true });
+    fs.writeFileSync(cli.outputPath, JSON.stringify(optimizedReport, null, 2), 'utf-8');
+    fs.mkdirSync(path.dirname(cli.markdownPath), { recursive: true });
+    fs.writeFileSync(cli.markdownPath, renderRegionalVectorMapMarkdown(optimizedReport), 'utf-8');
+    return optimizedReport;
+  } finally {
     if (tempDir) {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
@@ -1143,16 +1847,28 @@ if (isMain) {
     .then((report) => {
       const reg = report.panZoomScales.find((s) => s.scaleId === 'regional');
       const loc = report.panZoomScales.find((s) => s.scaleId === 'local');
+      const ml = report.memoryLifecycle;
       console.log(
-        `[bench:regional-map] Status=${report.validation.status.toUpperCase()} | ` +
+        `[bench:regional-map] Status=${report.validation.status.toUpperCase()} (${report.environment.memoryPolicy}) | ` +
           `Pack=${report.packageMetrics.fileSizeKiB} KiB (${report.packageMetrics.verifiedChunkCount} chunks) | ` +
           `Ready=${report.startup.pageLoadToReadyMs} ms | ` +
-          `PointerDragRegP95=${report.realPointerDragRegional.rafFramePacing.p95Ms.toFixed(2)} ms | ` +
-          `RegDragP95=${reg?.interactiveDragRafPacing.p95Ms.toFixed(2) ?? 'n/a'} ms (settled ${reg?.settledRerenderMs?.toFixed(2) ?? 'n/a'} ms) | ` +
-          `RegUncachedP95=${reg?.uncachedRerenderRafPacing.p95Ms.toFixed(2) ?? 'n/a'} ms | ` +
+          `RegDragP95=${reg?.interactiveDragRafPacing.p95Ms.toFixed(2) ?? 'n/a'} ms | ` +
           `LocalDragP95=${loc?.interactiveDragRafPacing.p95Ms.toFixed(2) ?? 'n/a'} ms | ` +
-          `PeakHeap=${report.memory.peakJsHeapUsedMiB !== null ? `${report.memory.peakJsHeapUsedMiB.toFixed(1)} MiB` : 'n/a'}`
+          `PeakHeap=${fmtMiB(report.memory.peakJsHeapUsedMiB)} | ` +
+          `PostUrbanGC=${fmtMiB(report.memory.postUrbanMultiHubPostGcMiB)} | ` +
+          `PostZoomOutGC=${fmtMiB(report.memory.postZoomOutReleasePostGcMiB)} | ` +
+          `Evictions=${ml.urbanMultiHub.evictedChunkCount} | Released=${ml.zoomOutRelease.inactiveReleaseCount} | ` +
+          `StaleAborted=${ml.rapidStaleChurn.staleChunksAbortedDelta}`
       );
+      if (report.baselineComparison) {
+        const d = report.baselineComparison.deltas;
+        console.log(
+          `[bench:regional-map] vs v1.2.0 Baseline: ` +
+            `PeakHeap ${fmtMiB(report.baselineComparison.baseline.peakJsHeapUsedMiB)} -> ${fmtMiB(report.baselineComparison.optimized.peakJsHeapUsedMiB)} (${fmtSignedHeapDelta(d.peakHeapReductionMiB, d.peakHeapReductionPct)}) | ` +
+            `PostUrbanGC ${fmtMiB(report.baselineComparison.baseline.postUrbanChurnPostGcMiB)} -> ${fmtMiB(report.baselineComparison.optimized.postUrbanChurnPostGcMiB)} | ` +
+            `PostZoomOutGC ${fmtMiB(report.baselineComparison.baseline.postZoomOutReleasePostGcMiB)} -> ${fmtMiB(report.baselineComparison.optimized.postZoomOutReleasePostGcMiB)}`
+        );
+      }
       console.log(`[bench:regional-map] JSON: ${cli.outputPath}`);
       console.log(`[bench:regional-map] Markdown: ${cli.markdownPath}`);
       if (report.validation.status !== 'passed') {

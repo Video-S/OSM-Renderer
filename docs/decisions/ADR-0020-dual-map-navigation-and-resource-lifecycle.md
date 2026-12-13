@@ -1,6 +1,6 @@
 # ADR-0020: Dual-Map Navigation Contract and Resource Lifecycle
 
-- **Status:** Implemented (synthetic & Linux verification passed; awaiting owner Windows `npm ci`, real-Twente hardware benchmark, and visual acceptance under `TKT-044`)
+- **Status:** Implemented, hardware-validated, and owner-accepted (`TKT-044` `closed`, 2026-12-13; `full_release` retained as default; `bounded_warm_cache` retained as experimental opt-in alternative)
 - **Date:** 2026-12-13
 - **Related Tickets:** `TKT-044`, `TKT-042` (`closed`), `TKT-043` (`closed`), `TKT-045` (future), `TKT-046` (future)
 - **Related ADRs:** `ADR-0001`, `ADR-0006`, `ADR-0011`, `ADR-0012`, `ADR-0013`, `ADR-0018`, `ADR-0019`
@@ -64,8 +64,8 @@ To eliminate origin-area tile downloads when entering a distant destination from
 ### 2.5 Resource Release Policy: `full_release` Default vs. Opt-In `bounded_warm_cache`
 
 - **Default reference policy (`full_release`):** Leaving Local 3D unmounts `<Canvas>`, disposes `TileStreamManager` (aborts in-flight manifest & tile HTTP fetches, terminates/releases decode worker pool, clears `onDiagnosticsChange` and `manifestPayload`, disposes tile geometries/BVHs/materials), and clears scene refs. Leaving Regional 2D calls `map.setTarget(undefined)`, `map.dispose()`, and disposes `RegionalLayerLifecycle` (aborting all in-flight chunk fetches, clearing zoom-out timers, clearing cached chunk layers).
-- **Opt-in comparison alternative (`bounded_warm_cache`, selectable via `?transitionPolicy=bounded_warm_cache` or benchmark `--policy`):** Retains a strictly bounded LRU cache (`DualMapBoundedWarmCache`, default max `16` entries / `32 MiB`) of raw compressed `OSMTILE1` tile payload bytes (pure `ArrayBuffer`s—zero Three.js geometries, zero GPU buffers, zero OpenLayers objects) across Local ↔ Regional transitions to avoid redundant HTTP/SQLite tile transfers on revisit while keeping WebGL/Canvas2D disposal identical.
-- **Why `full_release` is retained as default:** Full release provides the cleanest deterministic lifecycle baseline, zero cross-mode retained buffers, and lowest implementation complexity, and owner hardware benchmarking accepted its performance without requiring further renderer optimization.
+- **Opt-in experimental alternative (`bounded_warm_cache`, selectable via `?transitionPolicy=bounded_warm_cache` or benchmark `--policy`):** Retains a strictly bounded LRU cache (`DualMapBoundedWarmCache`, default max `16` entries / `32 MiB`) of raw compressed `OSMTILE1` tile payload bytes (pure `ArrayBuffer`s—zero Three.js geometries, zero GPU buffers, zero OpenLayers objects) across Local ↔ Regional transitions to avoid redundant HTTP/SQLite tile transfers on revisit while keeping WebGL/Canvas2D disposal identical.
+- **Why `full_release` is retained as default:** Full release provides the cleanest deterministic lifecycle baseline, zero cross-mode retained buffers, and lowest implementation complexity. Owner `1920 × 1080` hardware validation on RTX 4060 Ti passed `12/12` checks with `full_release` (`115.33 ms` median L→R, `397.10 ms` median R→L, `63.87 ms` median quiescence, `-9.35 MiB` steady-state local post-GC JS heap drift) and confirmed visual/interactive responsiveness without requiring further renderer optimization.
 
 ### 2.6 Simulation Readiness Boundary (Decoupled Architecture Hook)
 
@@ -97,9 +97,9 @@ To eliminate origin-area tile downloads when entering a distant destination from
 
 ## 5. Consequences, Limitations, and Open Gates
 
-- **Honest measurement boundaries:** Chromium JS heap metrics (`settled` and diagnostic post-GC via CDP `HeapProfiler.collectGarbage`) and Three.js `gl.info.memory` (`geometries`, `textures`) verify JavaScript retention and tracked Three.js resource cleanup, **not** total OS browser process or GPU driver memory release.
-- **Pending owner acceptance gates (`TKT-044` remains `in_progress`):**
-  1. Owner verification of `npm ci` and `npm run verify:lockfile` on native Windows x64.
-  2. Owner real-Twente hardware benchmark via direct `npx tsx benchmarks/dualMapLifecycleRunner.ts --flag=value` (separating visible-destination readiness latency from stationary preload quiescence polling, avoiding PowerShell `npm run --` flag stripping) at `1920 × 1080` on `data/osm/twente-full-1024m-foliage-fix/mosaic.json` + `data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite` (prior `1280 × 720` RTX 4060 Ti run passed `11/12` for both policies, failing solely on Cycle 4's preload-margin pending tail before quiescence polling was separated).
-  3. Owner interactive visual and ergonomic acceptance of Local ↔ Regional switching, distant destination entry, camera preservation, and error/empty/out-of-coverage UX.
+- **Honest measurement boundaries:** Chromium JS heap metrics (`settled` and diagnostic post-GC via CDP `HeapProfiler.collectGarbage`) and Three.js `gl.info.memory` (`geometries`, `textures`) verify JavaScript retention and tracked Three.js resource cleanup, **not** total OS browser process or GPU driver memory release. `bounded_warm_cache` remains an experimental opt-in alternative (not re-run in the final `1920 × 1080` hardware benchmark artifact).
+- **Owner acceptance recorded (`TKT-044` closed, 2026-12-13):**
+  1. Owner confirmed clean Windows x64 `npm ci` succeeded (matching Linux x64 `npm ci` and `npm run verify:lockfile` `11/11`).
+  2. Owner real-Twente hardware benchmark passed **12/12 checks** at `1920 × 1080` on **RTX 4060 Ti** (`full_release`, `6` cycles, `public/assets/aistudio/owner-tkt044-quiescence-full-release_762c969a.json` / `_03920033.md`; earlier `1280 × 720` run passed `11/12` for both policies before separating stationary quiescence polling and avoiding PowerShell `npm run --` flag stripping).
+  3. Owner confirmed final interactive visual acceptance, including non-blocking continuous local panning, direct distant destination entry, camera preservation, and explicit loading/error/out-of-coverage UX.
 - **No retirement of hierarchical reference:** `f2_combined` hierarchical streaming (`ADR-0015`–`ADR-0017`) remains intact and runnable via `?streamingMode=hierarchical` / standalone benchmarks; formal simplification/retirement decisions belong to `TKT-045`.

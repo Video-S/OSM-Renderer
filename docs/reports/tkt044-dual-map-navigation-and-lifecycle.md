@@ -1,9 +1,12 @@
 # TKT-044 — Dual-Map Navigation and Resource Lifecycle Report
 
-- **Date:** 2026-12-13
-- **Ticket:** [`tickets/TKT-044-dual-map-navigation-and-lifecycle.md`](../../tickets/TKT-044-dual-map-navigation-and-lifecycle.md) (`in_progress` — implementation & synthetic verification complete; awaiting owner Windows `npm ci`, real-Twente hardware benchmark, and visual acceptance)
+- **Date:** 2026-12-13 (Owner-Accepted Closure)
+- **Ticket:** [`tickets/TKT-044-dual-map-navigation-and-lifecycle.md`](../../tickets/TKT-044-dual-map-navigation-and-lifecycle.md) (`closed` — owner confirmed clean Windows `npm ci`, interactive visual QA incl. non-blocking panning, and `12/12` real-Twente RTX 4060 Ti benchmark at `1920 × 1080`)
 - **ADR:** [`ADR-0020`](../decisions/ADR-0020-dual-map-navigation-and-resource-lifecycle.md)
 - **Prerequisites:** `TKT-042` (`closed`, 2026-12-12) and `TKT-043` (`closed`, 2026-12-13)
+- **Owner Hardware Benchmark Artifacts (`full_release` default, `1920 × 1080`):**
+  - [`public/assets/aistudio/owner-tkt044-quiescence-full-release_762c969a.json`](../../public/assets/aistudio/owner-tkt044-quiescence-full-release_762c969a.json)
+  - [`public/assets/aistudio/owner-tkt044-quiescence-full-release_03920033.md`](../../public/assets/aistudio/owner-tkt044-quiescence-full-release_03920033.md)
 
 ---
 
@@ -13,9 +16,8 @@
 
 - Regenerated `package-lock.json` (`lockfileVersion: 3`) with complete `linux-x64` and `win32-x64` optional native platform bindings across all 7 optional-dependency parent packages (`69` optional entries, `0` missing) including `rolldown`, `lightningcss`, `@tailwindcss/oxide`, and `esbuild`.
 - Added automated lockfile verifier [`scripts/verify-lockfile-integrity.ts`](../../scripts/verify-lockfile-integrity.ts) wired as `npm run verify:lockfile`.
-- Verified clean Linux x64 installation (`npm ci --no-audit --no-fund`, `324` packages) and `npm run verify:lockfile` (`11/11` native platform checks passed).
+- **Verified platform install:** Clean Linux x64 installation (`npm ci --no-audit --no-fund`, `324` packages), `npm run verify:lockfile` (`11/11` native platform checks), and owner-confirmed clean native Windows `npm ci` (`2026-12-13`) all succeeded.
 - `npm audit` retains the same 6 baseline advisories noted in `TKT-043` (baseline classification only; not an independent security audit).
-- **Open platform gate:** Native Windows x64 `npm ci` execution belongs to the project owner.
 
 ### 1.2 Pure Dual-Map Navigation & Lifecycle Contract (WP2)
 
@@ -60,14 +62,44 @@ Created [`src/world/dualMap/DualMapNavigationContract.ts`](../../src/world/dualM
 
 ## 3. Benchmark Results & Hardware Evidence
 
-### 3.1 Owner Real-Twente Hardware Validation (RTX 4060 Ti, `1280 × 720`, Pre-Quiescence-Fix Runner)
+### 3.1 Final Owner Real-Twente Hardware Validation (RTX 4060 Ti, `1920 × 1080`, `full_release` Default — **12/12 PASSED**)
+
+Executed by the project owner on `2026-12-13T19:21:43.085Z` (`public/assets/aistudio/owner-tkt044-quiescence-full-release_762c969a.json` / `_03920033.md`) against real Twente (`data/osm/twente-full-1024m-foliage-fix/mosaic.json` + `data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite`) on **NVIDIA GeForce RTX 4060 Ti** (`ANGLE Direct3D11 vs_5_0 ps_5_0`, `isSoftwareWebGL: false`, `1920 × 1080`, `cyclesPerPolicy = 6`, `streamingQuiescenceTimeoutMs = 10,000`):
+
+- **Policy Outcome (`full_release` retained as default):** **12 / 12 validation checks PASSED** (`0` failures, `0` external network requests, `0` console/page errors). `bounded_warm_cache` remains retained as an experimental opt-in alternative (`?transitionPolicy=bounded_warm_cache`) and was not included in this `1920 × 1080` hardware artifact.
+- **Startup & Initial Switch:** Local 3D initial startup `2,388.55 ms` (`ready`, `16` loaded / `0` pending tiles, settled `133.82 MiB` / post-GC `124.78 MiB`, `142` WebGL geometries / `1` texture); initial switch to Regional 2D `434.72 ms` (`ready`, settled `139.66 MiB` / post-GC `126.47 MiB`).
+- **Distant Destination Handoff (`345088, 5794816` → `322048, 5813760`, `tx_314_ty_5677`, `29,828.1 m`):**
+  - Transition arrival: **`328.31 ms`** (`ready`, `0 m` arrival error), tiles at readiness: `10` loaded / `6` pending / `0` failed; stationary quiescence: **`58.49 ms`** (`16` loaded / `0` pending / `0` failed, `quiesced = true`); `16` requested tiles, **`0` intervening tiles**, transfer `3,449,299 B` (`3,368.5 KiB`), post-arrival frame pacing (`45` samples): avg `16.67 ms` / P50 `16.7 ms` / **P95 `16.7 ms`** / max `16.8 ms`, settled `202.44 MiB` / post-GC `102.75 MiB`, `102` geometries / `1` texture.
+- **Dense Urban Regional-to-Local Lifecycle (`chunk 85:1414`, `35,500` detail features → `tx_341_ty_5658` `[349696, 5794304]`):**
+  - Regional zoom (`2.5 m/px`): `2` loaded detail chunks (`90,204` features, `0` failed layers, settled `318.38 MiB` / post-GC `261.54 MiB`).
+  - R→L direct entry: **`838.81 ms`** (`ready`, `0 m` error, readiness tiles `12/13` → `319.70 ms` quiescence to `25/0`, `0` intervening tiles, outgoing Regional disposed: `true`, `295` geometries / `1` texture, settled `350.61 MiB` / post-GC `340.37 MiB`).
+  - Ordinary local pan (`1,086.1 m`): `ordinaryPanOverlayShown: false`, `ordinaryPanReadinessAfter: 'ready'`.
+  - L→R return & post-zoom-out cleanup (`48 m/px`): `101.06 ms` (`ready`, outgoing Local disposed: `true`); **`0` detail chunks remaining**, `0` loaded chunks, `1` inactive release, settled `307.70 MiB` / post-GC `263.98 MiB`.
+- **Rapid Toggle & Cancellation:** Final mode `local`, status `ready`, `0 m` arrival error, `2` cancelled transitions recorded, `1` mounted `<canvas>`, settled in **`272.53 ms`**.
+- **6-Cycle Summary Metrics:**
+  - Median L→R: **`115.33 ms`** (P95 `170.44 ms`) | Median R→L: **`397.10 ms`** (P95 `620.94 ms`)
+  - Median Streaming Quiescence: **`63.87 ms`** (Max `123.11 ms`, Max readiness pending tiles `17`)
+  - Peak Settled JS Heap: **`350.61 MiB`** | Peak Post-GC JS Heap: **`340.37 MiB`**
+  - Steady-State Local Post-GC Drift (`Cycle 1 -> 6`): **`-9.35 MiB`** (`104.20 -> 94.85 MiB`) | Regional Post-GC Drift: **`+2.09 MiB`** (`114.06 -> 116.15 MiB`)
+  - Avg Cycle Transfer: **`2,808.1 KiB`** (`2,875,486 B`)
+
+| Cycle | Dest Tile | Readiness (R/L) | L→R (ms) | R→L (ms) | Err (m) | Readiness Tiles (L/P) | Quiescence (ms) | Final Tiles (L/P) | Local Req | Transfer (KiB) | Reg Post-GC (MiB) | Local Post-GC (MiB) | WebGL Geom/Tex | Post-Local P95 (ms) |
+|---:|---|---|---:|---:|---:|---|---:|---|---:|---:|---:|---:|---|---:|
+| 1 | `tx_314_ty_5677` | ready/ready | `64.00` | `270.69` | `0` | `9/7` | `52.69` | `16/0` | `16` | `3,906.4` | `114.06` | `104.20` | `102/1` | `16.80` |
+| 2 | `tx_358_ty_5649` | ready/ready | `98.01` | `244.58` | `0` | `9/16` | `56.94` | `25/0` | `17` | `1,715.5` | `114.30` | `92.73` | `6/1` | `16.80` |
+| 3 | `tx_314_ty_5677` | ready/ready | `78.01` | `277.17` | `0` | `9/7` | `68.15` | `16/0` | `15` | `3,889.2` | `114.41` | `104.52` | `102/1` | `16.75` |
+| 4 | `tx_358_ty_5649` | ready/ready | `132.64` | `517.02` | `0` | `8/17` | `63.58` | `25/0` | `17` | `1,715.5` | `114.55` | `94.29` | `6/1` | `16.80` |
+| 5 | `tx_314_ty_5677` | ready/ready | `174.76` | `648.20` | `0` | `10/6` | `123.11` | `16/0` | `16` | `3,906.4` | `116.02` | `106.15` | `102/1` | `16.70` |
+| 6 | `tx_358_ty_5649` | ready/ready | `157.48` | `539.16` | `0` | `9/16` | `64.16` | `25/0` | `17` | `1,715.5` | `116.15` | `94.85` | `6/1` | `16.70` |
+
+### 3.2 Historical Owner Real-Twente Hardware Validation (RTX 4060 Ti, `1280 × 720`, Pre-Quiescence-Fix Runner — **11/12**)
 
 - **Environment & invocation note:** Owner ran the prior `npm run bench:dual-map -- ...` command on Windows PowerShell against real Twente (`twente-full-1024m-foliage-fix` + `twente-full-v12.rvmap.sqlite`) on an **RTX 4060 Ti**. Flag forwarding through `npm run bench:dual-map --` stripped/mangled arguments under PowerShell, reverting `--viewport` to default **`1280 × 720`**.
 - **Recorded hardware outcome:** **11 / 12 checks passed** for **both** `full_release` and `bounded_warm_cache`, with zero renderer regressions and non-blocking ordinary panning confirmed interactively and in-runner.
 - **Sole failed check (`zeroPendingTilesAfterSettledCycles` on Cycle 4):** Both policies failed solely on Cycle 4 (`8` loaded tiles, `1` pending tile, `0` failed tiles, successful geographic readiness), while all other cycles reported `9` loaded tiles and `0` pending tiles.
-- **Root cause (benchmark race, not a renderer bug):** `TileStreamManager` settles destination geographic readiness as soon as all *visible* tiles inside the destination frustum finish loading and render (`8` visible tiles + 1 WebGL frame), while a 9th margin tile in `preloadMarginMeters` continues decoding asynchronously in the background. Because the previous runner read `pendingTiles` once synchronously immediately at readiness, that 1-tile background preload tail falsely failed `zeroPendingTilesAfterSettledCycles`.
+- **Root cause (benchmark race resolved in §3.1):** `TileStreamManager` settles destination geographic readiness once *visible* frustum tiles render (`8` visible tiles + 1 WebGL frame), while preload-margin tiles drain asynchronously (`8/17` readiness draining in `63.58 ms` to `25/0` in §3.1 Cycle 4). Separating `waitForStreamingQuiescence(...)` resolved the race without changing renderer behavior.
 
-### 3.2 Synthetic Chromium Lifecycle Benchmark (Post-Quiescence Fix, SwiftShader)
+### 3.3 Synthetic Chromium Lifecycle Benchmark (Post-Quiescence Fix, SwiftShader)
 
 Executed air-gapped in headless Chromium with **SwiftShader software WebGL** (`1280 × 720`, ephemeral synthetic 6×6 `OSMTILE1` mosaic + matching synthetic `RVMAP1` pack, `4` cycles per policy):
 
@@ -81,15 +113,14 @@ npx tsx benchmarks/dualMapLifecycleRunner.ts --synthetic --cycles=4
 | `bounded_warm_cache` (opt-in) | **PASS (12/12)** | `1,584.28` | `1,854.28` | `0.02` | `9/0` | `0` | `false` (status `ready`) | `0` | `89.47` |
 
 - **All 12 validation checks PASSED for both policies:** Destination-readiness timings remain uninflated (`waitUntilSettled` without quiescence wait), readiness tile counts (`AtReadiness`) are recorded separately from `streamingQuiescenceMs` (`waitForStreamingQuiescence` polling `getTileStreamDiagnostics()` while stationary up to `10,000 ms`), and both `zeroPendingTilesAfterSettledCycles` and `denseUrbanLifecycleAndInactiveCleanup` fail deterministically if pending work stalls past the timeout or produces missing diagnostics / `failedTiles > 0`.
-- **Important caveat:** Synthetic payloads are tiny and rendered on SwiftShader software WebGL. Real-Twente verification must be re-run at `1920 × 1080` on owner hardware using direct `npx tsx` `--flag=value` commands below.
 
 ---
 
 ## 4. Limitations and Measurement Boundaries
 
 1. **JS heap & WebGL counters ≠ total OS/GPU memory proof:** Settled JS heap, diagnostic post-GC JS heap (`CDP HeapProfiler.collectGarbage`), and `gl.info.memory` (`geometries`, `textures`) verify JavaScript retention and tracked Three.js resource disposal, **not** total OS browser process or GPU driver memory reclamation.
-2. **Windows `npm ci` unverified in sandbox:** Lockfile native-binding verification passed statically (`npm run verify:lockfile`), and `npm ci` passed on Linux x64, but native Windows x64 `npm ci` awaits owner execution.
-3. **Real-Twente hardware & visual acceptance open:** Multi-gigabyte real-Twente mosaic transitions, dense urban building chunk release during repeated Regional ↔ Local cycles, and interactive UX ergonomics require owner testing on hardware.
+2. **Experimental warm-cache hardware status:** The final `1920 × 1080` hardware benchmark artifact exercised `full_release` (retained as default); `bounded_warm_cache` remains an experimental opt-in alternative (`?transitionPolicy=bounded_warm_cache`) backed by synthetic `12/12` verification and the earlier `1280 × 720` RTX 4060 Ti run (`11/12` before the benchmark quiescence fix).
+3. **Owner closure confirmations:** Clean Windows `npm ci`, final interactive visual acceptance (including non-blocking ordinary local navigation), and the `12/12` real-Twente RTX 4060 Ti benchmark at `1920 × 1080` were confirmed by the project owner on `2026-12-13`.
 
 ---
 

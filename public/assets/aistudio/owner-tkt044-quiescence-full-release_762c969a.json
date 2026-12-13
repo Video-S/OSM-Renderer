@@ -1,0 +1,512 @@
+{
+  "schemaVersion": "tkt044-dual-map-lifecycle-v1",
+  "generatedAtIso": "2026-12-13T19:21:43.085Z",
+  "datasetMode": "local_files",
+  "mosaicPath": "C:\\Users\\igord\\Downloads\\OSM Renderer\\OSM-Renderer-verified\\data\\osm\\twente-full-1024m-foliage-fix\\mosaic.json",
+  "vectorPackPath": "C:\\Users\\igord\\Downloads\\OSM Renderer\\OSM-Renderer-verified\\data\\osm\\regional-vector-map\\twente-full-v12.rvmap.sqlite",
+  "viewport": {
+    "width": 1920,
+    "height": 1080
+  },
+  "gpuRenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Ti (0x00002803) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+  "isSoftwareWebGL": false,
+  "cyclesPerPolicy": 6,
+  "streamingQuiescenceTimeoutMs": 10000,
+  "measurementDisclaimer": "Chromium JS heap (settled and diagnostic post-GC via CDP HeapProfiler.collectGarbage) and WebGL gl.info counters measure JavaScript object retention and tracked Three.js allocations only. They do NOT establish total OS browser process or GPU driver memory release.",
+  "runs": [
+    {
+      "policy": "full_release",
+      "initialLocalStartupMs": 2388.55,
+      "initialLocalReadinessStatus": "ready",
+      "initialLocalDiagnosticsAvailable": true,
+      "initialLocalLoadedTiles": 16,
+      "initialLocalPendingTiles": 0,
+      "initialLocalHeap": {
+        "settledJsHeapMiB": 133.82,
+        "diagnosticPostGcJsHeapMiB": 124.78
+      },
+      "initialLocalWebGlGeometries": 142,
+      "initialLocalWebGlTextures": 1,
+      "initialSwitchToRegionalMs": 434.72,
+      "initialRegionalReadinessStatus": "ready",
+      "initialRegionalHeap": {
+        "settledJsHeapMiB": 139.66,
+        "diagnosticPostGcJsHeapMiB": 126.47
+      },
+      "distantHandoff": {
+        "originUtm": [
+          345088,
+          5794816
+        ],
+        "destinationUtm": [
+          322048,
+          5813760
+        ],
+        "destinationTileId": "tx_314_ty_5677",
+        "distanceMeters": 29828.1,
+        "transitionMs": 328.31,
+        "arrivalErrorMeters": 0,
+        "readinessStatus": "ready",
+        "diagnosticsAvailable": true,
+        "loadedTilesAtReadiness": 10,
+        "pendingTilesAtReadiness": 6,
+        "failedTilesAtReadiness": 0,
+        "streamingQuiescenceMs": 58.49,
+        "streamingQuiesced": true,
+        "streamingQuiescenceTimedOut": false,
+        "loadedTiles": 16,
+        "pendingTiles": 0,
+        "failedTiles": 0,
+        "requestedTileIds": [
+          "tx_314_ty_5677",
+          "tx_314_ty_5678",
+          "tx_313_ty_5677",
+          "tx_315_ty_5677",
+          "tx_314_ty_5676",
+          "tx_313_ty_5678",
+          "tx_315_ty_5678",
+          "tx_313_ty_5676",
+          "tx_315_ty_5676",
+          "tx_316_ty_5675",
+          "tx_315_ty_5675",
+          "tx_316_ty_5676",
+          "tx_314_ty_5675",
+          "tx_316_ty_5677",
+          "tx_316_ty_5678",
+          "tx_313_ty_5675"
+        ],
+        "interveningTileIds": [],
+        "interveningTileCount": 0,
+        "transferBytes": 3449299,
+        "postArrivalFramePacing": {
+          "sampleCount": 45,
+          "avgMs": 16.67,
+          "p50Ms": 16.7,
+          "p95Ms": 16.7,
+          "maxMs": 16.8
+        },
+        "heapAfter": {
+          "settledJsHeapMiB": 202.44,
+          "diagnosticPostGcJsHeapMiB": 102.75
+        },
+        "webGlGeometries": 102,
+        "webGlTextures": 1
+      },
+      "denseUrbanLifecycle": {
+        "chunkKey": "85:1414",
+        "chunkFeatureCount": 35500,
+        "destinationTileId": "tx_341_ty_5658",
+        "destinationUtm": [
+          349696,
+          5794304
+        ],
+        "urbanZoomResolutionMetersPerPx": 2.5,
+        "urbanRegionalLoadedDetailChunks": 2,
+        "urbanRegionalLoadedFeatures": 90204,
+        "urbanRegionalFailedLayers": [],
+        "urbanRegionalHeap": {
+          "settledJsHeapMiB": 318.38,
+          "diagnosticPostGcJsHeapMiB": 261.54
+        },
+        "regionalToLocalMs": 838.81,
+        "localReadinessStatus": "ready",
+        "localArrivalErrorMeters": 0,
+        "localRequestedTileIds": [
+          "tx_341_ty_5658",
+          "tx_341_ty_5659",
+          "tx_340_ty_5658",
+          "tx_342_ty_5658",
+          "tx_341_ty_5657",
+          "tx_340_ty_5659",
+          "tx_342_ty_5659",
+          "tx_340_ty_5657",
+          "tx_342_ty_5657",
+          "tx_343_ty_5656",
+          "tx_343_ty_5657",
+          "tx_342_ty_5656",
+          "tx_343_ty_5658",
+          "tx_341_ty_5656",
+          "tx_343_ty_5659",
+          "tx_340_ty_5656",
+          "tx_343_ty_5660"
+        ],
+        "localInterveningTileIds": [],
+        "localDiagnosticsAvailable": true,
+        "localLoadedTilesAtReadiness": 12,
+        "localPendingTilesAtReadiness": 13,
+        "localFailedTilesAtReadiness": 0,
+        "streamingQuiescenceMs": 319.7,
+        "streamingQuiesced": true,
+        "streamingQuiescenceTimedOut": false,
+        "localLoadedTiles": 25,
+        "localPendingTiles": 0,
+        "localFailedTiles": 0,
+        "localWebGlGeometries": 295,
+        "localWebGlTextures": 1,
+        "localHeap": {
+          "settledJsHeapMiB": 350.61,
+          "diagnosticPostGcJsHeapMiB": 340.37
+        },
+        "outgoingRegionalDisposedInLocal": true,
+        "ordinaryPanOverlayShown": false,
+        "ordinaryPanReadinessAfter": "ready",
+        "ordinaryPanDistanceMeters": 1086.1,
+        "localToRegionalMs": 101.06,
+        "returnRegionalReadinessStatus": "ready",
+        "outgoingLocalDisposedInRegional": true,
+        "postZoomOutOverviewResolutionMetersPerPx": 48,
+        "postZoomOutDetailChunkCount": 0,
+        "postZoomOutLoadedChunkCount": 0,
+        "postZoomOutInactiveReleaseCount": 1,
+        "postZoomOutRegionalHeap": {
+          "settledJsHeapMiB": 307.7,
+          "diagnosticPostGcJsHeapMiB": 263.98
+        }
+      },
+      "rapidToggleCancellation": {
+        "finalMode": "local",
+        "finalStatus": "ready",
+        "finalDestinationUtm": [
+          367104,
+          5785088
+        ],
+        "expectedDestinationUtm": [
+          367104,
+          5785088
+        ],
+        "arrivalErrorMeters": 0,
+        "cancelledHistoryEntries": 2,
+        "mountedCanvasCount": 1,
+        "settleMs": 272.53
+      },
+      "cycles": [
+        {
+          "cycleIndex": 1,
+          "localToRegionalMs": 64,
+          "regionalToLocalMs": 270.69,
+          "regionalReadinessStatus": "ready",
+          "localReadinessStatus": "ready",
+          "destinationTileId": "tx_314_ty_5677",
+          "destinationUtm": [
+            322048,
+            5813760
+          ],
+          "arrivalErrorMeters": 0,
+          "localTileRequests": 16,
+          "regionalRequests": 5,
+          "transferBytes": 4000160,
+          "regionalHeap": {
+            "settledJsHeapMiB": 322.95,
+            "diagnosticPostGcJsHeapMiB": 114.06
+          },
+          "localHeap": {
+            "settledJsHeapMiB": 138.61,
+            "diagnosticPostGcJsHeapMiB": 104.2
+          },
+          "localWebGlGeometries": 102,
+          "localWebGlTextures": 1,
+          "localDiagnosticsAvailable": true,
+          "localLoadedTilesAtReadiness": 9,
+          "localPendingTilesAtReadiness": 7,
+          "localFailedTilesAtReadiness": 0,
+          "streamingQuiescenceMs": 52.69,
+          "streamingQuiesced": true,
+          "streamingQuiescenceTimedOut": false,
+          "streamingQuiescencePollCount": 1,
+          "streamingQuiescenceFailureReason": null,
+          "localLoadedTiles": 16,
+          "localPendingTiles": 0,
+          "localFailedTiles": 0,
+          "mountedCanvasCountRegional": 1,
+          "mountedCanvasCountLocal": 1,
+          "postLocalFramePacing": {
+            "sampleCount": 30,
+            "avgMs": 16.67,
+            "p50Ms": 16.7,
+            "p95Ms": 16.8,
+            "maxMs": 16.8
+          }
+        },
+        {
+          "cycleIndex": 2,
+          "localToRegionalMs": 98.01,
+          "regionalToLocalMs": 244.58,
+          "regionalReadinessStatus": "ready",
+          "localReadinessStatus": "ready",
+          "destinationTileId": "tx_358_ty_5649",
+          "destinationUtm": [
+            367104,
+            5785088
+          ],
+          "arrivalErrorMeters": 0,
+          "localTileRequests": 17,
+          "regionalRequests": 5,
+          "transferBytes": 1756683,
+          "regionalHeap": {
+            "settledJsHeapMiB": 145.47,
+            "diagnosticPostGcJsHeapMiB": 114.3
+          },
+          "localHeap": {
+            "settledJsHeapMiB": 128.09,
+            "diagnosticPostGcJsHeapMiB": 92.73
+          },
+          "localWebGlGeometries": 6,
+          "localWebGlTextures": 1,
+          "localDiagnosticsAvailable": true,
+          "localLoadedTilesAtReadiness": 9,
+          "localPendingTilesAtReadiness": 16,
+          "localFailedTilesAtReadiness": 0,
+          "streamingQuiescenceMs": 56.94,
+          "streamingQuiesced": true,
+          "streamingQuiescenceTimedOut": false,
+          "streamingQuiescencePollCount": 1,
+          "streamingQuiescenceFailureReason": null,
+          "localLoadedTiles": 25,
+          "localPendingTiles": 0,
+          "localFailedTiles": 0,
+          "mountedCanvasCountRegional": 1,
+          "mountedCanvasCountLocal": 1,
+          "postLocalFramePacing": {
+            "sampleCount": 30,
+            "avgMs": 16.67,
+            "p50Ms": 16.7,
+            "p95Ms": 16.8,
+            "maxMs": 16.8
+          }
+        },
+        {
+          "cycleIndex": 3,
+          "localToRegionalMs": 78.01,
+          "regionalToLocalMs": 277.17,
+          "regionalReadinessStatus": "ready",
+          "localReadinessStatus": "ready",
+          "destinationTileId": "tx_314_ty_5677",
+          "destinationUtm": [
+            322048,
+            5813760
+          ],
+          "arrivalErrorMeters": 0,
+          "localTileRequests": 15,
+          "regionalRequests": 5,
+          "transferBytes": 3982548,
+          "regionalHeap": {
+            "settledJsHeapMiB": 133.76,
+            "diagnosticPostGcJsHeapMiB": 114.41
+          },
+          "localHeap": {
+            "settledJsHeapMiB": 138.17,
+            "diagnosticPostGcJsHeapMiB": 104.52
+          },
+          "localWebGlGeometries": 102,
+          "localWebGlTextures": 1,
+          "localDiagnosticsAvailable": true,
+          "localLoadedTilesAtReadiness": 9,
+          "localPendingTilesAtReadiness": 7,
+          "localFailedTilesAtReadiness": 0,
+          "streamingQuiescenceMs": 68.15,
+          "streamingQuiesced": true,
+          "streamingQuiescenceTimedOut": false,
+          "streamingQuiescencePollCount": 1,
+          "streamingQuiescenceFailureReason": null,
+          "localLoadedTiles": 16,
+          "localPendingTiles": 0,
+          "localFailedTiles": 0,
+          "mountedCanvasCountRegional": 1,
+          "mountedCanvasCountLocal": 1,
+          "postLocalFramePacing": {
+            "sampleCount": 30,
+            "avgMs": 16.67,
+            "p50Ms": 16.7,
+            "p95Ms": 16.75,
+            "maxMs": 16.8
+          }
+        },
+        {
+          "cycleIndex": 4,
+          "localToRegionalMs": 132.64,
+          "regionalToLocalMs": 517.02,
+          "regionalReadinessStatus": "ready",
+          "localReadinessStatus": "ready",
+          "destinationTileId": "tx_358_ty_5649",
+          "destinationUtm": [
+            367104,
+            5785088
+          ],
+          "arrivalErrorMeters": 0,
+          "localTileRequests": 17,
+          "regionalRequests": 5,
+          "transferBytes": 1756683,
+          "regionalHeap": {
+            "settledJsHeapMiB": 141.67,
+            "diagnosticPostGcJsHeapMiB": 114.55
+          },
+          "localHeap": {
+            "settledJsHeapMiB": 126.78,
+            "diagnosticPostGcJsHeapMiB": 94.29
+          },
+          "localWebGlGeometries": 6,
+          "localWebGlTextures": 1,
+          "localDiagnosticsAvailable": true,
+          "localLoadedTilesAtReadiness": 8,
+          "localPendingTilesAtReadiness": 17,
+          "localFailedTilesAtReadiness": 0,
+          "streamingQuiescenceMs": 63.58,
+          "streamingQuiesced": true,
+          "streamingQuiescenceTimedOut": false,
+          "streamingQuiescencePollCount": 1,
+          "streamingQuiescenceFailureReason": null,
+          "localLoadedTiles": 25,
+          "localPendingTiles": 0,
+          "localFailedTiles": 0,
+          "mountedCanvasCountRegional": 1,
+          "mountedCanvasCountLocal": 1,
+          "postLocalFramePacing": {
+            "sampleCount": 30,
+            "avgMs": 16.67,
+            "p50Ms": 16.7,
+            "p95Ms": 16.8,
+            "maxMs": 16.8
+          }
+        },
+        {
+          "cycleIndex": 5,
+          "localToRegionalMs": 174.76,
+          "regionalToLocalMs": 648.2,
+          "regionalReadinessStatus": "ready",
+          "localReadinessStatus": "ready",
+          "destinationTileId": "tx_314_ty_5677",
+          "destinationUtm": [
+            322048,
+            5813760
+          ],
+          "arrivalErrorMeters": 0,
+          "localTileRequests": 16,
+          "regionalRequests": 5,
+          "transferBytes": 4000160,
+          "regionalHeap": {
+            "settledJsHeapMiB": 135.06,
+            "diagnosticPostGcJsHeapMiB": 116.02
+          },
+          "localHeap": {
+            "settledJsHeapMiB": 118.81,
+            "diagnosticPostGcJsHeapMiB": 106.15
+          },
+          "localWebGlGeometries": 102,
+          "localWebGlTextures": 1,
+          "localDiagnosticsAvailable": true,
+          "localLoadedTilesAtReadiness": 10,
+          "localPendingTilesAtReadiness": 6,
+          "localFailedTilesAtReadiness": 0,
+          "streamingQuiescenceMs": 123.11,
+          "streamingQuiesced": true,
+          "streamingQuiescenceTimedOut": false,
+          "streamingQuiescencePollCount": 2,
+          "streamingQuiescenceFailureReason": null,
+          "localLoadedTiles": 16,
+          "localPendingTiles": 0,
+          "localFailedTiles": 0,
+          "mountedCanvasCountRegional": 1,
+          "mountedCanvasCountLocal": 1,
+          "postLocalFramePacing": {
+            "sampleCount": 30,
+            "avgMs": 16.67,
+            "p50Ms": 16.7,
+            "p95Ms": 16.7,
+            "maxMs": 16.8
+          }
+        },
+        {
+          "cycleIndex": 6,
+          "localToRegionalMs": 157.48,
+          "regionalToLocalMs": 539.16,
+          "regionalReadinessStatus": "ready",
+          "localReadinessStatus": "ready",
+          "destinationTileId": "tx_358_ty_5649",
+          "destinationUtm": [
+            367104,
+            5785088
+          ],
+          "arrivalErrorMeters": 0,
+          "localTileRequests": 17,
+          "regionalRequests": 5,
+          "transferBytes": 1756683,
+          "regionalHeap": {
+            "settledJsHeapMiB": 146.64,
+            "diagnosticPostGcJsHeapMiB": 116.15
+          },
+          "localHeap": {
+            "settledJsHeapMiB": 129.76,
+            "diagnosticPostGcJsHeapMiB": 94.85
+          },
+          "localWebGlGeometries": 6,
+          "localWebGlTextures": 1,
+          "localDiagnosticsAvailable": true,
+          "localLoadedTilesAtReadiness": 9,
+          "localPendingTilesAtReadiness": 16,
+          "localFailedTilesAtReadiness": 0,
+          "streamingQuiescenceMs": 64.16,
+          "streamingQuiesced": true,
+          "streamingQuiescenceTimedOut": false,
+          "streamingQuiescencePollCount": 1,
+          "streamingQuiescenceFailureReason": null,
+          "localLoadedTiles": 25,
+          "localPendingTiles": 0,
+          "localFailedTiles": 0,
+          "mountedCanvasCountRegional": 1,
+          "mountedCanvasCountLocal": 1,
+          "postLocalFramePacing": {
+            "sampleCount": 30,
+            "avgMs": 16.67,
+            "p50Ms": 16.7,
+            "p95Ms": 16.7,
+            "maxMs": 16.8
+          }
+        }
+      ],
+      "summary": {
+        "medianLocalToRegionalMs": 115.33,
+        "medianRegionalToLocalMs": 397.1,
+        "p95LocalToRegionalMs": 170.44,
+        "p95RegionalToLocalMs": 620.94,
+        "medianStreamingQuiescenceMs": 63.87,
+        "maxStreamingQuiescenceMs": 123.11,
+        "maxPendingTilesAtCycleReadiness": 17,
+        "peakSettledJsHeapMiB": 350.61,
+        "peakPostGcJsHeapMiB": 340.37,
+        "firstCycleLocalPostGcMiB": 104.2,
+        "lastCycleLocalPostGcMiB": 94.85,
+        "steadyStateLocalPostGcDriftMiB": -9.35,
+        "firstCycleRegionalPostGcMiB": 114.06,
+        "lastCycleRegionalPostGcMiB": 116.15,
+        "steadyStateRegionalPostGcDriftMiB": 2.09,
+        "avgTransferBytesPerCycle": 2875486,
+        "warmCacheHits": 0,
+        "warmCacheMisses": 0,
+        "warmCacheEvictions": 0,
+        "warmCacheRetainedTileCount": 0,
+        "warmCacheRetainedBytes": 0
+      },
+      "validation": {
+        "passed": true,
+        "checks": {
+          "singleRendererMountedEveryStep": true,
+          "localDiagnosticsAvailableEveryStep": true,
+          "allTransitionsGeographicallyReady": true,
+          "zeroExternalNetworkRequests": true,
+          "zeroPageOrConsoleErrors": true,
+          "distantDestinationAccurate": true,
+          "zeroInterveningTilesOnDistantHandoff": true,
+          "denseUrbanLifecycleAndInactiveCleanup": true,
+          "ordinaryLocalPanRemainsNonBlocking": true,
+          "rapidCancellationSettledCleanly": true,
+          "zeroPendingTilesAfterSettledCycles": true,
+          "localCameraRestoredOnOrdinaryReturn": true
+        },
+        "failures": []
+      },
+      "externalRequestsAttempted": [],
+      "consoleErrors": [],
+      "pageErrors": []
+    }
+  ]
+}

@@ -107,6 +107,8 @@ Camera zoom limits are centralized in `src/scene/cameraZoomPolicy.ts` and enforc
   - Non-regional views and smaller Hengelo tile fixtures ignore `regionalMinZoom` and remain on `0.15`.
 - **Benchmark Full-Region Overview Opt-In**:
   - `BENCHMARK_REGIONAL_OVERVIEW_MIN_ZOOM = 0.015` is passed explicitly by `benchmarks/regionalFrameCostRunner.ts` via both `regionalMinZoom=0.015` and `loadM2aStreaming({ regionalMinZoom: 0.015 })` so historical full-region overview scenarios (`zoom = 0.05`) retain exact comparability.
+- **Dual-Map Integrated & Local Single-Resolution Bounds (`ADR-0018`, `ADR-0020`)**:
+  - When mounted inside `DualMapWorkspaceShell` (`TKT-044` `closed`, `local_single_resolution` default) or `?streamingMode=local`, `cameraZoomPolicy.ts` enforces provisional local zoom bounds (`DEFAULT_LOCAL_MIN_ZOOM = 0.25`, `DEFAULT_LOCAL_MAX_ZOOM = 16.0`, overridable via `?localMinZoom=...&localMaxZoom=...`), and `CameraController.tsx` freezes the frame-0 destination mount pose (`initialMountSpecRef`) on explicit Regional → Local handoffs so the orthographic camera starts at the target UTM coordinates on frame 0 without intervening origin-tile fetches or resize-time camera resets.
 
 ---
 

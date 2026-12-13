@@ -2,7 +2,7 @@
 id: TKT-044
 title: "Dual-Map Navigation and Resource Lifecycle"
 type: feature
-status: in_progress
+status: closed
 priority: high
 created: 2026-12-12
 updated: 2026-12-13
@@ -28,11 +28,11 @@ Requires usable outputs of [TKT-042](./TKT-042-local-single-resolution-streaming
 
 ## Acceptance criteria
 
-- [ ] Both views accessible through explicit controls; no automatic full-detail resolution switches in the gameplay mode.
-- [ ] Known positions/features select the correct destination across both maps; switching restores or updates camera state as specified; no intervening detail downloads during direct jumps.
-- [ ] Deterministic readiness checks based on actual required coverage, tested cancellation, error recovery, empty/outside coverage and stale request rejection.
-- [ ] Lifecycle tests show bounded accounted allocations and no growth in retained tiles, geometries, workers/listeners or pending work across repeated switches; state/resource policies documented. Report actual available metrics, not claimed browser/GPU leak proof from estimates alone.
-- [ ] Owner runnable benchmark with switch and destination-ready latency, memory peaks, network bytes, frame-time tails and cold/warm behavior; owner tests the interaction and accepts the transition policy before closure.
+- [x] Both views accessible through explicit controls; no automatic full-detail resolution switches in the gameplay mode.
+- [x] Known positions/features select the correct destination across both maps; switching restores or updates camera state as specified; no intervening detail downloads during direct jumps.
+- [x] Deterministic readiness checks based on actual required coverage, tested cancellation, error recovery, empty/outside coverage and stale request rejection.
+- [x] Lifecycle tests show bounded accounted allocations and no growth in retained tiles, geometries, workers/listeners or pending work across repeated switches; state/resource policies documented. Report actual available metrics, not claimed browser/GPU leak proof from estimates alone.
+- [x] Owner runnable benchmark with switch and destination-ready latency, memory peaks, network bytes, frame-time tails and cold/warm behavior; owner tests the interaction and accepts the transition policy before closure. *(Owner confirmed clean Windows `npm ci`, interactive visual acceptance incl. non-blocking local panning, and 12/12 RTX 4060 Ti pass at `1920×1080` on 2026-12-13; `full_release` retained as default and `bounded_warm_cache` as experimental opt-in alternative.)*
 
 ## Related
 
@@ -48,14 +48,18 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 
 ## Verification
 
-- **Status:** `in_progress` — WP0–WP6, correction pass, and benchmark quiescence fix implemented and verified in Linux x64 sandbox (synthetic data + SwiftShader WebGL); **open owner gates**: re-run real-Twente hardware benchmark at `1920×1080` via direct `npx tsx benchmarks/dualMapLifecycleRunner.ts --flag=value` invocation (`full_release` retained as default) and final closure sign-off.
-- **Owner hardware benchmark (2026-12-13, RTX 4060 Ti, `1280×720`, pre-quiescence-fix runner):**
-  - Passed **11/12 checks** for both `full_release` and `bounded_warm_cache` (`npm run bench:dual-map --` stripped `--viewport 1920x1080` under PowerShell, falling back to `1280×720`).
-  - Sole failure: `zeroPendingTilesAfterSettledCycles` on **Cycle 4** for both policies (`8 loadedTiles`, `1 pendingTile`, `0 failedTiles`, successful geographic readiness; all other cycles `9 loaded`, `0 pending`) — traced to a benchmark-only race where visible readiness completed while a 9th preload-margin tile was still draining asynchronously.
-- **Sandbox checks (2026-12-13, post-quiescence-fix):**
-  - `npm run verify:lockfile`: PASS (`lockfileVersion=3`, `7` optional parents, `69` optional entries, `11/11` `win32-x64` & `linux-x64` native checks); clean Linux x64 `npm ci --no-audit --no-fund`: PASS (`324` packages); `npm audit`: same 6 baseline advisories (not an independent security audit).
-  - `npx tsx --test --test-concurrency=1 src/world/DualMapNavigationAndLifecycle.test.ts src/world/WorkspaceUiAndSearch.test.ts src/world/RegionalVectorMap.test.ts`: PASS (`40/40`: `19/19` + `3/3` + `18/18`, including delayed completion, permanently stuck pending timeout, missing diagnostics mid-drain, and direct `--flag=value` CLI parsing).
+- **Status:** `closed` (`2026-12-13`) — accepted by project owner following clean Windows `npm ci`, interactive visual QA (including non-blocking ordinary local panning), and **12/12 passing real-Twente hardware benchmark** on **RTX 4060 Ti at `1920×1080`** (`full_release` retained as default transition policy; `bounded_warm_cache` retained as an experimental opt-in alternative).
+- **Final owner hardware benchmark (2026-12-13T19:21:43.085Z, RTX 4060 Ti D3D11, `1920×1080`, `full_release`, `6` cycles):**
+  - Supplied artifacts: `public/assets/aistudio/owner-tkt044-quiescence-full-release_762c969a.json` and `public/assets/aistudio/owner-tkt044-quiescence-full-release_03920033.md`.
+  - **12/12 checks PASSED** (`0` failures, `0` external requests, `0` console/page errors, `isSoftwareWebGL: false`).
+  - **Key measured metrics (`full_release`):** Init Local `2,388.55 ms` (`16/0` tiles); Initial L→R `434.72 ms`; Distant handoff (`29,828.1 m` -> `tx_314_ty_5677`) `328.31 ms` arrival (`0 m` err, `10/6` readiness tiles -> `58.49 ms` quiescence to `16/0`, `0` intervening tiles, P95 `16.7 ms`); Dense urban (`chunk 85:1414`, `2` chunks / `90,204` features -> `tx_341_ty_5658`) R→L `838.81 ms` (`12/13` -> `319.70 ms` quiescence to `25/0`, `0` intervening tiles, outgoing Regional disposed `true`), `1,086.1 m` ordinary pan (`overlayShown: false`, `ready`), L→R `101.06 ms` (outgoing Local disposed `true`), post-zoom-out `0` detail chunks remaining; Rapid cancellation settled in `272.53 ms` (`2` cancelled, `0 m` err); 6-cycle Median L→R `115.33 ms` (`p95 170.44 ms`), Median R→L `397.10 ms` (`p95 620.94 ms`), Median Quiescence `63.87 ms` (`max 123.11 ms`), Peak Post-GC JS Heap `340.37 MiB` (Settled `350.61 MiB`), Steady-State Local Post-GC Drift `-9.35 MiB` (`104.20 -> 94.85 MiB`), Regional Post-GC Drift `+2.09 MiB` (`114.06 -> 116.15 MiB`), Avg Cycle Transfer `2,808.1 KiB` (`2,875,486 B`), Post-Local P95 `16.7–16.8 ms`.
+  - **Experimental warm-cache status & measurement limits:** `bounded_warm_cache` was retained as an experimental opt-in alternative (`?transitionPolicy=bounded_warm_cache`, synthetically verified at `12/12`), and was not re-run in the final `1920×1080` hardware artifact. Chromium JS heap and `gl.info` counters measure JavaScript retention and tracked Three.js allocations only, not total OS browser process or GPU driver memory release.
+- **Historical owner hardware run preserved (2026-12-13, RTX 4060 Ti, `1280×720`, pre-quiescence-fix runner):**
+  - Passed **11/12 checks** for both `full_release` and `bounded_warm_cache` (`npm run bench:dual-map --` stripped `--viewport 1920x1080` under PowerShell, falling back to `1280×720`), failing solely `zeroPendingTilesAfterSettledCycles` on Cycle 4 (`8 loaded / 1 pending / 0 failed` preload-margin tail). Direct `npx tsx` invocation + stationary quiescence polling resolved both benchmark-runner issues.
+- **Sandbox checks preserved (2026-12-13, Linux x64, synthetic fixtures + SwiftShader WebGL):**
+  - `npm run verify:lockfile`: PASS (`11/11` `win32-x64` & `linux-x64` native checks); clean Linux x64 `npm ci --no-audit --no-fund`: PASS (`324` packages); owner confirmed clean Windows `npm ci`: PASS; `npm audit`: same 6 baseline advisories (not an independent security audit).
+  - `npx tsx --test --test-concurrency=1 src/world/DualMapNavigationAndLifecycle.test.ts src/world/WorkspaceUiAndSearch.test.ts src/world/RegionalVectorMap.test.ts`: PASS (`40/40`: `19/19` + `3/3` + `18/18`).
   - `npm test`: `579` total (`567` passed, `9` pre-existing unrelated road/railway topology/geometry failures, `3` skipped); `0` TKT-042/043/044/workspace/tiling/streaming regressions.
-  - `npx tsx benchmarks/dualMapLifecycleRunner.ts --synthetic --cycles=4` (SwiftShader software WebGL, `1280×720`, ephemeral synthetic datasets): BOTH `full_release` and `bounded_warm_cache` PASSED `12/12` validation checks (`full_release`: Median L→R `1,346.2 ms`, R→L `2,039.19 ms`, Median Quiescence `0.04 ms`, Peak Post-GC `89.48 MiB`; `bounded_warm_cache`: Median L→R `1,584.28 ms`, R→L `1,854.28 ms`, Median Quiescence `0.02 ms`, Peak Post-GC `89.47 MiB`).
+  - `npx tsx benchmarks/dualMapLifecycleRunner.ts --synthetic --cycles=4` (SwiftShader software WebGL, `1280×720`): BOTH `full_release` and `bounded_warm_cache` PASSED `12/12` checks.
   - `npm run lint` (`tsc --noEmit`), `npm run build`, and `npm run docs:api`: PASS (`0` errors, `5` pre-existing warnings).
 

@@ -4,6 +4,7 @@ import {
   DualMapBoundedWarmCache,
   DualMapWorkspaceCoordinator,
   type BoundedWarmCacheStats,
+  type ContinuousViewportStreamingSnapshot,
   type DualMapReadinessDetail,
   type DualMapReadinessStatus,
   type DualMapTransitionPolicy,
@@ -169,6 +170,13 @@ const DualMapWorkspaceShell: React.FC<{
     [syncFromCoordinator]
   );
 
+  const handleLocalContinuousStreamingChange = useCallback(
+    (transitionId: number, snapshot: ContinuousViewportStreamingSnapshot) => {
+      coordinatorRef.current?.reportContinuousStreaming(transitionId, snapshot);
+    },
+    []
+  );
+
   const handleRegionalReadinessChange = useCallback(
     (transitionId: number, status: 'loading' | 'ready' | 'failed', message?: string | null) => {
       const accepted = coordinatorRef.current?.reportReadiness(transitionId, status, {
@@ -305,6 +313,7 @@ const DualMapWorkspaceShell: React.FC<{
       onSwitchToRegional={() => handleSwitchMode('regional')}
       onCancelTransition={() => handleCancelTransition(true)}
       onReadinessChange={handleLocalReadinessChange}
+      onContinuousStreamingChange={handleLocalContinuousStreamingChange}
       warmCache={warmCacheRef.current.isEnabled() ? warmCacheRef.current : null}
     />
   );

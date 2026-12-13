@@ -7,6 +7,7 @@ import {
   DualMapBoundedWarmCache,
   DualMapWorkspaceCoordinator,
   createLocalMosaicCoverageDescriptor,
+  evaluateLocalTransitionReadinessStep,
   localWorldToUtmForOrigin,
   utmToLocalWorldForOrigin,
   validateDestinationCompatibility,
@@ -50,7 +51,12 @@ import {
 } from './regionalMap/RegionalVectorMapContract';
 import { buildSyntheticRegionalVectorMapDataset } from '../server/regionalMap/RegionalVectorMapBuilder';
 import { RegionalLayerLifecycleController } from './regionalMap/RegionalLayerLifecycle';
-import { parseDualMapBenchmarkCli } from '../../benchmarks/dualMapLifecycleRunner';
+import {
+  isTransitionGeographicallyReady,
+  parseDualMapBenchmarkCli,
+  parseLocalStreamingDiagnosticsSnapshot,
+  selectDenseUrbanDestination,
+} from '../../benchmarks/dualMapLifecycleRunner';
 
 function makeBoxGeometryData(
   cx: number,
@@ -1194,5 +1200,375 @@ describe('TKT-044 — Dual-Map Navigation and Resource Lifecycle', () => {
     );
     assert.equal(synCli.synthetic, true);
     assert.equal(synCli.policySelection, 'full_release');
+  });
+
+  test('14. Destination-transition readiness stays separated from continuous post-arrival viewport streaming', () => {
+    // 14a. Unsettled destination transition: loading -> failed (retryable) -> ready (frame-gated) -> settled
+    const dLoading = evaluateLocalTransitionReadinessStep({
+      transitionAlreadySettled: false,
+      viewportSummary: {
+        status: 'loading',
+        requiredTileCount: 4,
+        visibleNonEmptyTileCount: 4,
+        loadedVisibleTileCount: 1,
+        visibleEmptyTileCount: 0,
+        pendingVisibleTileCount: 3,
+        failedVisibleTileCount: 0,
+        lastError: null,
+      },
+      framesRendered: 0,
+    });
+    assert.equal(dLoading.transitionSettled, false);
+    assert.equal(dLoading.transitionStatusToReport, 'loading');
+    assert.equal(dLoading.showBlockingDestinationOverlay, true);
+    assert.equal(dLoading.continuousStreaming.status, 'streaming');
+
+    const dFailed = evaluateLocalTransitionReadinessStep({
+      transitionAlreadySettled: false,
+      viewportSummary: {
+        status: 'failed',
+        requiredTileCount: 4,
+        visibleNonEmptyTileCount: 4,
+        loadedVisibleTileCount: 1,
+        visibleEmptyTileCount: 0,
+        pendingVisibleTileCount: 0,
+        failedVisibleTileCount: 3,
+        lastError: 'HTTP 503',
+      },
+      framesRendered: 0,
+    });
+    assert.equal(dFailed.transitionSettled, false);
+    assert.equal(dFailed.transitionStatusToReport, 'failed');
+    assert.equal(dFailed.showBlockingDestinationOverlay, true);
+    assert.equal(dFailed.continuousStreaming.status, 'degraded');
+
+    // Ready tiles before first presented frame still hold the blocking overlay
+    const dFrameGated = evaluateLocalTransitionReadinessStep({
+      transitionAlreadySettled: false,
+      viewportSummary: {
+        status: 'ready',
+        requiredTileCount: 4,
+        visibleNonEmptyTileCount: 4,
+        loadedVisibleTileCount: 4,
+        visibleEmptyTileCount: 0,
+        pendingVisibleTileCount: 0,
+        failedVisibleTileCount: 0,
+        lastError: null,
+      },
+      framesRendered: 0,
+    });
+    assert.equal(dFrameGated.transitionSettled, false);
+    assert.equal(dFrameGated.transitionStatusToReport, 'loading');
+    assert.equal(dFrameGated.showBlockingDestinationOverlay, true);
+
+    // First presented frame settles the destination transition
+    const dSettled = evaluateLocalTransitionReadinessStep({
+      transitionAlreadySettled: false,
+      viewportSummary: {
+        status: 'ready',
+        requiredTileCount: 4,
+        visibleNonEmptyTileCount: 4,
+        loadedVisibleTileCount: 4,
+        visibleEmptyTileCount: 0,
+        pendingVisibleTileCount: 0,
+        failedVisibleTileCount: 0,
+        lastError: null,
+      },
+      framesRendered: 1,
+    });
+    assert.equal(dSettled.transitionSettled, true);
+    assert.equal(dSettled.transitionStatusToReport, 'ready');
+    assert.equal(dSettled.showBlockingDestinationOverlay, false);
+    assert.equal(dSettled.continuousStreaming.status, 'ready');
+
+    // 14b. Once presented, ordinary pan/zoom tile streaming NEVER reopens the blocking overlay
+    const dPanLoading = evaluateLocalTransitionReadinessStep({
+      transitionAlreadySettled: true,
+      viewportSummary: {
+        status: 'loading',
+        requiredTileCount: 6,
+        visibleNonEmptyTileCount: 6,
+        loadedVisibleTileCount: 4,
+        visibleEmptyTileCount: 0,
+        pendingVisibleTileCount: 2,
+        failedVisibleTileCount: 0,
+        lastError: null,
+      },
+      framesRendered: 12,
+    });
+    assert.equal(dPanLoading.transitionSettled, true);
+    assert.equal(dPanLoading.transitionStatusToReport, null);
+    assert.equal(dPanLoading.showBlockingDestinationOverlay, false);
+    assert.equal(dPanLoading.continuousStreaming.status, 'streaming');
+    assert.equal(dPanLoading.continuousStreaming.pendingVisibleTileCount, 2);
+
+    const dPanDegraded = evaluateLocalTransitionReadinessStep({
+      transitionAlreadySettled: true,
+      viewportSummary: {
+        status: 'failed',
+        requiredTileCount: 6,
+        visibleNonEmptyTileCount: 6,
+        loadedVisibleTileCount: 5,
+        visibleEmptyTileCount: 0,
+        pendingVisibleTileCount: 0,
+        failedVisibleTileCount: 1,
+        lastError: 'Transient tile error',
+      },
+      framesRendered: 15,
+    });
+    assert.equal(dPanDegraded.transitionSettled, true);
+    assert.equal(dPanDegraded.transitionStatusToReport, null);
+    assert.equal(dPanDegraded.showBlockingDestinationOverlay, false);
+    assert.equal(dPanDegraded.continuousStreaming.status, 'degraded');
+
+    // 14c. Coordinator enforces the same latch: settled transitions never regress on the same transitionId,
+    // while continuousStreaming updates freely and a new explicit transitionId restarts loading cleanly.
+    const coord = new DualMapWorkspaceCoordinator({ initialMode: 'local' });
+    const t0 = coord.getState().transitionId;
+    assert.equal(coord.reportReadiness(t0, 'ready'), true);
+    assert.equal(coord.reportReadiness(t0, 'loading'), false);
+    assert.equal(coord.reportReadiness(t0, 'failed', { message: 'late error' }), false);
+    assert.equal(coord.getState().readinessStatus, 'ready');
+    assert.equal(coord.getState().simulationBoundary.geographyReady, true);
+
+    assert.equal(coord.reportContinuousStreaming(t0, dPanLoading.continuousStreaming), true);
+    assert.equal(coord.getState().continuousStreaming?.status, 'streaming');
+    assert.equal(coord.getState().readinessStatus, 'ready');
+
+    // Explicit new destination entry starts a fresh blocking transition with cancel/retry restored
+    const tDest = coord.requestEnterLocalDestination(
+      makeTestHandoff({
+        utmEasting: 358_000,
+        utmNorthing: 5_794_000,
+        tileId: '349_5658',
+      })
+    );
+    assert.ok(tDest.transitionId > t0);
+    assert.equal(coord.getState().readinessStatus, 'loading');
+    assert.equal(coord.getState().continuousStreaming, null);
+    assert.equal(coord.reportReadiness(tDest.transitionId, 'failed', { message: 'Network hiccup' }), true);
+    assert.equal(coord.getState().readinessStatus, 'failed');
+    assert.equal(coord.reportReadiness(tDest.transitionId, 'loading'), true);
+    assert.equal(coord.reportReadiness(tDest.transitionId, 'ready'), true);
+    assert.equal(coord.getState().readinessStatus, 'ready');
+  });
+
+  test('15. Snapshot mismatch is a first-class terminal non-ready status and rolls back savedLocalCamera', () => {
+    const coord = new DualMapWorkspaceCoordinator({
+      initialMode: 'local',
+      initialLocalCamera: {
+        projectionId: EPSG_25832_CODE,
+        utmEasting: 350_500,
+        utmNorthing: 5_790_500,
+        zoom: 1.5,
+        azimuthDeg: 60,
+        tiltRad: 0.9,
+      },
+    });
+    coord.reportReadiness(coord.getState().transitionId, 'ready');
+
+    const toReg = coord.requestModeSwitch('regional');
+    coord.reportReadiness(toReg.transitionId, 'ready');
+
+    const mismatchedHandoff = makeTestHandoff({
+      utmEasting: 365_000,
+      utmNorthing: 5_799_000,
+      tileId: '356_5663',
+      snapshotId: 'mismatched-snapshot-999',
+    });
+    const enterRes = coord.requestEnterLocalDestination(mismatchedHandoff);
+    assert.equal(coord.getState().activeMode, 'local');
+    assert.equal(coord.getState().savedLocalCamera?.utmEasting, 365_000);
+
+    const reported = coord.reportReadiness(enterRes.transitionId, 'snapshot_mismatch', {
+      message: 'Regional snapshot mismatched-snapshot-999 does not match local mosaic',
+    });
+    assert.equal(reported, true);
+    const stateAfterMismatch = coord.getState();
+    assert.equal(stateAfterMismatch.readinessStatus, 'snapshot_mismatch');
+    assert.equal(stateAfterMismatch.simulationBoundary.geographyStatus, 'snapshot_mismatch');
+    assert.equal(stateAfterMismatch.simulationBoundary.geographyReady, false);
+    // Saved local camera must have rolled back so returning later does not jump to the rejected target
+    assert.equal(stateAfterMismatch.savedLocalCamera?.utmEasting, 350_500);
+    assert.equal(stateAfterMismatch.savedLocalCamera?.utmNorthing, 5_790_500);
+    assert.equal(
+      stateAfterMismatch.transitionHistory[stateAfterMismatch.transitionHistory.length - 1]?.finalStatus,
+      'snapshot_mismatch'
+    );
+
+    // Recovery back to Regional 2D and ordinary return to Local 3D must succeed cleanly
+    const backReg = coord.requestModeSwitch('regional');
+    assert.equal(backReg.changed, true);
+    assert.equal(coord.getState().activeMode, 'regional');
+    coord.reportReadiness(backReg.transitionId, 'ready');
+
+    const backLocal = coord.requestModeSwitch('local');
+    assert.equal(coord.getState().savedLocalCamera?.utmEasting, 350_500);
+    assert.equal(coord.getState().savedLocalCamera?.utmNorthing, 5_790_500);
+    assert.equal(coord.reportReadiness(backLocal.transitionId, 'ready'), true);
+  });
+
+  test('16. Benchmark diagnostics parser never coerces missing diagnostics to zero and readiness gate rejects non-ready states', () => {
+    const missing = parseLocalStreamingDiagnosticsSnapshot(null, null);
+    assert.equal(missing.diagnosticsAvailable, false);
+    assert.equal(missing.loadedTiles, null);
+    assert.equal(missing.pendingTiles, null);
+    assert.equal(missing.failedTiles, null);
+    assert.equal(missing.geometries, null);
+    assert.equal(missing.textures, null);
+
+    const malformed = parseLocalStreamingDiagnosticsSnapshot({ loadedTiles: 3 }, { geometries: 12, textures: 4 });
+    assert.equal(malformed.diagnosticsAvailable, false);
+    assert.equal(malformed.loadedTiles, null);
+    assert.equal(malformed.pendingTiles, null);
+    assert.equal(malformed.failedTiles, null);
+    assert.equal(malformed.geometries, 12);
+    assert.equal(malformed.textures, 4);
+
+    const valid = parseLocalStreamingDiagnosticsSnapshot(
+      {
+        loadedTiles: 9,
+        loadingTiles: 1,
+        queuedTiles: 0,
+        fetchingTiles: 1,
+        retrievedQueuedTiles: 0,
+        decodingTiles: 1,
+        readyToCommitTiles: 0,
+        failedTiles: 0,
+        activeTileGeometries: 42,
+        tileCpuGeometryBytes: 1_500_000,
+      },
+      { geometries: 55, textures: 11 }
+    );
+    assert.equal(valid.diagnosticsAvailable, true);
+    assert.equal(valid.loadedTiles, 9);
+    assert.equal(valid.pendingTiles, 2);
+    assert.equal(valid.failedTiles, 0);
+    assert.equal(valid.activeTileGeometries, 42);
+    assert.equal(valid.tileCpuGeometryBytes, 1_500_000);
+    assert.equal(valid.geometries, 55);
+    assert.equal(valid.textures, 11);
+
+    const baseState = new DualMapWorkspaceCoordinator({ initialMode: 'local' }).getState();
+    assert.equal(isTransitionGeographicallyReady(baseState, 'local'), false); // still loading
+    assert.equal(
+      isTransitionGeographicallyReady(
+        {
+          ...baseState,
+          readinessStatus: 'ready',
+          simulationBoundary: { ...baseState.simulationBoundary, geographyReady: true, geographyStatus: 'ready' },
+        },
+        'local'
+      ),
+      true
+    );
+    assert.equal(
+      isTransitionGeographicallyReady(
+        {
+          ...baseState,
+          readinessStatus: 'ready',
+          simulationBoundary: { ...baseState.simulationBoundary, geographyReady: true, geographyStatus: 'ready' },
+        },
+        'regional'
+      ),
+      false
+    );
+    for (const badStatus of ['failed', 'snapshot_mismatch', 'outside_coverage', 'cancelled'] as const) {
+      assert.equal(
+        isTransitionGeographicallyReady(
+          {
+            ...baseState,
+            readinessStatus: badStatus,
+            simulationBoundary: {
+              ...baseState.simulationBoundary,
+              geographyReady: false,
+              geographyStatus: badStatus,
+            },
+          },
+          'local'
+        ),
+        false,
+        `Status ${badStatus} must fail geographic readiness gate`
+      );
+    }
+  });
+
+  test('17. Dense urban benchmark selector picks highest-density overlapping buildings_detail chunk and rejects non-overlapping manifests', () => {
+    const { manifest } = createSyntheticLocalManifest({
+      minTx: 340,
+      maxTx: 347,
+      minTy: 5650,
+      maxTy: 5657,
+    });
+    const chunkSize = RVMAP_DEFAULT_CHUNK_SIZE_METERS; // 4096 m = 4 tiles of 1024 m
+    // Chunk (85, 1412) covers easting [348160, 352256] (tx 340..343), northing [5783552, 5787648] (ty 5648..5651 -> overlaps ty 5650..5651)
+    // Chunk (86, 1413) covers easting [352256, 356352] (tx 344..347), northing [5787648, 5791744] (ty 5652..5655 -> fully inside)
+    // Chunk (99, 1500) is completely outside local mosaic
+    const { metadata } = buildSyntheticRegionalVectorMapDataset('twente-pilot');
+    const makeRegManifest = (availableChunks: Array<[number, number, number, number]>): RegionalVectorMapManifest => ({
+      available: true,
+      sourceKind: 'sqlite_pack',
+      packPath: null,
+      fileSizeBytes: 4096,
+      metadata,
+      layers: REGIONAL_VECTOR_LAYER_IDS.map((layerId) => {
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
+        if (layerId === 'buildings_detail') {
+          return {
+            layerId,
+            label: spec.label,
+            tier: spec.tier,
+            deliveryMode: 'chunked' as const,
+            chunkSizeMeters: chunkSize,
+            chunkCount: availableChunks.length,
+            minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
+            maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
+            featureCount: availableChunks.reduce((sum, c) => sum + c[2], 0),
+            vertexCount: 1000,
+            rawBytes: 1024,
+            compressedBytes: 512,
+            sha256: '0'.repeat(64),
+            url: null,
+            chunkUrlTemplate: '/api/regional-map/layers/buildings_detail/chunks/{cx}/{cy}',
+            availableChunks,
+          };
+        }
+        return {
+          layerId,
+          label: spec.label,
+          tier: spec.tier,
+          deliveryMode: 'monolithic' as const,
+          chunkSizeMeters: null,
+          chunkCount: 0,
+          minResolutionMetersPerPx: spec.minResolutionMetersPerPx,
+          maxResolutionMetersPerPx: spec.maxResolutionMetersPerPx,
+          featureCount: 0,
+          vertexCount: 0,
+          rawBytes: 64,
+          compressedBytes: 32,
+          sha256: '0'.repeat(64),
+          url: `/api/regional-map/layers/${layerId}`,
+          chunkUrlTemplate: null,
+        };
+      }),
+    });
+
+    const regManifest = makeRegManifest([
+      [99, 1500, 99_999, 4096], // Highest feature count, but outside local mosaic
+      [85, 1412, 1_200, 1024],
+      [86, 1413, 8_500, 2048], // Highest overlapping chunk
+    ]);
+
+    const picked = selectDenseUrbanDestination(manifest, regManifest);
+    assert.equal(picked.chunkKey, formatRegionalChunkKey(86, 1413));
+    assert.equal(picked.chunkFeatureCount, 8_500);
+    assert.ok(picked.tx >= 344 && picked.tx <= 347);
+    assert.ok(picked.ty >= 5652 && picked.ty <= 5655);
+
+    const disjointManifest = makeRegManifest([[99, 1500, 5000, 1024]]);
+    assert.throws(
+      () => selectDenseUrbanDestination(manifest, disjointManifest),
+      /overlaps/i
+    );
   });
 });

@@ -50,21 +50,22 @@ To eliminate origin-area tile downloads when entering a distant destination from
 2. `TileStreamManager.ts` receives `updateViewport(...)` directly around the validated destination coordinates before the first WebGL frame renders.
 3. No camera flight across intermediate world space occurs; only tiles covering the destination viewport (and its bounded local margin) are requested.
 
-### 2.4 Coverage-Based Readiness & Explicit Error / Empty / Mismatch States
+### 2.4 Coverage-Based Destination Readiness vs. Continuous Viewport Streaming
 
-`validateDestinationCompatibility(...)` and `TileStreamManager.evaluateViewportReadiness(...)` evaluate destination readiness from actual mosaic metadata and visible tile coverage (never a fixed timer):
+`validateDestinationCompatibility(...)`, `TileStreamManager.evaluateViewportReadiness(...)`, and `evaluateLocalTransitionReadinessStep(...)` explicitly separate **destination-transition readiness** from **continuous post-arrival viewport streaming**:
 
-- **`snapshot_mismatch`:** Rejects handoff before fetching local tiles if `snapshotId` or `sourceSha256` disagrees between the regional pack and local mosaic.
-- **`outside_coverage`:** Rejects handoff explicitly if destination UTM coordinates lie outside the local mosaic's tile grid bounds (`minTx..maxTx`, `minTy..maxTy`).
-- **`valid_empty`:** Distinguishes valid empty tiles (`isEmpty === true` in the manifest, e.g. outside the Overijssel extract boundary) from streaming errors, reporting clear non-error status.
+- **`snapshot_mismatch`:** First-class terminal non-ready status (`DualMapReadinessStatus` and `DualMapSimulationReadinessBoundary.geographyStatus`). Rejects handoff before fetching local tiles if `snapshotId` or `sourceSha256` disagrees between the regional pack and local mosaic, rolls `savedLocalCamera` back to the last valid local camera so subsequent ordinary Local returns are unpoisoned, and omits the misleading `Retry Destination` button in favor of `Return to Regional Map`.
+- **`outside_coverage`:** Rejects handoff explicitly if destination UTM coordinates lie outside the local mosaic's tile grid bounds (`minTx..maxTx`, `minTy..maxTy`), rolling back `savedLocalCamera`.
+- **`valid_empty`:** Distinguishes valid empty tiles (`isEmpty === true` in the manifest, e.g. outside the Overijssel extract boundary) from streaming errors, settling with a dismissible top banner once rendered.
 - **`ready`:** Reported only when all required non-empty visible destination tiles are loaded (zero pending, zero failed) and at least one WebGL frame has rendered at the destination.
-- **`failed`:** Surfaces failed tile loads explicitly with Retry, Return to Regional Map, and Cancel actions without leaving silent half-loaded state.
+- **`failed`:** Surfaces failed destination tile loads explicitly with Retry, Return to Regional Map, and Cancel actions without leaving silent half-loaded state.
+- **Non-blocking continuous post-arrival streaming:** Once an active destination transition settles (`ready` or `valid_empty` with `>= 1` presented frame), `Local3DViewerApp` latches the transition settled and `DualMapWorkspaceCoordinator` refuses to regress that `transitionId` back to `'loading'` or error states. Subsequent ordinary local panning and zooming update `continuousStreaming` (`ContinuousViewportStreamingSnapshot`) non-blockingly and **never** reopen the full-screen destination loading overlay. Explicit mode switches or new `requestEnterLocalDestination` calls increment `transitionId` and restore full blocking loading/cancel/retry behavior for the new destination.
 
 ### 2.5 Resource Release Policy: `full_release` Default vs. Opt-In `bounded_warm_cache`
 
 - **Default reference policy (`full_release`):** Leaving Local 3D unmounts `<Canvas>`, disposes `TileStreamManager` (aborts in-flight manifest & tile HTTP fetches, terminates/releases decode worker pool, clears `onDiagnosticsChange` and `manifestPayload`, disposes tile geometries/BVHs/materials), and clears scene refs. Leaving Regional 2D calls `map.setTarget(undefined)`, `map.dispose()`, and disposes `RegionalLayerLifecycle` (aborting all in-flight chunk fetches, clearing zoom-out timers, clearing cached chunk layers).
-- **Opt-in comparison alternative (`bounded_warm_cache`, selectable via `?dualMapPolicy=bounded_warm_cache` or benchmark `--policy`):** Retains a strictly bounded LRU cache (`DualMapBoundedWarmCache`, default max `16` entries / `32 MiB`) of raw compressed `OSMTILE1` tile payload bytes (pure `ArrayBuffer`s—zero Three.js geometries, zero GPU buffers, zero OpenLayers objects) across Local ↔ Regional transitions to avoid redundant HTTP/SQLite tile transfers on revisit while keeping WebGL/Canvas2D disposal identical.
-- **Why `full_release` is the default:** Full release provides the cleanest deterministic lifecycle baseline, zero cross-mode retained buffers, and lowest implementation complexity. Whether `bounded_warm_cache` offers meaningful real-world latency benefit on owner hardware (where localhost HTTP transfer of `OSMTILE1` packs is fast relative to worker decode and GPU upload) is explicitly left to owner real-Twente benchmarking before final transition policy sign-off.
+- **Opt-in comparison alternative (`bounded_warm_cache`, selectable via `?transitionPolicy=bounded_warm_cache` or benchmark `--policy`):** Retains a strictly bounded LRU cache (`DualMapBoundedWarmCache`, default max `16` entries / `32 MiB`) of raw compressed `OSMTILE1` tile payload bytes (pure `ArrayBuffer`s—zero Three.js geometries, zero GPU buffers, zero OpenLayers objects) across Local ↔ Regional transitions to avoid redundant HTTP/SQLite tile transfers on revisit while keeping WebGL/Canvas2D disposal identical.
+- **Why `full_release` is retained as default:** Full release provides the cleanest deterministic lifecycle baseline, zero cross-mode retained buffers, and lowest implementation complexity, and owner hardware benchmarking accepted its performance without requiring further renderer optimization.
 
 ### 2.6 Simulation Readiness Boundary (Decoupled Architecture Hook)
 
@@ -82,6 +83,7 @@ To eliminate origin-area tile downloads when entering a distant destination from
 2. **`TileStreamManager.ts` manifest fetch abort on unmount:** Added `manifestAbortController` aborted on `dispose()`, and cleared `onDiagnosticsChange` and `manifestPayload` on `dispose()` to prevent late manifest resolution or diagnostics callbacks from mutating an unmounted Local 3D view.
 3. **`CameraController.tsx` mount-pose freeze:** Freezing the frame-0 mount pose/frustum in `initialMountSpecRef` eliminated both origin-tile fetches on distant destination mounts and a subtle R3F bug where sidebar resizes recomputing `boundsFraming` could overwrite interactive camera pan/rotate/zoom state.
 4. **`RegionalVectorMapView.tsx` unmount teardown:** Explicitly invokes `map.setTarget(undefined)` before `map.dispose()` and tears down `RegionalLayerLifecycle` cleanly.
+5. **Post-arrival overlay regression & snapshot-mismatch rollback (correction pass):** Previously, `evaluateAndReportLocalCoverageReadiness` re-emitted `'loading'` whenever ordinary local panning brought an uncached tile into view, popping up the full-screen destination overlay mid-pan; and `snapshot_mismatch` collapsed into `'failed'` after overwriting `savedLocalCamera`. Separating destination-transition readiness (`evaluateLocalTransitionReadinessStep`) from continuous viewport streaming (`continuousStreaming`) and adding first-class `'snapshot_mismatch'` + `rollbackLocalCamera` resolved both defects while preserving explicit loading/cancel/retry for actual transitions.
 
 ---
 

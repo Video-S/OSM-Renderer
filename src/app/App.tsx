@@ -126,8 +126,10 @@ import {
   DEFAULT_LOCAL_CAMERA_AZIMUTH_DEG,
   DEFAULT_LOCAL_CAMERA_ZOOM,
   createLocalMosaicCoverageDescriptor,
+  evaluateLocalTransitionReadinessStep,
   localWorldToUtmForOrigin,
   validateDestinationCompatibility,
+  type ContinuousViewportStreamingSnapshot,
   type DualMapBoundedWarmCache,
   type DualMapDestinationRequest,
   type DualMapReadinessDetail,
@@ -190,6 +192,11 @@ export interface Local3DViewerAppProps {
       detail?: DualMapReadinessDetail | null;
     }
   ) => void;
+  /** Non-blocking continuous viewport streaming telemetry callback (never reopens transition overlay). */
+  onContinuousStreamingChange?: (
+    transitionId: number,
+    snapshot: ContinuousViewportStreamingSnapshot
+  ) => void;
   /** Optional bounded warm cache used only when `bounded_warm_cache` transition policy is selected. */
   warmCache?: DualMapBoundedWarmCache | null;
 }
@@ -211,6 +218,8 @@ export default function App(props?: Local3DViewerAppProps) {
   onCancelTransitionRef.current = props?.onCancelTransition;
   const onReadinessChangeRef = useRef(props?.onReadinessChange);
   onReadinessChangeRef.current = props?.onReadinessChange;
+  const onContinuousStreamingChangeRef = useRef(props?.onContinuousStreamingChange);
+  onContinuousStreamingChangeRef.current = props?.onContinuousStreamingChange;
   const warmCacheRef = useRef<DualMapBoundedWarmCache | null>(props?.warmCache ?? null);
   warmCacheRef.current = props?.warmCache ?? null;
   const cameraPoseReaderRef = useRef<
@@ -240,6 +249,7 @@ export default function App(props?: Local3DViewerAppProps) {
       : null
   );
   const destinationFramesRenderedRef = useRef<number>(0);
+  const destinationTransitionSettledRef = useRef<boolean>(false);
   const lastReportedReadinessKeyRef = useRef<string>('');
   const destinationCoverageBlockedRef = useRef<boolean>(false);
   const loadedMosaicOriginRef = useRef<{
@@ -784,9 +794,11 @@ export default function App(props?: Local3DViewerAppProps) {
               ? 'Valid Empty Mosaic Cell'
               : status === 'outside_coverage'
                 ? 'Destination Outside Local 3D Coverage'
-                : status === 'failed'
-                  ? 'Destination Load Failed'
-                  : 'Transition Status';
+                : status === 'snapshot_mismatch'
+                  ? 'Dataset Snapshot Mismatch'
+                  : status === 'failed'
+                    ? 'Destination Load Failed'
+                    : 'Transition Status';
         setDestinationReadinessBanner({
           status,
           title: titleOverride ?? defaultTitle,
@@ -807,6 +819,33 @@ export default function App(props?: Local3DViewerAppProps) {
   ) => {
     if (!dualMapIntegrated || !manager || destinationCoverageBlockedRef.current) return;
     const summary = manager.evaluateViewportReadiness();
+    const decision = evaluateLocalTransitionReadinessStep({
+      transitionAlreadySettled: destinationTransitionSettledRef.current,
+      viewportSummary: summary,
+      framesRendered,
+    });
+
+    // Always report non-blocking continuous viewport-streaming telemetry separately.
+    onContinuousStreamingChangeRef.current?.(activeTransitionId, decision.continuousStreaming);
+
+    // Once the destination has been presented, ordinary panning/zooming must stay non-blocking.
+    if (destinationTransitionSettledRef.current) {
+      // If initial destination landed on a valid empty cell and the user panned into populated tiles,
+      // clear the dismissible top empty-cell notice automatically.
+      if (decision.continuousStreaming.status === 'ready') {
+        setDestinationReadinessBanner((prev) =>
+          prev && prev.status === 'valid_empty' ? null : prev
+        );
+      }
+      return;
+    }
+
+    if (decision.transitionSettled) {
+      destinationTransitionSettledRef.current = true;
+    }
+
+    if (decision.transitionStatusToReport === null) return;
+
     const detail: DualMapReadinessDetail = {
       requiredTileCount: summary.requiredTileCount,
       loadedVisibleTileCount: summary.loadedVisibleTileCount,
@@ -820,7 +859,8 @@ export default function App(props?: Local3DViewerAppProps) {
       errorMessage: summary.lastError,
     };
 
-    if (summary.status === 'failed') {
+    const status = decision.transitionStatusToReport;
+    if (status === 'failed') {
       reportDualMapLocalReadiness(
         'failed',
         summary.lastError ?? 'Failed to stream required local 3D tiles for this destination.',
@@ -828,7 +868,7 @@ export default function App(props?: Local3DViewerAppProps) {
       );
       return;
     }
-    if (summary.status === 'outside_coverage') {
+    if (status === 'outside_coverage') {
       reportDualMapLocalReadiness(
         'outside_coverage',
         'This destination lies outside the active local 3D mosaic grid.',
@@ -836,44 +876,32 @@ export default function App(props?: Local3DViewerAppProps) {
       );
       return;
     }
-    if (summary.status === 'valid_empty') {
-      if (framesRendered >= 1) {
-        reportDualMapLocalReadiness(
-          'valid_empty',
-          `Destination is inside the local mosaic grid (${summary.visibleEmptyTileCount} validly baked empty tile${summary.visibleEmptyTileCount === 1 ? '' : 's'} in view).`,
-          detail
-        );
-      } else {
-        reportDualMapLocalReadiness(
-          'loading',
-          'Presenting local 3D scene for destination...',
-          detail
-        );
-      }
-      return;
-    }
-    if (summary.status === 'ready') {
-      if (framesRendered >= 1) {
-        reportDualMapLocalReadiness('ready', null, detail);
-      } else {
-        reportDualMapLocalReadiness(
-          'loading',
-          `Presenting ${summary.loadedVisibleTileCount}/${summary.visibleNonEmptyTileCount} destination tiles...`,
-          detail
-        );
-      }
-      return;
-    }
-    if (summary.status === 'loading') {
-      const done = summary.loadedVisibleTileCount + summary.visibleEmptyTileCount;
-      const total = Math.max(summary.requiredTileCount, done);
+    if (status === 'valid_empty') {
       reportDualMapLocalReadiness(
-        'loading',
-        total > 0
-          ? `Streaming destination coverage (${done}/${total} required tiles ready)...`
-          : 'Loading local 3D tile coverage...',
+        'valid_empty',
+        `Destination is inside the local mosaic grid (${summary.visibleEmptyTileCount} validly baked empty tile${summary.visibleEmptyTileCount === 1 ? '' : 's'} in view).`,
         detail
       );
+      return;
+    }
+    if (status === 'ready') {
+      reportDualMapLocalReadiness('ready', null, detail);
+      return;
+    }
+    if (status === 'loading') {
+      const message =
+        summary.status === 'valid_empty'
+          ? 'Presenting local 3D scene for destination...'
+          : summary.status === 'ready'
+            ? `Presenting ${summary.loadedVisibleTileCount}/${summary.visibleNonEmptyTileCount} destination tiles...`
+            : (() => {
+                const done = summary.loadedVisibleTileCount + summary.visibleEmptyTileCount;
+                const total = Math.max(summary.requiredTileCount, done);
+                return total > 0
+                  ? `Streaming destination coverage (${done}/${total} required tiles ready)...`
+                  : 'Loading local 3D tile coverage...';
+              })();
+      reportDualMapLocalReadiness('loading', message, detail);
     }
   };
 
@@ -1239,6 +1267,10 @@ export default function App(props?: Local3DViewerAppProps) {
     // Immediately clear any previously loaded mosaic identity & manager before fetching
     isM2aStreamingActiveRef.current = false;
     setIsM2aStreamingActive(false);
+    destinationTransitionSettledRef.current = false;
+    destinationFramesRenderedRef.current = 0;
+    destinationCoverageBlockedRef.current = false;
+    lastReportedReadinessKeyRef.current = '';
     disposeM2aStreamManager(false);
     setExplicitLocalStreamingActive(isExplicitLocalMode);
     setProgrammaticRegionalMinZoom(
@@ -1512,7 +1544,11 @@ export default function App(props?: Local3DViewerAppProps) {
         if (!compat.compatible) {
           destinationCoverageBlockedRef.current = true;
           const blockedStatus: DualMapReadinessStatus =
-            compat.status === 'outside_coverage' ? 'outside_coverage' : 'failed';
+            compat.status === 'outside_coverage'
+              ? 'outside_coverage'
+              : compat.status === 'snapshot_mismatch'
+                ? 'snapshot_mismatch'
+                : 'failed';
           reportDualMapLocalReadiness(
             blockedStatus,
             compat.reason ?? 'Destination is incompatible with the active local 3D mosaic.',
@@ -1530,7 +1566,9 @@ export default function App(props?: Local3DViewerAppProps) {
             },
             compat.status === 'snapshot_mismatch'
               ? 'Dataset Snapshot Mismatch'
-              : 'Destination Outside Local 3D Coverage'
+              : compat.status === 'outside_coverage'
+                ? 'Destination Outside Local 3D Coverage'
+                : 'Invalid Destination Coordinates'
           );
           setLoading(false);
           setIsM2aStreamingActive(true);

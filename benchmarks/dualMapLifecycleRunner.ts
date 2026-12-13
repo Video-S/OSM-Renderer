@@ -76,7 +76,11 @@ import {
   utmToLocalWorldForOrigin,
   type DualMapTransitionPolicy,
 } from '../src/world/dualMap/DualMapNavigationContract';
-import type { RegionalDestinationHandoff } from '../src/world/regionalMap/RegionalVectorMapContract';
+import {
+  formatRegionalChunkKey,
+  type RegionalDestinationHandoff,
+  type RegionalVectorMapManifest,
+} from '../src/world/regionalMap/RegionalVectorMapContract';
 import type { InspectableFeatureInfo } from '../src/types/MapFeature';
 
 export type DualMapBenchmarkPolicySelection = DualMapTransitionPolicy | 'both';
@@ -111,6 +115,8 @@ export interface DualMapCycleSample {
   cycleIndex: number;
   localToRegionalMs: number;
   regionalToLocalMs: number;
+  regionalReadinessStatus: string;
+  localReadinessStatus: string;
   destinationTileId: string;
   destinationUtm: [number, number];
   arrivalErrorMeters: number;
@@ -121,20 +127,63 @@ export interface DualMapCycleSample {
   localHeap: DualMapHeapMeasurement;
   localWebGlGeometries: number | null;
   localWebGlTextures: number | null;
-  localLoadedTiles: number;
-  localPendingTiles: number;
+  localDiagnosticsAvailable: boolean;
+  localLoadedTiles: number | null;
+  localPendingTiles: number | null;
+  localFailedTiles: number | null;
   mountedCanvasCountRegional: number;
   mountedCanvasCountLocal: number;
   postLocalFramePacing: DualMapFramePacingMeasurement;
 }
 
+export interface DualMapDenseUrbanLifecycleResult {
+  chunkKey: string;
+  chunkFeatureCount: number;
+  destinationTileId: string;
+  destinationUtm: [number, number];
+  urbanZoomResolutionMetersPerPx: number;
+  urbanRegionalLoadedDetailChunks: number;
+  urbanRegionalLoadedFeatures: number;
+  urbanRegionalFailedLayers: string[];
+  urbanRegionalHeap: DualMapHeapMeasurement;
+  regionalToLocalMs: number;
+  localReadinessStatus: string;
+  localArrivalErrorMeters: number;
+  localRequestedTileIds: string[];
+  localInterveningTileIds: string[];
+  localDiagnosticsAvailable: boolean;
+  localLoadedTiles: number | null;
+  localPendingTiles: number | null;
+  localFailedTiles: number | null;
+  localWebGlGeometries: number | null;
+  localWebGlTextures: number | null;
+  localHeap: DualMapHeapMeasurement;
+  outgoingRegionalDisposedInLocal: boolean;
+  ordinaryPanOverlayShown: boolean;
+  ordinaryPanReadinessAfter: string;
+  ordinaryPanDistanceMeters: number;
+  localToRegionalMs: number;
+  returnRegionalReadinessStatus: string;
+  outgoingLocalDisposedInRegional: boolean;
+  postZoomOutOverviewResolutionMetersPerPx: number;
+  postZoomOutDetailChunkCount: number;
+  postZoomOutLoadedChunkCount: number;
+  postZoomOutInactiveReleaseCount: number;
+  postZoomOutRegionalHeap: DualMapHeapMeasurement;
+}
+
 export interface DualMapPolicyRunResult {
   policy: DualMapTransitionPolicy;
   initialLocalStartupMs: number;
+  initialLocalReadinessStatus: string;
+  initialLocalDiagnosticsAvailable: boolean;
+  initialLocalLoadedTiles: number | null;
+  initialLocalPendingTiles: number | null;
   initialLocalHeap: DualMapHeapMeasurement;
   initialLocalWebGlGeometries: number | null;
   initialLocalWebGlTextures: number | null;
   initialSwitchToRegionalMs: number;
+  initialRegionalReadinessStatus: string;
   initialRegionalHeap: DualMapHeapMeasurement;
   distantHandoff: {
     originUtm: [number, number];
@@ -144,6 +193,10 @@ export interface DualMapPolicyRunResult {
     transitionMs: number;
     arrivalErrorMeters: number;
     readinessStatus: string;
+    diagnosticsAvailable: boolean;
+    loadedTiles: number | null;
+    pendingTiles: number | null;
+    failedTiles: number | null;
     requestedTileIds: string[];
     interveningTileIds: string[];
     interveningTileCount: number;
@@ -153,6 +206,7 @@ export interface DualMapPolicyRunResult {
     webGlGeometries: number | null;
     webGlTextures: number | null;
   };
+  denseUrbanLifecycle: DualMapDenseUrbanLifecycleResult;
   rapidToggleCancellation: {
     finalMode: string;
     finalStatus: string;
@@ -188,10 +242,14 @@ export interface DualMapPolicyRunResult {
     passed: boolean;
     checks: {
       singleRendererMountedEveryStep: boolean;
+      localDiagnosticsAvailableEveryStep: boolean;
+      allTransitionsGeographicallyReady: boolean;
       zeroExternalNetworkRequests: boolean;
       zeroPageOrConsoleErrors: boolean;
       distantDestinationAccurate: boolean;
       zeroInterveningTilesOnDistantHandoff: boolean;
+      denseUrbanLifecycleAndInactiveCleanup: boolean;
+      ordinaryLocalPanRemainsNonBlocking: boolean;
       rapidCancellationSettledCleanly: boolean;
       zeroPendingTilesAfterSettledCycles: boolean;
       localCameraRestoredOnOrdinaryReturn: boolean;
@@ -834,6 +892,79 @@ function selectBenchmarkDestinations(manifest: {
   };
 }
 
+export interface DenseUrbanBenchmarkTarget {
+  chunkKey: string;
+  chunkFeatureCount: number;
+  tx: number;
+  ty: number;
+  tileId: string;
+  utm: [number, number];
+}
+
+export function selectDenseUrbanDestination(
+  localManifest: { metadata: TilePackMetadata; tiles: TileManifestEntry[] },
+  regionalManifest: RegionalVectorMapManifest
+): DenseUrbanBenchmarkTarget {
+  const detailLayer = regionalManifest.layers.find((l) => l.layerId === 'buildings_detail');
+  if (!detailLayer || !detailLayer.chunkSizeMeters || !detailLayer.availableChunks?.length) {
+    throw new Error(
+      'Regional vector map manifest does not contain non-empty chunked buildings_detail metadata for the dense urban lifecycle scenario.'
+    );
+  }
+  const chunkSize = detailLayer.chunkSizeMeters;
+  const nonEmptyLocal = localManifest.tiles.filter((t) => !t.isEmpty);
+  if (nonEmptyLocal.length === 0) {
+    throw new Error('Local mosaic manifest contains zero non-empty tiles.');
+  }
+
+  // Sort chunks by descending building detail feature count and pick the densest chunk
+  // that overlaps at least one non-empty local mosaic tile.
+  const sortedChunks = [...detailLayer.availableChunks].sort((a, b) => b[2] - a[2]);
+  for (const [cx, cy, featureCount] of sortedChunks) {
+    if (featureCount <= 0) continue;
+    const minE = cx * chunkSize;
+    const maxE = (cx + 1) * chunkSize;
+    const minN = cy * chunkSize;
+    const maxN = (cy + 1) * chunkSize;
+    const centerE = (minE + maxE) * 0.5;
+    const centerN = (minN + maxN) * 0.5;
+
+    const overlappingTiles = nonEmptyLocal
+      .filter((t) => {
+        const tE = (t.minEasting + t.maxEasting) * 0.5;
+        const tN = (t.minNorthing + t.maxNorthing) * 0.5;
+        return tE >= minE && tE <= maxE && tN >= minN && tN <= maxN;
+      })
+      .sort((a, b) => {
+        const da = Math.hypot(
+          (a.minEasting + a.maxEasting) * 0.5 - centerE,
+          (a.minNorthing + a.maxNorthing) * 0.5 - centerN
+        );
+        const db = Math.hypot(
+          (b.minEasting + b.maxEasting) * 0.5 - centerE,
+          (b.minNorthing + b.maxNorthing) * 0.5 - centerN
+        );
+        return da - db;
+      });
+
+    if (overlappingTiles.length > 0) {
+      const tile = overlappingTiles[0];
+      return {
+        chunkKey: formatRegionalChunkKey(cx, cy),
+        chunkFeatureCount: featureCount,
+        tx: tile.tx,
+        ty: tile.ty,
+        tileId: formatTileId(tile.tx, tile.ty),
+        utm: [(tile.minEasting + tile.maxEasting) * 0.5, (tile.minNorthing + tile.maxNorthing) * 0.5],
+      };
+    }
+  }
+
+  throw new Error(
+    'No buildings_detail chunk in the regional vector pack overlaps a non-empty tile in the local mosaic.'
+  );
+}
+
 async function sampleHeapMiB(
   page: any,
   cdp: any
@@ -891,26 +1022,116 @@ async function measureFramePacing(page: any, frameCount = 45): Promise<DualMapFr
   };
 }
 
-async function readLocalWebGlAndStreamingCounters(page: any): Promise<{
+export interface LocalWebGlAndStreamingCounters {
+  diagnosticsAvailable: boolean;
   geometries: number | null;
   textures: number | null;
-  loadedTiles: number;
-  pendingTiles: number;
-}> {
-  return page.evaluate(() => {
+  loadedTiles: number | null;
+  pendingTiles: number | null;
+  failedTiles: number | null;
+  activeTileGeometries: number | null;
+  tileCpuGeometryBytes: number | null;
+}
+
+/**
+ * Extracts validated local streaming diagnostics from a raw `getTileStreamDiagnostics()` snapshot.
+ * Missing or incomplete diagnostics MUST remain `null` with `diagnosticsAvailable: false`
+ * (never silently coerced to zero).
+ */
+export function parseLocalStreamingDiagnosticsSnapshot(
+  diag: any,
+  glMem: any
+): LocalWebGlAndStreamingCounters {
+  const geometries = typeof glMem?.geometries === 'number' && Number.isFinite(glMem.geometries)
+    ? glMem.geometries
+    : null;
+  const textures = typeof glMem?.textures === 'number' && Number.isFinite(glMem.textures)
+    ? glMem.textures
+    : null;
+
+  const hasValidDiag =
+    diag !== null &&
+    typeof diag === 'object' &&
+    typeof diag.loadedTiles === 'number' &&
+    Number.isFinite(diag.loadedTiles) &&
+    typeof diag.loadingTiles === 'number' &&
+    Number.isFinite(diag.loadingTiles) &&
+    typeof diag.queuedTiles === 'number' &&
+    Number.isFinite(diag.queuedTiles) &&
+    typeof diag.fetchingTiles === 'number' &&
+    Number.isFinite(diag.fetchingTiles) &&
+    typeof diag.retrievedQueuedTiles === 'number' &&
+    Number.isFinite(diag.retrievedQueuedTiles) &&
+    typeof diag.decodingTiles === 'number' &&
+    Number.isFinite(diag.decodingTiles) &&
+    typeof diag.readyToCommitTiles === 'number' &&
+    Number.isFinite(diag.readyToCommitTiles) &&
+    typeof diag.failedTiles === 'number' &&
+    Number.isFinite(diag.failedTiles);
+
+  if (!hasValidDiag) {
+    return {
+      diagnosticsAvailable: false,
+      geometries,
+      textures,
+      loadedTiles: null,
+      pendingTiles: null,
+      failedTiles: null,
+      activeTileGeometries: null,
+      tileCpuGeometryBytes: null,
+    };
+  }
+
+  const pipelinePending =
+    diag.queuedTiles +
+    diag.fetchingTiles +
+    diag.retrievedQueuedTiles +
+    diag.decodingTiles +
+    diag.readyToCommitTiles;
+
+  return {
+    diagnosticsAvailable: true,
+    geometries,
+    textures,
+    loadedTiles: diag.loadedTiles,
+    pendingTiles: Math.max(diag.loadingTiles, pipelinePending),
+    failedTiles: diag.failedTiles,
+    activeTileGeometries:
+      typeof diag.activeTileGeometries === 'number' && Number.isFinite(diag.activeTileGeometries)
+        ? diag.activeTileGeometries
+        : null,
+    tileCpuGeometryBytes:
+      typeof diag.tileCpuGeometryBytes === 'number' && Number.isFinite(diag.tileCpuGeometryBytes)
+        ? diag.tileCpuGeometryBytes
+        : null,
+  };
+}
+
+async function readLocalWebGlAndStreamingCounters(
+  page: any
+): Promise<LocalWebGlAndStreamingCounters> {
+  const raw = await page.evaluate(() => {
     const m21 = (window as any).__M21_LAB__;
     const glMem = m21?.getWebGlMemoryInfo?.() ?? null;
-    const diag = m21?.getDiagnostics?.() ?? null;
-    return {
-      geometries: typeof glMem?.geometries === 'number' ? glMem.geometries : null,
-      textures: typeof glMem?.textures === 'number' ? glMem.textures : null,
-      loadedTiles: typeof diag?.loadedTiles === 'number' ? diag.loadedTiles : 0,
-      pendingTiles:
-        (typeof diag?.queuedTiles === 'number' ? diag.queuedTiles : 0) +
-        (typeof diag?.fetchingTiles === 'number' ? diag.fetchingTiles : 0) +
-        (typeof diag?.decodingTiles === 'number' ? diag.decodingTiles : 0),
-    };
+    const diag =
+      typeof m21?.getTileStreamDiagnostics === 'function'
+        ? m21.getTileStreamDiagnostics()
+        : null;
+    return { diag, glMem };
   });
+  return parseLocalStreamingDiagnosticsSnapshot(raw.diag, raw.glMem);
+}
+
+export function isTransitionGeographicallyReady(
+  state: any,
+  expectedMode: 'local' | 'regional'
+): boolean {
+  return Boolean(
+    state &&
+      state.activeMode === expectedMode &&
+      state.readinessStatus === 'ready' &&
+      state.simulationBoundary?.geographyReady === true
+  );
 }
 
 async function runSinglePolicyBenchmark(params: {
@@ -921,9 +1142,20 @@ async function runSinglePolicyBenchmark(params: {
   viewportWidth: number;
   viewportHeight: number;
   manifest: { metadata: TilePackMetadata; tiles: TileManifestEntry[] };
+  regionalManifest: RegionalVectorMapManifest;
 }): Promise<{ run: DualMapPolicyRunResult; gpuRenderer: string | null }> {
-  const { browser, server, policy, cycles, viewportWidth, viewportHeight, manifest } = params;
+  const {
+    browser,
+    server,
+    policy,
+    cycles,
+    viewportWidth,
+    viewportHeight,
+    manifest,
+    regionalManifest,
+  } = params;
   const destinations = selectBenchmarkDestinations(manifest);
+  const denseUrban = selectDenseUrbanDestination(manifest, regionalManifest);
   const snapshotId = manifest.metadata.snapshotId;
   const sourceSha256 = manifest.metadata.sourceSha256;
   const tileSizeMeters = manifest.metadata.tileSizeMeters;
@@ -940,6 +1172,29 @@ async function runSinglePolicyBenchmark(params: {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
   let singleRendererMountedEveryStep = true;
+  let localDiagnosticsAvailableEveryStep = true;
+  let allTransitionsGeographicallyReady = true;
+
+  const verifyLocalCountersValid = (counters: LocalWebGlAndStreamingCounters): boolean => {
+    const ok =
+      counters.diagnosticsAvailable &&
+      counters.loadedTiles !== null &&
+      counters.loadedTiles > 0 &&
+      counters.pendingTiles !== null &&
+      counters.failedTiles === 0;
+    if (!ok) {
+      localDiagnosticsAvailableEveryStep = false;
+    }
+    return ok;
+  };
+
+  const verifyTransitionReady = (state: any, expectedMode: 'local' | 'regional'): boolean => {
+    const ok = isTransitionGeographicallyReady(state, expectedMode);
+    if (!ok) {
+      allTransitionsGeographicallyReady = false;
+    }
+    return ok;
+  };
 
   await page.route('**/*', (route: any) => {
     const url = route.request().url();
@@ -999,9 +1254,12 @@ async function runSinglePolicyBenchmark(params: {
     await page.waitForFunction(() => Boolean(window.__DUAL_MAP_HARNESS__), null, {
       timeout: 30_000,
     });
-    await page.evaluate(() => window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000));
+    const initialLocalState = await page.evaluate(() =>
+      window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000)
+    );
     const initialLocalStartupMs = Number((performance.now() - startT0).toFixed(2));
     await checkSingleRenderer('local');
+    verifyTransitionReady(initialLocalState, 'local');
 
     const gpuRenderer: string | null = await page.evaluate(() => {
       const canvas = document.querySelector('canvas');
@@ -1013,6 +1271,7 @@ async function runSinglePolicyBenchmark(params: {
     });
 
     const initialLocalCounters = await readLocalWebGlAndStreamingCounters(page);
+    verifyLocalCountersValid(initialLocalCounters);
     const initialLocalHeap = await sampleHeapMiB(page, cdp);
     const initialLocalCamera = await page.evaluate(() =>
       window.__DUAL_MAP_HARNESS__!.getLocalCamera()
@@ -1021,20 +1280,30 @@ async function runSinglePolicyBenchmark(params: {
     // 2. Local 3D -> Regional 2D switch
     server.resetRequestLog();
     const regT0 = performance.now();
-    await page.evaluate(async () => {
+    const initialRegionalState = await page.evaluate(async () => {
       window.__DUAL_MAP_HARNESS__!.switchMode('regional');
-      await window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
+      return window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
     });
     const initialSwitchToRegionalMs = Number((performance.now() - regT0).toFixed(2));
     await checkSingleRenderer('regional');
+    verifyTransitionReady(initialRegionalState, 'regional');
+    const initialRegionalDiag = await page.evaluate(() =>
+      window.__REGIONAL_VECTOR_MAP_HARNESS__?.getDiagnostics?.() ?? null
+    );
+    if (!initialRegionalDiag?.ready || (initialRegionalDiag.failedLayers?.length ?? 1) > 0) {
+      allTransitionsGeographicallyReady = false;
+    }
     const initialRegionalHeap = await sampleHeapMiB(page, cdp);
 
     // 2b. Verify ordinary switch back to Local restores saved local camera coordinates
-    await page.evaluate(async () => {
+    const ordinaryReturnState = await page.evaluate(async () => {
       window.__DUAL_MAP_HARNESS__!.switchMode('local');
-      await window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
+      return window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
     });
     await checkSingleRenderer('local');
+    verifyTransitionReady(ordinaryReturnState, 'local');
+    const ordinaryReturnCounters = await readLocalWebGlAndStreamingCounters(page);
+    verifyLocalCountersValid(ordinaryReturnCounters);
     const restoredLocalCamera = await page.evaluate(() =>
       window.__DUAL_MAP_HARNESS__!.getLocalCamera()
     );
@@ -1048,11 +1317,12 @@ async function runSinglePolicyBenchmark(params: {
     );
 
     // Return to regional before distant handoff
-    await page.evaluate(async () => {
+    const preDistantRegState = await page.evaluate(async () => {
       window.__DUAL_MAP_HARNESS__!.switchMode('regional');
-      await window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
+      return window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
     });
     await checkSingleRenderer('regional');
+    verifyTransitionReady(preDistantRegState, 'regional');
 
     // 3. Regional 2D -> Distant Local 3D destination handoff (verify zero intervening tiles)
     const distantHandoffPayload = makeBenchHandoff({
@@ -1077,6 +1347,7 @@ async function runSinglePolicyBenchmark(params: {
     }, distantHandoffPayload);
     const handoffMs = Number((performance.now() - handoffT0).toFixed(2));
     await checkSingleRenderer('local');
+    verifyTransitionReady(handoffState, 'local');
 
     const handoffRequests = server.getRequestSnapshot();
     const arrivedCamera = await page.evaluate(() => window.__DUAL_MAP_HARNESS__!.getLocalCamera());
@@ -1106,7 +1377,253 @@ async function runSinglePolicyBenchmark(params: {
 
     const postArrivalFramePacing = await measureFramePacing(page, 45);
     const handoffCounters = await readLocalWebGlAndStreamingCounters(page);
+    verifyLocalCountersValid(handoffCounters);
     const handoffHeap = await sampleHeapMiB(page, cdp);
+
+    // 3b. Dense Urban Regional-to-Local Lifecycle Scenario + Ordinary Non-Blocking Pan + Inactive Resource Cleanup
+    const preUrbanRegState = await page.evaluate(async () => {
+      window.__DUAL_MAP_HARNESS__!.switchMode('regional');
+      return window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
+    });
+    await checkSingleRenderer('regional');
+    verifyTransitionReady(preUrbanRegState, 'regional');
+
+    const urbanZoomResolution = 2.5;
+    await page.evaluate(
+      async ({ centerUtm, res }: { centerUtm: [number, number]; res: number }) => {
+        const reg = window.__REGIONAL_VECTOR_MAP_HARNESS__;
+        if (!reg) throw new Error('Missing regional harness in dense urban scenario');
+        await reg.setView(centerUtm, res, { waitForDetailLayers: true });
+      },
+      { centerUtm: denseUrban.utm, res: urbanZoomResolution }
+    );
+    const urbanRegionalInfo = await page.evaluate(() => {
+      const reg = window.__REGIONAL_VECTOR_MAP_HARNESS__!;
+      const diag = reg.getDiagnostics();
+      const detailKeys = reg.getLoadedChunkKeys('buildings_detail');
+      return {
+        detailChunkCount: detailKeys.length,
+        loadedFeatureCount: diag.loadedFeatureCount,
+        failedLayers: diag.failedLayers ?? [],
+      };
+    });
+    const urbanRegionalHeap = await sampleHeapMiB(page, cdp);
+
+    const denseUrbanHandoff = makeBenchHandoff({
+      utm: denseUrban.utm,
+      tx: denseUrban.tx,
+      ty: denseUrban.ty,
+      tileId: denseUrban.tileId,
+      tileSizeMeters,
+      originUtm: destinations.originUtm,
+      snapshotId,
+      sourceSha256,
+      selectedFeatureId: `bench-urban-${denseUrban.tileId}`,
+      selectedFeatureName: `Dense Urban ${denseUrban.tileId} (chunk ${denseUrban.chunkKey})`,
+      osmId: 1500,
+    });
+
+    server.resetRequestLog();
+    const urbanLocT0 = performance.now();
+    const urbanLocalState = await page.evaluate(async (handoff: RegionalDestinationHandoff) => {
+      window.__DUAL_MAP_HARNESS__!.enterLocalDestination(handoff);
+      return window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
+    }, denseUrbanHandoff);
+    const urbanRegionalToLocalMs = Number((performance.now() - urbanLocT0).toFixed(2));
+    const urbanLocalHarnessState = await checkSingleRenderer('local');
+    verifyTransitionReady(urbanLocalState, 'local');
+    const outgoingRegionalDisposedInLocal = Boolean(
+      urbanLocalHarnessState &&
+        urbanLocalHarnessState.mountedCanvasCount === 1 &&
+        urbanLocalHarnessState.hasLocalHarness &&
+        !urbanLocalHarnessState.hasRegionalHarness
+    );
+
+    const urbanLocalRequests = server.getRequestSnapshot();
+    const urbanRequestedTileIds: string[] = [];
+    const urbanInterveningTileIds: string[] = [];
+    for (const url of urbanLocalRequests.tileUrls) {
+      const parsed = parseTileCoordsFromUrl(url);
+      if (!parsed) continue;
+      urbanRequestedTileIds.push(parsed.tileId);
+      const chebyshev = Math.max(
+        Math.abs(parsed.tx - denseUrban.tx),
+        Math.abs(parsed.ty - denseUrban.ty)
+      );
+      if (chebyshev > 2) {
+        urbanInterveningTileIds.push(parsed.tileId);
+      }
+    }
+    const urbanArrivedCam = await page.evaluate(() => window.__DUAL_MAP_HARNESS__!.getLocalCamera());
+    const urbanArrivalErr = urbanArrivedCam
+      ? Number(
+          Math.hypot(
+            urbanArrivedCam.utmEasting - denseUrban.utm[0],
+            urbanArrivedCam.utmNorthing - denseUrban.utm[1]
+          ).toFixed(3)
+        )
+      : Number.POSITIVE_INFINITY;
+    const urbanLocalCounters = await readLocalWebGlAndStreamingCounters(page);
+    verifyLocalCountersValid(urbanLocalCounters);
+    const urbanLocalHeap = await sampleHeapMiB(page, cdp);
+
+    // Ordinary local pan inside dense urban view must remain non-blocking (never reopen transition overlay)
+    const panStepDistMeters = Math.round(tileSizeMeters * 0.75);
+    const panSignX = denseUrban.tx >= manifest.metadata.maxTx ? -1 : 1;
+    const panSignZ = denseUrban.ty <= manifest.metadata.minTy ? -1 : 1;
+    const ordinaryPanCheck = await page.evaluate(
+      async ({
+        dx,
+        dz,
+        originEasting,
+        originNorthing,
+      }: {
+        dx: number;
+        dz: number;
+        originEasting: number;
+        originNorthing: number;
+      }) => {
+        const m21 = (window as any).__M21_LAB__;
+        const dual = window.__DUAL_MAP_HARNESS__!;
+        const camBefore = dual.getLocalCamera();
+        if (!camBefore || typeof m21?.setCameraPose !== 'function') {
+          return {
+            overlayShown: true,
+            readinessAfter: 'missing_camera_api',
+            distanceMeters: 0,
+          };
+        }
+        let overlayShown = false;
+        const observer = new MutationObserver(() => {
+          if (document.querySelector('[data-testid="dual-map-transition-overlay"]')) {
+            overlayShown = true;
+          }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+
+        try {
+          const wxBefore = camBefore.utmEasting - originEasting;
+          const wzBefore = originNorthing - camBefore.utmNorthing;
+          const nextTarget: [number, number, number] = [
+            wxBefore + dx,
+            0,
+            wzBefore + dz,
+          ];
+          m21.setCameraPose(nextTarget, camBefore.zoom);
+          if (document.querySelector('[data-testid="dual-map-transition-overlay"]')) {
+            overlayShown = true;
+          }
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+          await new Promise<void>((r) => requestAnimationFrame(() => r()));
+          if (document.querySelector('[data-testid="dual-map-transition-overlay"]')) {
+            overlayShown = true;
+          }
+          if (typeof m21.waitForM2aIdle === 'function') {
+            await m21.waitForM2aIdle();
+          }
+          if (document.querySelector('[data-testid="dual-map-transition-overlay"]')) {
+            overlayShown = true;
+          }
+          const camAfter = dual.getLocalCamera();
+          const dist = camAfter
+            ? Number(
+                Math.hypot(
+                  camAfter.utmEasting - camBefore.utmEasting,
+                  camAfter.utmNorthing - camBefore.utmNorthing
+                ).toFixed(1)
+              )
+            : 0;
+          return {
+            overlayShown,
+            readinessAfter: dual.getState().readinessStatus,
+            distanceMeters: dist,
+          };
+        } finally {
+          observer.disconnect();
+        }
+      },
+      {
+        dx: panStepDistMeters * panSignX,
+        dz: panStepDistMeters * panSignZ,
+        originEasting: manifest.metadata.studyOriginEasting,
+        originNorthing: manifest.metadata.studyOriginNorthing,
+      }
+    );
+
+    // Return Local 3D -> Regional 2D and verify Local 3D disposal + zoom-out detail chunk cleanup
+    const urbanBackRegT0 = performance.now();
+    const urbanReturnRegState = await page.evaluate(async () => {
+      window.__DUAL_MAP_HARNESS__!.switchMode('regional');
+      return window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
+    });
+    const urbanLocalToRegionalMs = Number((performance.now() - urbanBackRegT0).toFixed(2));
+    const urbanReturnRegHarness = await checkSingleRenderer('regional');
+    verifyTransitionReady(urbanReturnRegState, 'regional');
+    const localLabClearedInRegional = await page.evaluate(
+      () => typeof (window as any).__M21_LAB__ === 'undefined'
+    );
+    const outgoingLocalDisposedInRegional = Boolean(
+      urbanReturnRegHarness &&
+        urbanReturnRegHarness.mountedCanvasCount === 1 &&
+        !urbanReturnRegHarness.hasLocalHarness &&
+        urbanReturnRegHarness.hasRegionalHarness &&
+        localLabClearedInRegional
+    );
+
+    // Zoom Regional 2D back out to overview and flush inactive detail releases
+    const overviewZoomOutResolution = 48;
+    const postZoomOutInfo = await page.evaluate(
+      async ({ centerUtm, res }: { centerUtm: [number, number]; res: number }) => {
+        const reg = window.__REGIONAL_VECTOR_MAP_HARNESS__!;
+        await reg.setView(centerUtm, res, { waitForDetailLayers: true });
+        reg.flushInactiveReleases();
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        const diag = reg.getDiagnostics();
+        return {
+          detailChunkCount: reg.getLoadedChunkKeys('buildings_detail').length,
+          loadedChunkCount: diag.loadedChunkCount,
+          inactiveReleaseCount: diag.inactiveReleaseCount,
+        };
+      },
+      { centerUtm: denseUrban.utm, res: overviewZoomOutResolution }
+    );
+    const postZoomOutRegionalHeap = await sampleHeapMiB(page, cdp);
+
+    const denseUrbanLifecycle: DualMapDenseUrbanLifecycleResult = {
+      chunkKey: denseUrban.chunkKey,
+      chunkFeatureCount: denseUrban.chunkFeatureCount,
+      destinationTileId: denseUrban.tileId,
+      destinationUtm: denseUrban.utm,
+      urbanZoomResolutionMetersPerPx: urbanZoomResolution,
+      urbanRegionalLoadedDetailChunks: urbanRegionalInfo.detailChunkCount,
+      urbanRegionalLoadedFeatures: urbanRegionalInfo.loadedFeatureCount,
+      urbanRegionalFailedLayers: urbanRegionalInfo.failedLayers,
+      urbanRegionalHeap,
+      regionalToLocalMs: urbanRegionalToLocalMs,
+      localReadinessStatus: urbanLocalState.readinessStatus,
+      localArrivalErrorMeters: urbanArrivalErr,
+      localRequestedTileIds: urbanRequestedTileIds,
+      localInterveningTileIds: urbanInterveningTileIds,
+      localDiagnosticsAvailable: urbanLocalCounters.diagnosticsAvailable,
+      localLoadedTiles: urbanLocalCounters.loadedTiles,
+      localPendingTiles: urbanLocalCounters.pendingTiles,
+      localFailedTiles: urbanLocalCounters.failedTiles,
+      localWebGlGeometries: urbanLocalCounters.geometries,
+      localWebGlTextures: urbanLocalCounters.textures,
+      localHeap: urbanLocalHeap,
+      outgoingRegionalDisposedInLocal,
+      ordinaryPanOverlayShown: ordinaryPanCheck.overlayShown,
+      ordinaryPanReadinessAfter: ordinaryPanCheck.readinessAfter,
+      ordinaryPanDistanceMeters: ordinaryPanCheck.distanceMeters,
+      localToRegionalMs: urbanLocalToRegionalMs,
+      returnRegionalReadinessStatus: urbanReturnRegState.readinessStatus,
+      outgoingLocalDisposedInRegional,
+      postZoomOutOverviewResolutionMetersPerPx: overviewZoomOutResolution,
+      postZoomOutDetailChunkCount: postZoomOutInfo.detailChunkCount,
+      postZoomOutLoadedChunkCount: postZoomOutInfo.loadedChunkCount,
+      postZoomOutInactiveReleaseCount: postZoomOutInfo.inactiveReleaseCount,
+      postZoomOutRegionalHeap,
+    };
 
     // 4. Rapid toggle & destination replacement cancellation test
     const destBHandoff = makeBenchHandoff({
@@ -1144,6 +1661,9 @@ async function runSinglePolicyBenchmark(params: {
     );
     const rapidSettleMs = Number((performance.now() - rapidT0).toFixed(2));
     await checkSingleRenderer('local');
+    verifyTransitionReady(rapidSettled, 'local');
+    const rapidCounters = await readLocalWebGlAndStreamingCounters(page);
+    verifyLocalCountersValid(rapidCounters);
     const rapidCam = await page.evaluate(() => window.__DUAL_MAP_HARNESS__!.getLocalCamera());
     const rapidArrivalErr = rapidCam
       ? Number(
@@ -1179,24 +1699,33 @@ async function runSinglePolicyBenchmark(params: {
 
       server.resetRequestLog();
       const tReg0 = performance.now();
-      await page.evaluate(async () => {
+      const regSettled = await page.evaluate(async () => {
         window.__DUAL_MAP_HARNESS__!.switchMode('regional');
-        await window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
+        return window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
       });
       const localToRegionalMs = Number((performance.now() - tReg0).toFixed(2));
       const regState = await checkSingleRenderer('regional');
+      verifyTransitionReady(regSettled, 'regional');
+      const regCycleDiag = await page.evaluate(() =>
+        window.__REGIONAL_VECTOR_MAP_HARNESS__?.getDiagnostics?.() ?? null
+      );
+      if (!regCycleDiag?.ready || (regCycleDiag.failedLayers?.length ?? 1) > 0) {
+        allTransitionsGeographicallyReady = false;
+      }
       const regionalHeap = await sampleHeapMiB(page, cdp);
 
       const tLoc0 = performance.now();
-      await page.evaluate(async (handoff: RegionalDestinationHandoff) => {
+      const locSettled = await page.evaluate(async (handoff: RegionalDestinationHandoff) => {
         window.__DUAL_MAP_HARNESS__!.enterLocalDestination(handoff);
-        await window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
+        return window.__DUAL_MAP_HARNESS__!.waitUntilSettled(30_000);
       }, targetHandoff);
       const regionalToLocalMs = Number((performance.now() - tLoc0).toFixed(2));
       const locState = await checkSingleRenderer('local');
+      verifyTransitionReady(locSettled, 'local');
       const reqSnap = server.getRequestSnapshot();
       const locCounters = await readLocalWebGlAndStreamingCounters(page);
-      if (locCounters.pendingTiles > 0) {
+      verifyLocalCountersValid(locCounters);
+      if (!locCounters.diagnosticsAvailable || locCounters.pendingTiles === null || locCounters.pendingTiles > 0) {
         zeroPendingTilesAfterSettledCycles = false;
       }
       const postLocalFramePacing = await measureFramePacing(page, 30);
@@ -1210,6 +1739,8 @@ async function runSinglePolicyBenchmark(params: {
         cycleIndex: c + 1,
         localToRegionalMs,
         regionalToLocalMs,
+        regionalReadinessStatus: regSettled.readinessStatus,
+        localReadinessStatus: locSettled.readinessStatus,
         destinationTileId: target.tileId,
         destinationUtm: target.utm,
         arrivalErrorMeters: errM,
@@ -1220,8 +1751,10 @@ async function runSinglePolicyBenchmark(params: {
         localHeap,
         localWebGlGeometries: locCounters.geometries,
         localWebGlTextures: locCounters.textures,
+        localDiagnosticsAvailable: locCounters.diagnosticsAvailable,
         localLoadedTiles: locCounters.loadedTiles,
         localPendingTiles: locCounters.pendingTiles,
+        localFailedTiles: locCounters.failedTiles,
         mountedCanvasCountRegional: regState?.mountedCanvasCount ?? -1,
         mountedCanvasCountLocal: locState?.mountedCanvasCount ?? -1,
         postLocalFramePacing,
@@ -1236,6 +1769,9 @@ async function runSinglePolicyBenchmark(params: {
       initialLocalHeap.settledJsHeapMiB,
       initialRegionalHeap.settledJsHeapMiB,
       handoffHeap.settledJsHeapMiB,
+      urbanRegionalHeap.settledJsHeapMiB,
+      urbanLocalHeap.settledJsHeapMiB,
+      postZoomOutRegionalHeap.settledJsHeapMiB,
       ...cycleSamples.flatMap((s) => [s.regionalHeap.settledJsHeapMiB, s.localHeap.settledJsHeapMiB]),
     ].filter((v): v is number => typeof v === 'number');
 
@@ -1243,6 +1779,9 @@ async function runSinglePolicyBenchmark(params: {
       initialLocalHeap.diagnosticPostGcJsHeapMiB,
       initialRegionalHeap.diagnosticPostGcJsHeapMiB,
       handoffHeap.diagnosticPostGcJsHeapMiB,
+      urbanRegionalHeap.diagnosticPostGcJsHeapMiB,
+      urbanLocalHeap.diagnosticPostGcJsHeapMiB,
+      postZoomOutRegionalHeap.diagnosticPostGcJsHeapMiB,
       ...cycleSamples.flatMap((s) => [
         s.regionalHeap.diagnosticPostGcJsHeapMiB,
         s.localHeap.diagnosticPostGcJsHeapMiB,
@@ -1254,14 +1793,41 @@ async function runSinglePolicyBenchmark(params: {
     const firstRegGc = cycleSamples[0]?.regionalHeap.diagnosticPostGcJsHeapMiB ?? null;
     const lastRegGc = cycleSamples[cycleSamples.length - 1]?.regionalHeap.diagnosticPostGcJsHeapMiB ?? null;
 
+    const denseUrbanLifecycleAndInactiveCleanup =
+      denseUrbanLifecycle.urbanRegionalLoadedDetailChunks > 0 &&
+      denseUrbanLifecycle.urbanRegionalLoadedFeatures > 0 &&
+      denseUrbanLifecycle.urbanRegionalFailedLayers.length === 0 &&
+      denseUrbanLifecycle.localReadinessStatus === 'ready' &&
+      denseUrbanLifecycle.localArrivalErrorMeters < 1.0 &&
+      denseUrbanLifecycle.localInterveningTileIds.length === 0 &&
+      denseUrbanLifecycle.localDiagnosticsAvailable &&
+      denseUrbanLifecycle.localLoadedTiles !== null &&
+      denseUrbanLifecycle.localLoadedTiles > 0 &&
+      denseUrbanLifecycle.localPendingTiles === 0 &&
+      denseUrbanLifecycle.localFailedTiles === 0 &&
+      denseUrbanLifecycle.outgoingRegionalDisposedInLocal &&
+      denseUrbanLifecycle.returnRegionalReadinessStatus === 'ready' &&
+      denseUrbanLifecycle.outgoingLocalDisposedInRegional &&
+      denseUrbanLifecycle.postZoomOutDetailChunkCount === 0 &&
+      denseUrbanLifecycle.postZoomOutLoadedChunkCount === 0;
+
+    const ordinaryLocalPanRemainsNonBlocking =
+      !denseUrbanLifecycle.ordinaryPanOverlayShown &&
+      denseUrbanLifecycle.ordinaryPanReadinessAfter === 'ready' &&
+      denseUrbanLifecycle.ordinaryPanDistanceMeters >= 100;
+
     const checks = {
       singleRendererMountedEveryStep,
+      localDiagnosticsAvailableEveryStep,
+      allTransitionsGeographicallyReady,
       zeroExternalNetworkRequests: externalRequestsAttempted.length === 0,
       zeroPageOrConsoleErrors: consoleErrors.length === 0 && pageErrors.length === 0,
       distantDestinationAccurate:
         arrivalErrorMeters < 1.0 &&
         cycleSamples.every((s) => s.arrivalErrorMeters < 1.0),
       zeroInterveningTilesOnDistantHandoff: interveningTileIds.length === 0,
+      denseUrbanLifecycleAndInactiveCleanup,
+      ordinaryLocalPanRemainsNonBlocking,
       rapidCancellationSettledCleanly:
         rapidSettled.activeMode === 'local' &&
         rapidSettled.readinessStatus === 'ready' &&
@@ -1280,10 +1846,15 @@ async function runSinglePolicyBenchmark(params: {
     const run: DualMapPolicyRunResult = {
       policy,
       initialLocalStartupMs,
+      initialLocalReadinessStatus: initialLocalState.readinessStatus,
+      initialLocalDiagnosticsAvailable: initialLocalCounters.diagnosticsAvailable,
+      initialLocalLoadedTiles: initialLocalCounters.loadedTiles,
+      initialLocalPendingTiles: initialLocalCounters.pendingTiles,
       initialLocalHeap,
       initialLocalWebGlGeometries: initialLocalCounters.geometries,
       initialLocalWebGlTextures: initialLocalCounters.textures,
       initialSwitchToRegionalMs,
+      initialRegionalReadinessStatus: initialRegionalState.readinessStatus,
       initialRegionalHeap,
       distantHandoff: {
         originUtm: destinations.originUtm,
@@ -1298,6 +1869,10 @@ async function runSinglePolicyBenchmark(params: {
         transitionMs: handoffMs,
         arrivalErrorMeters,
         readinessStatus: handoffState.readinessStatus,
+        diagnosticsAvailable: handoffCounters.diagnosticsAvailable,
+        loadedTiles: handoffCounters.loadedTiles,
+        pendingTiles: handoffCounters.pendingTiles,
+        failedTiles: handoffCounters.failedTiles,
         requestedTileIds,
         interveningTileIds,
         interveningTileCount: interveningTileIds.length,
@@ -1307,6 +1882,7 @@ async function runSinglePolicyBenchmark(params: {
         webGlGeometries: handoffCounters.geometries,
         webGlTextures: handoffCounters.textures,
       },
+      denseUrbanLifecycle,
       rapidToggleCancellation: {
         finalMode: rapidSettled.activeMode,
         finalStatus: rapidSettled.readinessStatus,
@@ -1414,7 +1990,10 @@ export function renderDualMapBenchmarkMarkdown(report: DualMapBenchmarkReport): 
     lines.push(`## Detailed Results — \`${r.policy}\``);
     lines.push('');
     lines.push(
-      `- **Distant destination handoff:** \`${r.distantHandoff.destinationTileId}\` (${r.distantHandoff.distanceMeters} m from origin), error ${r.distantHandoff.arrivalErrorMeters} m, requested ${r.distantHandoff.requestedTileIds.length} tiles, intervening tiles: ${r.distantHandoff.interveningTileCount}, post-arrival frame P95: ${r.distantHandoff.postArrivalFramePacing.p95Ms} ms.`
+      `- **Distant destination handoff:** \`${r.distantHandoff.destinationTileId}\` (${r.distantHandoff.distanceMeters} m from origin), status \`${r.distantHandoff.readinessStatus}\`, error ${r.distantHandoff.arrivalErrorMeters} m, loaded/pending tiles: ${formatMdNullable(r.distantHandoff.loadedTiles)}/${formatMdNullable(r.distantHandoff.pendingTiles)}, requested ${r.distantHandoff.requestedTileIds.length} tiles, intervening tiles: ${r.distantHandoff.interveningTileCount}, post-arrival frame P95: ${r.distantHandoff.postArrivalFramePacing.p95Ms} ms.`
+    );
+    lines.push(
+      `- **Dense urban regional-to-local lifecycle:** chunk \`${r.denseUrbanLifecycle.chunkKey}\` (${r.denseUrbanLifecycle.chunkFeatureCount} detail features) -> \`${r.denseUrbanLifecycle.destinationTileId}\`; regional urban zoom loaded ${r.denseUrbanLifecycle.urbanRegionalLoadedDetailChunks} detail chunk(s) (${r.denseUrbanLifecycle.urbanRegionalLoadedFeatures} features, post-GC ${formatMdNullable(r.denseUrbanLifecycle.urbanRegionalHeap.diagnosticPostGcJsHeapMiB, ' MiB')}); R→L ${r.denseUrbanLifecycle.regionalToLocalMs} ms (status \`${r.denseUrbanLifecycle.localReadinessStatus}\`, err ${r.denseUrbanLifecycle.localArrivalErrorMeters} m, loaded/pending ${formatMdNullable(r.denseUrbanLifecycle.localLoadedTiles)}/${formatMdNullable(r.denseUrbanLifecycle.localPendingTiles)}, intervening ${r.denseUrbanLifecycle.localInterveningTileIds.length}, regional disposed: ${r.denseUrbanLifecycle.outgoingRegionalDisposedInLocal}); ordinary local pan ${r.denseUrbanLifecycle.ordinaryPanDistanceMeters} m (overlay shown: ${r.denseUrbanLifecycle.ordinaryPanOverlayShown}, status \`${r.denseUrbanLifecycle.ordinaryPanReadinessAfter}\`); L→R ${r.denseUrbanLifecycle.localToRegionalMs} ms (local disposed: ${r.denseUrbanLifecycle.outgoingLocalDisposedInRegional}); post-zoom-out detail chunks remaining: ${r.denseUrbanLifecycle.postZoomOutDetailChunkCount} (post-GC ${formatMdNullable(r.denseUrbanLifecycle.postZoomOutRegionalHeap.diagnosticPostGcJsHeapMiB, ' MiB')}).`
     );
     lines.push(
       `- **Rapid toggle / cancellation:** final mode \`${r.rapidToggleCancellation.finalMode}\`, status \`${r.rapidToggleCancellation.finalStatus}\`, error ${r.rapidToggleCancellation.arrivalErrorMeters} m, cancelled transitions recorded: ${r.rapidToggleCancellation.cancelledHistoryEntries}, settled in ${r.rapidToggleCancellation.settleMs} ms.`
@@ -1427,12 +2006,12 @@ export function renderDualMapBenchmarkMarkdown(report: DualMapBenchmarkReport): 
     }
     lines.push('');
     lines.push(
-      '| Cycle | Dest Tile | L→R (ms) | R→L (ms) | Err (m) | Local Tiles Req | Transfer (KiB) | Reg Post-GC (MiB) | Local Post-GC (MiB) | WebGL Geom/Tex | Post-Local P95 (ms) |'
+      '| Cycle | Dest Tile | Readiness (R/L) | L→R (ms) | R→L (ms) | Err (m) | Local Tiles (Loaded/Pend) | Local Req | Transfer (KiB) | Reg Post-GC (MiB) | Local Post-GC (MiB) | WebGL Geom/Tex | Post-Local P95 (ms) |'
     );
-    lines.push('|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---:|');
+    lines.push('|---:|---|---|---:|---:|---:|---|---:|---:|---:|---:|---|---:|');
     for (const c of r.cycles) {
       lines.push(
-        `| ${c.cycleIndex} | \`${c.destinationTileId}\` | ${c.localToRegionalMs} | ${c.regionalToLocalMs} | ${c.arrivalErrorMeters} | ${c.localTileRequests} | ${(c.transferBytes / 1024).toFixed(1)} | ${formatMdNullable(c.regionalHeap.diagnosticPostGcJsHeapMiB)} | ${formatMdNullable(c.localHeap.diagnosticPostGcJsHeapMiB)} | ${formatMdNullable(c.localWebGlGeometries)}/${formatMdNullable(c.localWebGlTextures)} | ${c.postLocalFramePacing.p95Ms} |`
+        `| ${c.cycleIndex} | \`${c.destinationTileId}\` | ${c.regionalReadinessStatus}/${c.localReadinessStatus} | ${c.localToRegionalMs} | ${c.regionalToLocalMs} | ${c.arrivalErrorMeters} | ${formatMdNullable(c.localLoadedTiles)}/${formatMdNullable(c.localPendingTiles)} | ${c.localTileRequests} | ${(c.transferBytes / 1024).toFixed(1)} | ${formatMdNullable(c.regionalHeap.diagnosticPostGcJsHeapMiB)} | ${formatMdNullable(c.localHeap.diagnosticPostGcJsHeapMiB)} | ${formatMdNullable(c.localWebGlGeometries)}/${formatMdNullable(c.localWebGlTextures)} | ${c.postLocalFramePacing.p95Ms} |`
       );
     }
     lines.push('');
@@ -1480,6 +2059,14 @@ export async function runDualMapLifecycleBenchmark(
       metadata: TilePackMetadata;
       tiles: TileManifestEntry[];
     };
+
+    const regionalManifestResp = await fetch(`${server.baseUrl}/api/regional-map/manifest`);
+    if (!regionalManifestResp.ok) {
+      throw new Error(
+        `Failed to fetch regional vector map manifest from benchmark server: HTTP ${regionalManifestResp.status}`
+      );
+    }
+    const regionalManifest = (await regionalManifestResp.json()) as RegionalVectorMapManifest;
 
     const playwright = await import('playwright');
     const launchArgs = [
@@ -1530,6 +2117,7 @@ export async function runDualMapLifecycleBenchmark(
         viewportWidth: cli.viewportWidth,
         viewportHeight: cli.viewportHeight,
         manifest,
+        regionalManifest,
       });
       if (!detectedGpuRenderer && gpuRenderer) {
         detectedGpuRenderer = gpuRenderer;

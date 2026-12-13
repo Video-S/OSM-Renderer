@@ -23,18 +23,20 @@ Created [`src/world/dualMap/DualMapNavigationContract.ts`](../../src/world/dualM
 
 - **Exact coordinate handoff:** `utmToLocalWorldForOrigin` / `localWorldToUtmForOrigin` convert `EPSG:25832` UTM `(easting, northing)` ↔ Local 3D `(+X East, +Z South)` against any arbitrary local mosaic origin (`studyOriginEasting`, `studyOriginNorthing`).
 - **Dataset & coverage validation:** `createLocalMosaicCoverageDescriptor` and `validateDestinationCompatibility` explicitly verify both `snapshotId` and `sourceSha256`, tile grid bounds (`minTx..maxTx`, `minTy..maxTy`), and manifest empty-tile records before committing a destination.
-- **State machine (`DualMapWorkspaceCoordinator`):** Manages monotonic `transitionId`, active mode (`local` | `regional`), independent saved cameras, explicit destination entry (overriding local coordinates without losing saved local zoom/azimuth), rapid-toggle cancellation, stale callback rejection, and transition history.
-- **Opt-in warm payload cache (`DualMapBoundedWarmCache`):** Strictly bounded LRU cache of raw compressed `OSMTILE1` `ArrayBuffer` payloads (default `16` entries / `32 MiB`; zero GPU/Three.js/OpenLayers references) used only when `bounded_warm_cache` is explicitly selected.
+- **Destination-transition vs. continuous viewport-streaming separation:** `evaluateLocalTransitionReadinessStep` latches destination readiness once a destination is presented (`ready` or `valid_empty` with `>= 1` rendered frame). Subsequent ordinary local panning and zooming emit non-blocking `ContinuousViewportStreamingSnapshot` updates (`continuousStreaming`) and never re-open the full-screen destination overlay or regress `readinessStatus`.
+- **State machine (`DualMapWorkspaceCoordinator`):** Manages monotonic `transitionId`, active mode (`local` | `regional`), independent saved cameras, explicit destination entry (overriding local coordinates without losing saved local zoom/azimuth), first-class `'snapshot_mismatch'` status with `rollbackLocalCamera` on rejected/cancelled destination entries, rapid-toggle cancellation, stale callback rejection, and transition history.
+- **Opt-in warm payload cache (`DualMapBoundedWarmCache`):** Strictly bounded LRU cache of raw compressed `OSMTILE1` `ArrayBuffer` payloads (default `16` entries / `32 MiB`; zero GPU/Three.js/OpenLayers references) used only when `bounded_warm_cache` is explicitly selected (`?transitionPolicy=bounded_warm_cache`).
 - **Simulation readiness boundary (`DualMapSimulationReadinessBoundary`):** Pure boundary decoupling geographic readiness (`ready` / `valid_empty`) from future authoritative colony simulation readiness so geographic geometry alone never grants gameplay interaction readiness, and map mode switches never advance, reset, or duplicate simulated state.
 
-### 1.3 Integrated Dual-Map Workspace & Cleanup Hardening (WP3–WP4)
+### 1.3 Integrated Dual-Map Workspace & Cleanup Hardening (WP3–WP4 + Correction Pass)
 
-- **`src/App.tsx` (`DualMapWorkspaceShell`):** Mounts strictly one renderer at a time (`Local3DViewerApp` WebGL `<Canvas>` OR lazy-loaded `RegionalVectorMapView` OpenLayers Canvas2D). Keyed remounting per destination transition guarantees clean teardown of outgoing GPU/worker/DOM resources before activating the incoming view. Supports `M` keyboard toggle (suppressed inside inputs) and preserves all standalone diagnostic/benchmark URLs (`?view=regional-map`, `?view=local-standalone`, `?benchmark=1`, `?fixture=...`, `?m1a=1`, `?streamingMode=hierarchical`).
-- **`src/app/App.tsx`:** Defaults to `local_single_resolution` (`1,024 m`, `minZoom = 0.25x`, `localCommitGpuPrepEnabled = false`) when `dualMapIntegrated = true`, adds top-right `Regional Map (M)` switcher, evaluates deterministic coverage-based readiness (`ready`, `valid_empty`, `outside_coverage`, `snapshot_mismatch`, `failed`, `cancelled`) with Retry / Return / Cancel overlays, exposes `getWebGlMemoryInfo()` on `window.__M21_LAB__`, and disposes `TileStreamManager` + clears scene/renderer refs on unmount.
+- **`src/App.tsx` (`DualMapWorkspaceShell`):** Mounts strictly one renderer at a time (`Local3DViewerApp` WebGL `<Canvas>` OR lazy-loaded `RegionalVectorMapView` OpenLayers Canvas2D). Keyed remounting per destination transition guarantees clean teardown of outgoing GPU/worker/DOM resources before activating the incoming view. Supports `M` keyboard toggle (suppressed inside inputs), `?transitionPolicy=full_release|bounded_warm_cache` (`full_release` default), and preserves all standalone diagnostic/benchmark URLs (`?view=regional-map`, `?view=local-standalone`, `?benchmark=1`, `?fixture=...`, `?m1a=1`, `?streamingMode=hierarchical`).
+- **`src/app/App.tsx`:** Defaults to `local_single_resolution` (`1,024 m`, `minZoom = 0.25x`, `localCommitGpuPrepEnabled = false`) when `dualMapIntegrated = true`, adds top-right `Regional Map (M)` switcher, separates blocking destination-transition readiness (`ready`, `valid_empty`, `outside_coverage`, `snapshot_mismatch`, `failed`, `cancelled`) from non-blocking post-arrival continuous tile streaming (`onContinuousStreamingChange`), omits Retry on non-retryable `'snapshot_mismatch'`/`'outside_coverage'` states, exposes `getWebGlMemoryInfo()` and `getTileStreamDiagnostics()` on `window.__M21_LAB__`, and disposes `TileStreamManager` + clears scene/renderer refs on unmount.
 - **`src/components/regionalMap/RegionalVectorMapView.tsx`:** Integrates dual-map switcher (`Local 3D` and `Enter Local 3D View Here`), camera restoration, and hardened unmount cleanup (`map.setTarget(undefined)` before `map.dispose()` plus `RegionalLayerLifecycle.dispose()`).
 - **`src/scene/CameraController.tsx`:** Freezes frame-0 mount pose/frustum (`initialMountSpecRef`) so distant destination handoffs start directly at the target tile on frame 0 with zero intervening origin-tile downloads—and so subsequent sidebar resizes never overwrite interactive camera pan/rotate/zoom.
 - **`src/world/tiling/TileStreamManager.ts`:** Aborts in-flight manifest fetches on `dispose()`, clears `onDiagnosticsChange` and `manifestPayload` on `dispose()`, exposes `evaluateViewportReadiness()`, and supports opt-in `warmPayloadCache`.
 - **`src/world/regionalMap/RegionalLayerLifecycle.ts`:** Fixed abort-and-immediate-revisit race condition while preserving strict `maxConcurrentChunkLoads` concurrency enforcement via dedicated `activeFetchCount` tracking.
+- **`benchmarks/dualMapLifecycleRunner.ts`:** Uses `window.__M21_LAB__.getTileStreamDiagnostics()` via `parseLocalStreamingDiagnosticsSnapshot` (missing/malformed diagnostics remain `null` with `diagnosticsAvailable: false`, never coerced to `0`), requires geographic readiness (`isTransitionGeographicallyReady`) on every benchmark transition, adds a **Dense Urban Regional-to-Local Lifecycle** scenario (`selectDenseUrbanDestination`) verifying dense `buildings_detail` chunk load, outgoing Regional 2D disposal, ordinary non-blocking local pan (`MutationObserver` confirming `dual-map-transition-overlay` never opens), outgoing Local 3D disposal, and post-zoom-out inactive detail chunk release to `0`.
 
 ---
 
@@ -46,13 +48,13 @@ Created [`src/world/dualMap/DualMapNavigationContract.ts`](../../src/world/dualM
 |---|---|---:|---|
 | Lockfile cross-platform check | `npm run verify:lockfile` | `0` | **PASS** (`lockfileVersion=3`, `7` optional parents, `69` optional entries, `11/11` `win32-x64` & `linux-x64` native checks passed) |
 | Clean Linux install | `npm ci --no-audit --no-fund` | `0` | **PASS** (`324` packages installed cleanly on Linux x64) |
-| TKT-044 unit & lifecycle suite | `npx tsx --test src/world/DualMapNavigationAndLifecycle.test.ts` | `0` | **PASS** (`13/13` passed) |
+| TKT-044 unit & lifecycle suite | `npx tsx --test src/world/DualMapNavigationAndLifecycle.test.ts` | `0` | **PASS** (`17/17` passed, including destination-vs-streaming separation, snapshot-mismatch rollback, non-zero-coercing benchmark diagnostics, readiness gating, and dense urban target selection) |
 | Workspace UI & Search E2E | `npx tsx --test src/world/WorkspaceUiAndSearch.test.ts` | `0` | **PASS** (`3/3` passed, including integrated Local 3D `0.25x` clamp & reload/rotate/search E2E) |
 | Regional Vector Map suite | `npx tsx --test src/world/RegionalVectorMap.test.ts` | `0` | **PASS** (`18/18` passed, confirming concurrency & abort-revisit parity) |
-| Full repository test suite | `npm test` | `1` | `573` total: **`561` passed**, **`9` failed** (all 9 are pre-existing legacy road/railway topology/geometry tests untouched by TKT-044: `ElevationAndZIndex.test.ts` [1], `JunctionAndTopology.test.ts` [4], `PlanarAndRoadSpatialIndex.test.ts` [1], `RailwayNetworkTopology.test.ts` [1], `RoadNetworkTopology.test.ts` [2]), **`3` skipped** (`337.6 s`). **Zero** TKT-042/043/044/workspace/tiling/streaming regressions. |
+| Full repository test suite | `npm test` | `1` | `577` total: **`565` passed**, **`9` failed** (all 9 are pre-existing legacy road/railway topology/geometry tests untouched by TKT-044: `ElevationAndZIndex.test.ts` [1], `JunctionAndTopology.test.ts` [4], `PlanarAndRoadSpatialIndex.test.ts` [1], `RailwayNetworkTopology.test.ts` [1], `RoadNetworkTopology.test.ts` [2]), **`3` skipped** (`326.3 s`). **Zero** TKT-042/043/044/workspace/tiling/streaming regressions. |
 | TypeScript check | `npm run lint` (`tsc --noEmit`) | `0` | **PASS** (`0` errors) |
 | Production build | `npm run build` | `0` | **PASS** |
-| API documentation | `npm run docs:api` | `0` | **PASS** (`0` errors, `5` pre-existing warnings) |
+| API documentation | `npm run docs:api` | `0` | **PASS** (`0` errors) |
 
 ---
 
@@ -64,13 +66,14 @@ Executed air-gapped in headless Chromium with **SwiftShader software WebGL** (`1
 npx tsx benchmarks/dualMapLifecycleRunner.ts --synthetic --cycles 4
 ```
 
-| Policy | Validation | Init Local (ms) | Median L→R (ms) | Median R→L (ms) | Distant Handoff (ms) | Arrival Err (m) | Intervening Tiles | Peak Post-GC JS Heap (MiB) | Steady-State Local Drift (MiB) | Avg Cycle Transfer (KiB) | WebGL Geom/Tex (Cycles 1–4) |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| `full_release` (default) | **PASS (8/8)** | `3,948.22` | `1,341.54` | `1,864.70` | `2,151.70` (`tx_342_ty_5657`, `3,620.4 m`) | `0` | `0` | `88.72` | `+0.62` | `46.0` | `37/1`, `37/1`, `37/1`, `37/1` |
-| `bounded_warm_cache` (opt-in) | **PASS (8/8)** | `3,674.07` | `1,445.31` | `1,767.69` (`-5.2%`) | `1,801.29` | `0` | `0` | `88.78` | `+0.71` | `10.6` (`-77.0%`) | `37/1`, `37/1`, `37/1`, `37/1` |
+| Policy | Validation | Init Local (ms) | Median L→R (ms) | Median R→L (ms) | Distant Handoff (ms) | Local Tiles (Loaded/Pend) | Intervening Tiles | Dense Urban Pan Overlay | Post-Zoom-Out Detail Chunks | Peak Post-GC JS Heap (MiB) | Steady-State Local Drift (MiB) | Avg Cycle Transfer (KiB) |
+|---|---|---:|---:|---:|---:|---|---:|---|---:|---:|---:|---:|
+| `full_release` (default) | **PASS (12/12)** | `6,451.09` | `1,256.21` | `2,321.18` | `2,332.59` (`tx_342_ty_5657`, `3,620.4 m`, `0 m` err) | `9/0` (`4/0` dense urban) | `0` | `false` (`1,086.1 m` pan, status `ready`) | `0` | `89.43` | `+1.71` | `45.5` |
+| `bounded_warm_cache` (opt-in) | **PASS (12/12)** | `3,714.70` | `1,164.12` | `1,898.94` (`-18.2%`) | `2,233.02` (`0 m` err) | `9/0` (`4/0` dense urban) | `0` | `false` (`1,086.1 m` pan, status `ready`) | `0` | `89.48` | `+1.69` | `10.1` (`-77.8%`) |
 
-- **All 8 validation checks PASSED for both policies:** `singleRendererMountedEveryStep`, `zeroExternalNetworkRequests`, `zeroPageOrConsoleErrors`, `distantDestinationAccurate`, `zeroInterveningTilesOnDistantHandoff`, `rapidCancellationSettledCleanly` (`3` cancelled transitions, `0 m` final error), `zeroPendingTilesAfterSettledCycles`, and `localCameraRestoredOnOrdinaryReturn`.
-- **Important caveat:** Synthetic payloads are tiny (`46.0 KiB` per cycle) and rendered on SwiftShader software WebGL (`216–331 ms` post-arrival frame P95). Real-Twente `OSMTILE1` tiles and hardware GPU uploads will exhibit very different transfer/decode/upload ratios; transition policy selection must be validated on the owner's real-Twente dataset and RTX 4060 Ti.
+- **All 12 validation checks PASSED for both policies:** `singleRendererMountedEveryStep`, `localDiagnosticsAvailableEveryStep`, `allTransitionsGeographicallyReady`, `zeroExternalNetworkRequests`, `zeroPageOrConsoleErrors`, `distantDestinationAccurate`, `zeroInterveningTilesOnDistantHandoff`, `denseUrbanLifecycleAndInactiveCleanup`, `ordinaryLocalPanRemainsNonBlocking`, `rapidCancellationSettledCleanly` (`2` cancelled transitions, `0 m` final error), `zeroPendingTilesAfterSettledCycles`, and `localCameraRestoredOnOrdinaryReturn`.
+- **Dense urban regional-to-local lifecycle (synthetic chunk `85:1414`, `94` detail features → `tx_341_ty_5658`):** Regional urban zoom loaded `1` detail chunk (`136` features); R→L arrived at `0 m` error with `4/0` loaded/pending local tiles, `0` intervening tiles, and outgoing Regional 2D disposed; ordinary `1,086.1 m` local pan kept `dual-map-transition-overlay` hidden (`false`) and `readinessStatus === 'ready'`; L→R disposed Local 3D (`__M21_LAB__` undefined, `1` canvas); zooming out to `48 m/px` + flush left `0` detail chunks resident.
+- **Important caveat:** Synthetic payloads are tiny (`45.5 KiB` per cycle) and rendered on SwiftShader software WebGL. Real-Twente `OSMTILE1` tiles and dense urban building chunks must be re-verified on the owner's hardware with the updated 12-check benchmark.
 
 ---
 
@@ -102,16 +105,26 @@ $env:OVERIJSSEL_REGIONAL_VECTOR_MAP_PATH="data/osm/regional-vector-map/twente-fu
 npm run dev
 ```
 
-Suggested manual checks at `http://localhost:3000/`:
+Suggested manual checks at `http://localhost:3000/` (and opt-in `http://localhost:3000/?transitionPolicy=bounded_warm_cache`):
 - Verify Local 3D boots in bounded `local_single_resolution` (`0.25x` minZoom).
+- Pan and zoom continuously across multiple tile boundaries in Local 3D and verify that the full-screen destination loading overlay **never** reappears during ordinary navigation.
 - Switch Local ↔ Regional using both the top-right button and the `M` key; verify each view restores its own camera pose on ordinary return.
-- In Regional 2D, pan/zoom to a distant town (e.g., Almelo, Enschede, Rijssen), click a location/feature, and select **Enter Local 3D View Here**; verify direct arrival at the chosen coordinates with no origin detour.
-- Test clicking an out-of-coverage point outside the local mosaic grid and verify explicit error/return UI.
+- In Regional 2D, zoom into a dense urban center (e.g., Enschede or Hengelo) so `buildings_detail` loads, select a location/feature, and click **Enter Local 3D View Here**; verify direct arrival with explicit transition overlay while loading, no origin detour, and non-blocking panning after arrival.
+- Test clicking an out-of-coverage point outside the local mosaic grid and verify explicit error/return UI (without poisoning subsequent ordinary returns to Local 3D).
 - Verify standalone entry points still open cleanly: `/?view=regional-map`, `/?view=local-standalone`, `/?streamingMode=hierarchical`.
 
-### 5.3 Reproducible Real-Twente Dual-Map Lifecycle Benchmark (`full_release` vs. `bounded_warm_cache`)
+### 5.3 Reproducible Real-Twente Dual-Map Lifecycle Benchmark (`full_release` Default & Optional Comparison)
+
+Default policy verification (recommended):
 
 ```powershell
 Remove-Item Env:OVERIJSSEL_HIERARCHICAL_MOSAIC_PATH -ErrorAction SilentlyContinue
-npm run bench:dual-map -- --mosaic "data/osm/twente-full-1024m-foliage-fix/mosaic.json" --vector-pack "data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite" --policy both --cycles 6 --viewport 1920x1080 --output-json "benchmarks/results/owner-tkt044-dual-map.json" --output-md "benchmarks/results/owner-tkt044-dual-map.md"
+npm run bench:dual-map -- --mosaic "data/osm/twente-full-1024m-foliage-fix/mosaic.json" --vector-pack "data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite" --policy full_release --cycles 6 --viewport 1920x1080 --output-json "benchmarks/results/owner-tkt044-correction-full-release.json" --output-md "benchmarks/results/owner-tkt044-correction-full-release.md"
+```
+
+Optional A/B comparison (`full_release` vs. `bounded_warm_cache`):
+
+```powershell
+Remove-Item Env:OVERIJSSEL_HIERARCHICAL_MOSAIC_PATH -ErrorAction SilentlyContinue
+npm run bench:dual-map -- --mosaic "data/osm/twente-full-1024m-foliage-fix/mosaic.json" --vector-pack "data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite" --policy both --cycles 6 --viewport 1920x1080 --output-json "benchmarks/results/owner-tkt044-correction-both.json" --output-md "benchmarks/results/owner-tkt044-correction-both.md"
 ```

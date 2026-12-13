@@ -37,8 +37,159 @@ export type DualMapReadinessStatus =
   | 'ready'
   | 'valid_empty'
   | 'outside_coverage'
+  | 'snapshot_mismatch'
   | 'failed'
   | 'cancelled';
+
+/**
+ * Ongoing non-blocking viewport streaming state AFTER a destination transition has
+ * already been presented to the user. Ordinary local panning/zooming updates this
+ * telemetry without reopening the blocking destination-transition overlay or regressing
+ * the transition's settled geographic readiness.
+ */
+export type ContinuousViewportStreamingStatus =
+  | 'idle'
+  | 'ready'
+  | 'streaming'
+  | 'valid_empty'
+  | 'outside_coverage'
+  | 'degraded';
+
+export interface ContinuousViewportStreamingSnapshot {
+  status: ContinuousViewportStreamingStatus;
+  requiredTileCount: number;
+  loadedVisibleTileCount: number;
+  emptyVisibleTileCount: number;
+  pendingVisibleTileCount: number;
+  failedVisibleTileCount: number;
+  errorMessage: string | null;
+}
+
+export interface LocalViewportCoverageSummaryInput {
+  status: 'idle' | 'loading' | 'ready' | 'valid_empty' | 'outside_coverage' | 'failed';
+  requiredTileCount: number;
+  loadedVisibleTileCount: number;
+  visibleNonEmptyTileCount: number;
+  visibleEmptyTileCount: number;
+  pendingVisibleTileCount: number;
+  failedVisibleTileCount: number;
+  lastError: string | null;
+}
+
+export interface LocalTransitionReadinessDecision {
+  /** Latched true once the destination has been presented (`ready` or `valid_empty` with >= 1 rendered frame). */
+  transitionSettled: boolean;
+  /** Destination-transition status to emit while transition is unsettled (or at the moment of settlement); null during continuous post-arrival streaming. */
+  transitionStatusToReport: DualMapReadinessStatus | null;
+  /** True only while an actual unsettled destination transition requires a blocking overlay. */
+  showBlockingDestinationOverlay: boolean;
+  /** Non-blocking continuous viewport streaming state for diagnostics / post-arrival telemetry. */
+  continuousStreaming: ContinuousViewportStreamingSnapshot;
+}
+
+/**
+ * Pure policy separating destination-transition readiness from continuous local
+ * viewport-streaming readiness (TKT-044 correction pass).
+ *
+ * - Before a destination is presented (`transitionAlreadySettled === false`),
+ *   loading, failure, out-of-coverage, and presentation-frame gates drive the
+ *   explicit destination transition lifecycle and blocking overlay.
+ * - Once presented (`transitionAlreadySettled === true`), ordinary local panning
+ *   and zooming NEVER re-triggers the blocking destination loading overlay or
+ *   regresses destination transition readiness back to `'loading'`.
+ */
+export function evaluateLocalTransitionReadinessStep(params: {
+  transitionAlreadySettled: boolean;
+  viewportSummary: LocalViewportCoverageSummaryInput;
+  framesRendered: number;
+}): LocalTransitionReadinessDecision {
+  const { transitionAlreadySettled, viewportSummary: summary, framesRendered } = params;
+
+  const continuousStatus: ContinuousViewportStreamingStatus =
+    summary.status === 'loading'
+      ? 'streaming'
+      : summary.status === 'failed'
+        ? 'degraded'
+        : summary.status;
+
+  const continuousStreaming: ContinuousViewportStreamingSnapshot = {
+    status: continuousStatus,
+    requiredTileCount: summary.requiredTileCount,
+    loadedVisibleTileCount: summary.loadedVisibleTileCount,
+    emptyVisibleTileCount: summary.visibleEmptyTileCount,
+    pendingVisibleTileCount: summary.pendingVisibleTileCount,
+    failedVisibleTileCount: summary.failedVisibleTileCount,
+    errorMessage: summary.lastError,
+  };
+
+  if (transitionAlreadySettled) {
+    return {
+      transitionSettled: true,
+      transitionStatusToReport: null,
+      showBlockingDestinationOverlay: false,
+      continuousStreaming,
+    };
+  }
+
+  if (summary.status === 'failed') {
+    return {
+      transitionSettled: false,
+      transitionStatusToReport: 'failed',
+      showBlockingDestinationOverlay: true,
+      continuousStreaming,
+    };
+  }
+
+  if (summary.status === 'outside_coverage') {
+    return {
+      transitionSettled: false,
+      transitionStatusToReport: 'outside_coverage',
+      showBlockingDestinationOverlay: true,
+      continuousStreaming,
+    };
+  }
+
+  if (summary.status === 'valid_empty') {
+    if (framesRendered >= 1) {
+      return {
+        transitionSettled: true,
+        transitionStatusToReport: 'valid_empty',
+        showBlockingDestinationOverlay: false,
+        continuousStreaming,
+      };
+    }
+    return {
+      transitionSettled: false,
+      transitionStatusToReport: 'loading',
+      showBlockingDestinationOverlay: true,
+      continuousStreaming,
+    };
+  }
+
+  if (summary.status === 'ready') {
+    if (framesRendered >= 1) {
+      return {
+        transitionSettled: true,
+        transitionStatusToReport: 'ready',
+        showBlockingDestinationOverlay: false,
+        continuousStreaming,
+      };
+    }
+    return {
+      transitionSettled: false,
+      transitionStatusToReport: 'loading',
+      showBlockingDestinationOverlay: true,
+      continuousStreaming,
+    };
+  }
+
+  return {
+    transitionSettled: false,
+    transitionStatusToReport: 'loading',
+    showBlockingDestinationOverlay: true,
+    continuousStreaming,
+  };
+}
 
 /**
  * Serializable camera state for the Local 3D renderer.
@@ -135,6 +286,7 @@ export interface DualMapWorkspaceState {
   readinessStatus: DualMapReadinessStatus;
   readinessMessage: string | null;
   readinessDetail: DualMapReadinessDetail | null;
+  continuousStreaming: ContinuousViewportStreamingSnapshot | null;
   savedLocalCamera: LocalCameraSnapshot | null;
   savedRegionalCamera: RegionalCameraSnapshot | null;
   activeDestinationRequest: DualMapDestinationRequest | null;
@@ -622,6 +774,7 @@ export class DualMapWorkspaceCoordinator {
   private readonly onStateChange?: (state: DualMapWorkspaceState) => void;
   private state: DualMapWorkspaceState;
   private requestIdCounter = 0;
+  private rollbackLocalCamera: LocalCameraSnapshot | null = null;
 
   constructor(options?: DualMapWorkspaceCoordinatorOptions) {
     this.nowFn = options?.nowFn ?? (() => Date.now());
@@ -637,6 +790,7 @@ export class DualMapWorkspaceCoordinator {
           ? 'Initializing local 3D view...'
           : 'Initializing regional vector map...',
       readinessDetail: null,
+      continuousStreaming: null,
       savedLocalCamera: options?.initialLocalCamera ? { ...options.initialLocalCamera } : null,
       savedRegionalCamera: options?.initialRegionalCamera
         ? {
@@ -678,6 +832,9 @@ export class DualMapWorkspaceCoordinator {
         : null,
       readinessDetail: this.state.readinessDetail
         ? { ...this.state.readinessDetail }
+        : null,
+      continuousStreaming: this.state.continuousStreaming
+        ? { ...this.state.continuousStreaming }
         : null,
       simulationBoundary: { ...this.state.simulationBoundary },
       transitionHistory: this.state.transitionHistory.map((item) => ({ ...item })),
@@ -781,7 +938,12 @@ export class DualMapWorkspaceCoordinator {
       this.saveRegionalCamera(options.outgoingRegionalCamera);
     }
 
-    if (targetMode === this.state.activeMode && this.state.readinessStatus !== 'failed') {
+    if (
+      targetMode === this.state.activeMode &&
+      this.state.readinessStatus !== 'failed' &&
+      this.state.readinessStatus !== 'snapshot_mismatch' &&
+      this.state.readinessStatus !== 'outside_coverage'
+    ) {
       return { transitionId: this.state.transitionId, changed: false };
     }
 
@@ -822,6 +984,7 @@ export class DualMapWorkspaceCoordinator {
           ? 'Restoring local 3D view...'
           : 'Loading regional vector map...',
       readinessDetail: null,
+      continuousStreaming: null,
       activeDestinationRequest:
         targetMode === 'local' && this.state.savedLocalCamera
           ? {
@@ -877,8 +1040,13 @@ export class DualMapWorkspaceCoordinator {
     const nextTransitionId = this.state.transitionId + 1;
     const request = buildDestinationRequestFromHandoff(++this.requestIdCounter, handoff, now);
 
-    // Preserve local viewing preferences (zoom, azimuth, tilt) while overriding target coordinates
+    // Preserve local viewing preferences (zoom, azimuth, tilt) while overriding target coordinates.
+    // Retain a rollback copy so rejected (`snapshot_mismatch` / `outside_coverage`) or cancelled
+    // destination requests never poison subsequent ordinary returns to Local 3D.
     const prevLocal = this.state.savedLocalCamera;
+    if (this.rollbackLocalCamera === null) {
+      this.rollbackLocalCamera = prevLocal ? { ...prevLocal } : null;
+    }
     const nextLocalCamera: LocalCameraSnapshot = {
       projectionId: EPSG_25832_CODE,
       utmEasting: handoff.utmEasting,
@@ -910,6 +1078,7 @@ export class DualMapWorkspaceCoordinator {
       readinessStatus: 'loading',
       readinessMessage: `Loading local 3D terrain at ${request.label}...`,
       readinessDetail: null,
+      continuousStreaming: null,
       savedLocalCamera: nextLocalCamera,
       activeDestinationRequest: request,
       simulationBoundary: {
@@ -951,6 +1120,13 @@ export class DualMapWorkspaceCoordinator {
       destinationLabel: returnToRegional ? 'Cancelled — Returned to Regional Map' : 'Cancelled',
     };
 
+    const restoredSavedLocal =
+      this.state.activeDestinationRequest?.kind === 'enter_destination' &&
+      this.rollbackLocalCamera !== null
+        ? { ...this.rollbackLocalCamera }
+        : this.state.savedLocalCamera;
+    this.rollbackLocalCamera = null;
+
     this.state = {
       ...this.state,
       activeMode: toMode,
@@ -960,6 +1136,8 @@ export class DualMapWorkspaceCoordinator {
         ? 'Returning to regional vector map...'
         : 'Destination transition cancelled.',
       readinessDetail: null,
+      continuousStreaming: null,
+      savedLocalCamera: restoredSavedLocal,
       activeDestinationRequest: null,
       simulationBoundary: {
         ...this.state.simulationBoundary,
@@ -974,9 +1152,43 @@ export class DualMapWorkspaceCoordinator {
   }
 
   /**
-   * Reports geographic readiness for a specific transition token.
+   * Reports non-blocking continuous local viewport-streaming telemetry for the active
+   * transition without changing `readinessStatus`, `transitionHistory`, or `simulationBoundary`.
+   */
+  reportContinuousStreaming(
+    transitionId: number,
+    snapshot: ContinuousViewportStreamingSnapshot
+  ): boolean {
+    if (transitionId !== this.state.transitionId) {
+      return false;
+    }
+    const prev = this.state.continuousStreaming;
+    if (
+      prev &&
+      prev.status === snapshot.status &&
+      prev.requiredTileCount === snapshot.requiredTileCount &&
+      prev.loadedVisibleTileCount === snapshot.loadedVisibleTileCount &&
+      prev.emptyVisibleTileCount === snapshot.emptyVisibleTileCount &&
+      prev.pendingVisibleTileCount === snapshot.pendingVisibleTileCount &&
+      prev.failedVisibleTileCount === snapshot.failedVisibleTileCount &&
+      prev.errorMessage === snapshot.errorMessage
+    ) {
+      return false;
+    }
+    this.state = {
+      ...this.state,
+      continuousStreaming: { ...snapshot },
+    };
+    return true;
+  }
+
+  /**
+   * Reports destination-transition geographic readiness for a specific transition token.
    * Obsolete completions (`transitionId !== active`) are strictly rejected so
    * stale async callbacks can never overwrite or corrupt a newer view session.
+   * Once a transition has already settled as geographically presented (`ready` or
+   * `valid_empty`), ordinary post-arrival streaming updates cannot regress it back to
+   * `'loading'` or error states; use `reportContinuousStreaming` for ongoing telemetry.
    */
   reportReadiness(
     transitionId: number,
@@ -989,11 +1201,17 @@ export class DualMapWorkspaceCoordinator {
     if (transitionId !== this.state.transitionId) {
       return false;
     }
+    const alreadyPresented =
+      this.state.readinessStatus === 'ready' || this.state.readinessStatus === 'valid_empty';
+    if (alreadyPresented) {
+      return false;
+    }
     const now = this.nowFn();
     const isTerminal =
       status === 'ready' ||
       status === 'valid_empty' ||
       status === 'outside_coverage' ||
+      status === 'snapshot_mismatch' ||
       status === 'failed' ||
       status === 'cancelled';
     const geographyReady = status === 'ready' || status === 'valid_empty';
@@ -1008,6 +1226,21 @@ export class DualMapWorkspaceCoordinator {
         : item
     );
 
+    const isRejectedDestination =
+      status === 'snapshot_mismatch' || status === 'outside_coverage';
+    let nextSavedLocalCamera = this.state.savedLocalCamera;
+    if (geographyReady) {
+      this.rollbackLocalCamera = null;
+    } else if (
+      isRejectedDestination &&
+      this.state.activeDestinationRequest?.kind === 'enter_destination'
+    ) {
+      nextSavedLocalCamera = this.rollbackLocalCamera
+        ? { ...this.rollbackLocalCamera }
+        : null;
+      this.rollbackLocalCamera = null;
+    }
+
     this.state = {
       ...this.state,
       readinessStatus: status,
@@ -1019,6 +1252,7 @@ export class DualMapWorkspaceCoordinator {
             : this.state.readinessMessage,
       readinessDetail:
         options?.detail !== undefined ? options.detail : this.state.readinessDetail,
+      savedLocalCamera: nextSavedLocalCamera,
       lastCommittedDestination:
         geographyReady && this.state.activeDestinationRequest
           ? { ...this.state.activeDestinationRequest }

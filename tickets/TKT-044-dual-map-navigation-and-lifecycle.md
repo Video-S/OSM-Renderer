@@ -48,13 +48,13 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 
 ## Verification
 
-- **Status:** `in_progress` — WP0–WP6 implemented and verified in Linux x64 sandbox (synthetic data + SwiftShader WebGL); **open owner gates**: Windows x64 `npm ci`, real-Twente hardware benchmark (`npm run bench:dual-map`), interactive visual/UX acceptance, and transition policy sign-off (`full_release` default vs. opt-in `bounded_warm_cache`).
-- **Sandbox checks (2026-12-13):**
+- **Status:** `in_progress` — WP0–WP6 and final correction pass implemented and verified in Linux x64 sandbox (synthetic data + SwiftShader WebGL); **open owner gates**: owner re-verification of non-blocking ordinary local panning, updated 12-check real-Twente hardware benchmark (`npm run bench:dual-map`, `full_release` retained as default), and final closure sign-off.
+- **Sandbox checks (2026-12-13, post-correction pass):**
   - `npm run verify:lockfile`: PASS (`lockfileVersion=3`, `7` optional parents, `69` optional entries, `11/11` `win32-x64` & `linux-x64` native checks); clean Linux x64 `npm ci --no-audit --no-fund`: PASS (`324` packages); `npm audit`: same 6 baseline advisories (not an independent security audit).
-  - `npx tsx --test src/world/DualMapNavigationAndLifecycle.test.ts`: PASS (`13/13`).
+  - `npx tsx --test src/world/DualMapNavigationAndLifecycle.test.ts`: PASS (`17/17`, covering destination-vs-streaming readiness separation, `'snapshot_mismatch'` rollback, non-zero-coercing benchmark diagnostics, geographic readiness gating, and dense urban target selection).
   - `npx tsx --test src/world/WorkspaceUiAndSearch.test.ts`: PASS (`3/3`).
   - `npx tsx --test src/world/RegionalVectorMap.test.ts`: PASS (`18/18`).
-  - `npm test`: `573` total (`561` passed, `9` pre-existing unrelated road/railway topology/geometry failures, `3` skipped); `0` TKT-042/043/044/workspace/tiling/streaming regressions.
-  - `npx tsx benchmarks/dualMapLifecycleRunner.ts --synthetic --cycles 4` (SwiftShader software WebGL, `1280×720`, ephemeral synthetic datasets): BOTH `full_release` and `bounded_warm_cache` PASSED `8/8` validation checks (`0 m` arrival error, `0` intervening tiles, WebGL Geom/Tex steady `37/1`, `0` external requests, `0` console/page errors; full metrics & measurement caveats in [`docs/reports/tkt044-dual-map-navigation-and-lifecycle.md`](../docs/reports/tkt044-dual-map-navigation-and-lifecycle.md)).
+  - `npm test`: `577` total (`565` passed, `9` pre-existing unrelated road/railway topology/geometry failures, `3` skipped); `0` TKT-042/043/044/workspace/tiling/streaming regressions.
+  - `npx tsx benchmarks/dualMapLifecycleRunner.ts --synthetic --cycles 4` (SwiftShader software WebGL, `1280×720`, ephemeral synthetic datasets): BOTH `full_release` and `bounded_warm_cache` PASSED `12/12` validation checks (`getTileStreamDiagnostics()` verified non-null `9/0` loaded/pending tiles on cycles and `4/0` on dense urban, `0 m` arrival error, `0` intervening tiles, ordinary `1,086.1 m` local pan kept transition overlay hidden, dense urban outgoing disposal & post-zoom-out `0` detail chunks verified, `0` external requests, `0` console/page errors; full metrics & caveats in [`docs/reports/tkt044-dual-map-navigation-and-lifecycle.md`](../docs/reports/tkt044-dual-map-navigation-and-lifecycle.md)).
   - `npm run lint` (`tsc --noEmit`), `npm run build`, and `npm run docs:api`: PASS (`0` errors).
 

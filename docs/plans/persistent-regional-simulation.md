@@ -4,6 +4,8 @@
 **Status:** Deferred design proposal; not implemented or scheduled.  
 **Context:** The original downstream goal is a large-scale, Atom Zombie Smasher-inspired game using real-world geography. The current product remains the map renderer and navigation system.
 
+> **Historical proposal — update 2026-12-13:** See [the current design discussion, section 16](./colony-sim-design-discussion.md#16-observer-independent-a-life-and-world-builder-boundaries--2026-12-13) for the owner's revised observer-independent A-Life direction. Simulation fidelity may vary with causal requirements, but camera/view activity cannot determine authoritative outcomes. The earlier Atom Zombie Smasher framing and candidate fidelity levels below are retained for historical context, not an approved implementation plan.
+
 ## Intent
 
 Agents and events should be able to exist, move and interact anywhere in the supported geographic region, even when the client has no rendering tiles loaded there. For example, an infection could spread in Enschede while a player defends Hengelo; a horde could form, travel through the road network and arrive later without having been rendered along the way.

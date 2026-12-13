@@ -8,4 +8,4 @@
 
 > `const` **DEFAULT\_INITIAL\_ZOOM**: `0.85` = `0.85`
 
-Defined in: scene/CameraController.tsx:62
+Defined in: scene/CameraController.tsx:73

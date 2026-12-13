@@ -22,7 +22,7 @@ Defined in: scene/CameraController.tsx:30
 
 > `optional` **controlsEnabled?**: `boolean`
 
-Defined in: scene/CameraController.tsx:55
+Defined in: scene/CameraController.tsx:66
 
 ***
 
@@ -111,6 +111,26 @@ Defined in: scene/CameraController.tsx:37
 ###### zoom
 
 `number`
+
+#### Returns
+
+`void`
+
+***
+
+### onRegisterCameraPoseReader?
+
+> `optional` **onRegisterCameraPoseReader?**: (`reader`) => `void`
+
+Defined in: scene/CameraController.tsx:56
+
+Zero-overhead synchronous camera pose reader used on mode switch (TKT-044).
+
+#### Parameters
+
+##### reader
+
+() => `object`
 
 #### Returns
 

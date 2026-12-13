@@ -441,9 +441,10 @@ test('Playwright E2E: workspace boots regional mosaic directly, preserves canvas
     await page.textContent('[data-testid="active-mosaic-name"]'),
     mosaicName
   );
+  // TKT-042/TKT-044: integrated workspace boots Local 3D in bounded local single-resolution mode (0.25x minZoom; regional overview is handled by the 2D Regional Vector Map)
   assert.equal(
     await page.textContent('[data-testid="effective-min-zoom"]'),
-    '0.15x'
+    '0.25x'
   );
   const gridFootprintText = await page.textContent('[data-testid="world-grid-footprint"]');
   assert.ok(gridFootprintText && gridFootprintText.includes('4×4'));
@@ -515,7 +516,7 @@ test('Playwright E2E: workspace boots regional mosaic directly, preserves canvas
     'Rotate right button must move camera position'
   );
 
-  // Zoom out repeatedly and confirm zoom stops cleanly at minZoom (0.15) and disables zoom-out
+  // Zoom out repeatedly and confirm zoom stops cleanly at local single-resolution minZoom (0.25) and disables zoom-out
   for (let i = 0; i < 15; i++) {
     await page.waitForTimeout(80);
     const disabled = await page.isDisabled('[data-testid="btn-camera-zoom-out"]');
@@ -530,13 +531,13 @@ test('Playwright E2E: workspace boots regional mosaic directly, preserves canvas
   await page.waitForTimeout(150);
   const minZoomCam = await page.evaluate(() => (window as any).__M21_LAB__.getCameraState());
   assert.ok(
-    minZoomCam.zoom >= 0.149 && minZoomCam.zoom <= 0.16,
-    `Camera zoom (${minZoomCam.zoom}) must stop cleanly at regional minZoom 0.15`
+    minZoomCam.zoom >= 0.249 && minZoomCam.zoom <= 0.26,
+    `Camera zoom (${minZoomCam.zoom}) must stop cleanly at local single-resolution minZoom 0.25`
   );
   assert.equal(
     await page.isDisabled('[data-testid="btn-camera-zoom-out"]'),
     true,
-    'Zoom-out button must be disabled at minZoom 0.15'
+    'Zoom-out button must be disabled at minZoom 0.25'
   );
 
   // Verify offline Search flow: covered result navigates camera; empty/outside results stay disabled

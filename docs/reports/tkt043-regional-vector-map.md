@@ -1,7 +1,7 @@
 # TKT-043 — Lightweight Regional Vector Map Implementation & Verification Report
 
-- **Date:** 2026-12-13 (Final Runtime Memory Optimization & Housekeeping Pass — `RVMAP1` v1.2.0 unchanged)
-- **Ticket:** [`tickets/TKT-043-regional-vector-map.md`](../../tickets/TKT-043-regional-vector-map.md) (`in_progress` — owner visually accepted v1.2.0 on real Twente; pending final owner hardware memory comparison on existing `twente-full-v12.rvmap.sqlite`)
+- **Date:** 2026-12-13 (Owner-Accepted Closure — `RVMAP1` v1.2.0 + Runtime Memory Optimization Pass)
+- **Ticket:** [`tickets/TKT-043-regional-vector-map.md`](../../tickets/TKT-043-regional-vector-map.md) (`closed` — accepted by owner on 2026-12-13 following real-Twente hardware validation)
 - **Decision Record:** [`ADR-0019`](../decisions/ADR-0019-lightweight-regional-vector-map.md)
 
 ---
@@ -153,9 +153,32 @@ npx tsx scripts/build-regional-vector-map.ts `
 
 ---
 
-## 4. Limitations & Open Acceptance Gates
+## 4. Limitations & Deferred Items Recorded at Closure
 
-1. **Owner Hardware Memory Comparison (`--compare-baseline` on Existing `twente-full-v12.rvmap.sqlite`):** Visual usefulness, complete building representation, and interactive responsiveness were already accepted by the owner on v1.2.0. The remaining closure gate is running Step A on owner hardware to confirm acceptable peak and post-GC retained JS heap reduction across urban churn, evicted-hub revisit reload cost, and zoom-out inactive release relative to the `1,046.3 MiB` v1.2.0 baseline.
-2. **Dense Urban Tuning Headroom:** If owner hardware measurements on real Enschede/Hengelo centers still exceed desired heap headroom, the runtime policy thresholds (`maxLoadedFeaturesPerLayer`, `maxEstimatedBytesPerLayer`, `maxLoadedChunksPerLayer`) can be adjusted cleanly via `RegionalLayerLifecycle.ts` (and tested via `?maxChunkFeatures=...&maxChunks=...`) without changing `RVMAP1` v1.2.0.
-3. **Remaining `npm audit` Advisories (No Browser / Regional Map Exposure):** `xmldom@0.6.0` / `osmtogeojson` affect only the legacy server-side live-Overpass XML path and `minimatch` affects only dev-only `typedoc`; left unmodified to avoid breaking changes.
-4. **Out of Scope (Deferred to TKT-044+):** Dual-map mode switching & camera/lifecycle handoff with the 3D local viewer (`TKT-044`), authoritative regional routing graph, gameplay simulation rules, and cross-session static asset distribution (`TKT-046`).
+1. **Deferred Cross-Platform Windows Lockfile Defect:** The `package-lock.json` generated on Linux during TKT-043 housekeeping lacked Windows x64 optional native dependencies (Rolldown, Lightning CSS, Tailwind Oxide, esbuild). Tracked and repaired under `TKT-044` WP1.
+2. **Memory-Measurement Limitations:** Chromium's `performance.memory.usedJSHeapSize` measures V8 JS heap only (mixing transient garbage with retained objects until GC) and does not directly report off-heap Canvas2D bitmaps, DOM/compositor surfaces, or GPU memory; diagnostic GC runs only in the benchmark harness, never in runtime app code.
+3. **Outstanding Integrated Dual-Map Lifecycle Verification:** TKT-043 validated the standalone regional view (`?view=regional-map`). Cross-mode switching, full outgoing-renderer release, shared budget transitions, and abort-then-immediate-revisit chunk races belong to `TKT-044`.
+4. **Remaining `npm audit` Classification (Not an Independent Security Audit):** Six remaining advisories (`xmldom@0.6.0` / `osmtogeojson` in the legacy server-side live-Overpass XML path; `minimatch` via dev-only `typedoc`) remain subject to the existing documented classification and were not force-downgraded.
+5. **Out of Scope (Deferred to TKT-044+):** Dual-map mode switching & camera/lifecycle handoff (`TKT-044`), local streaming simplification (`TKT-045`), versioned asset distribution (`TKT-046`), authoritative regional routing graph, and gameplay simulation.
+
+---
+
+## 5. Owner Hardware Validation & Acceptance — 2026-12-13
+
+> **Provenance:** The measurements below were supplied by the project owner from local hardware execution against `data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite` (owner artifacts `tkt043-owner-twente-full-v12-memory.json` and `tkt043-owner-twente-full-v12-memory.md`, not assumed to be checked into the repository or independently inspected by the assistant).
+
+| Metric | v1.2.0 Baseline | Optimized |
+| --- | ---: | ---: |
+| Peak observed JS heap, MiB | 1,231.5 | 1,077.3 |
+| Post-cold-zoom retained heap, MiB | 328.9 | 270.6 |
+| Post-pan retained heap, MiB | 382.6 | 277.4 |
+| Post-urban-navigation retained heap, MiB | 479.5 | 221.5 |
+| Post-zoom-out retained heap, MiB | 586.6 | 257.0 |
+| Peak resident building features | 235,927 | 93,667 |
+| Peak resident chunks | 16 | 10 |
+| Regional drag P95, ms | 16.8 | 16.7 |
+| Local-scale drag P95, ms | 16.8 | 16.8 |
+| Cold zoom completion, ms | 1,987 | 1,808 |
+| Evicted-area revisit, ms | 1,127 | 917 |
+
+**Additional owner-supplied evidence:** `13/13` validation checks passed, `33` distinct chunks exercised across `14` destinations, `54` cumulative LRU evictions, `14` stale requests cancelled or skipped, `0` remaining detailed chunks after zoom-out release, `0` external requests, `0` reported layer failures, and `0` measured coordinate round-trip error. The owner accepted `TKT-043` for closure on `2026-12-13`; no further standalone regional renderer optimization is required.

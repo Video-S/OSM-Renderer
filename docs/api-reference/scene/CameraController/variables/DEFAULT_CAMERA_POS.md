@@ -8,4 +8,4 @@
 
 > `const` **DEFAULT\_CAMERA\_POS**: \[`number`, `number`, `number`\]
 
-Defined in: scene/CameraController.tsx:58
+Defined in: scene/CameraController.tsx:69

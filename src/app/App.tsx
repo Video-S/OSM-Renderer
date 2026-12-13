@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Canvas } from '@react-three/fiber';
-import { Info, MousePointerClick, PanelLeft, X } from 'lucide-react';
+import { Compass, Info, MousePointerClick, PanelLeft, RefreshCw, X } from 'lucide-react';
 import { LocalGeoJsonProvider } from '../world/LocalGeoJsonProvider';
 import { OsmApiProvider } from '../world/OsmApiProvider';
 import {
@@ -121,7 +121,19 @@ import {
   parseRegionalMinZoomFromSearch,
   resolveCameraZoomPolicy,
 } from '../scene/cameraZoomPolicy';
-import { utm32NToGeo } from '../world/tiling/RegionalProjection';
+import { EPSG_25832_CODE, utm32NToGeo } from '../world/tiling/RegionalProjection';
+import {
+  DEFAULT_LOCAL_CAMERA_AZIMUTH_DEG,
+  DEFAULT_LOCAL_CAMERA_ZOOM,
+  createLocalMosaicCoverageDescriptor,
+  localWorldToUtmForOrigin,
+  validateDestinationCompatibility,
+  type DualMapBoundedWarmCache,
+  type DualMapDestinationRequest,
+  type DualMapReadinessDetail,
+  type DualMapReadinessStatus,
+  type LocalCameraSnapshot,
+} from '../world/dualMap/DualMapNavigationContract';
 import { NavigationSidebar } from '../components/workspace/NavigationSidebar';
 import { ContextSidebar } from '../components/workspace/ContextSidebar';
 import { CameraToolbar } from '../components/workspace/CameraToolbar';
@@ -154,7 +166,87 @@ const DEFAULT_REGIONAL_MOSAIC_OPTIONS = {
   retainMarginTiles: 1,
 } as const;
 
-export default function App() {
+export interface Local3DViewerAppProps {
+  /** True when mounted inside the TKT-044 integrated dual-map workspace shell. */
+  dualMapIntegrated?: boolean;
+  /** Monotonic transition token owned by DualMapWorkspaceCoordinator. */
+  transitionId?: number;
+  /** Saved local camera (or destination target with preserved viewing prefs). */
+  initialCameraSnapshot?: LocalCameraSnapshot | null;
+  /** Explicit regional-to-local destination handoff request, if any. */
+  destinationRequest?: DualMapDestinationRequest | null;
+  /** Registers a zero-overhead synchronous local camera reader (returns absolute EPSG:25832 UTM). */
+  onRegisterLocalCameraReader?: (reader: (() => LocalCameraSnapshot | null) | null) => void;
+  /** Explicit switch from Local 3D to Regional 2D Vector Map. */
+  onSwitchToRegional?: () => void;
+  /** Explicit cancel of an in-progress destination transition (returns to Regional Map). */
+  onCancelTransition?: () => void;
+  /** Coverage-based geographic readiness callback bound to `transitionId`. */
+  onReadinessChange?: (
+    transitionId: number,
+    status: DualMapReadinessStatus,
+    options?: {
+      message?: string | null;
+      detail?: DualMapReadinessDetail | null;
+    }
+  ) => void;
+  /** Optional bounded warm cache used only when `bounded_warm_cache` transition policy is selected. */
+  warmCache?: DualMapBoundedWarmCache | null;
+}
+
+export default function App(props?: Local3DViewerAppProps) {
+  const dualMapIntegrated = props?.dualMapIntegrated === true;
+  const activeTransitionId = props?.transitionId ?? 0;
+  const initialCameraSnapshotRef = useRef<LocalCameraSnapshot | null>(
+    props?.initialCameraSnapshot ?? null
+  );
+  const destinationRequestRef = useRef<DualMapDestinationRequest | null>(
+    props?.destinationRequest ?? null
+  );
+  const onRegisterLocalCameraReaderRef = useRef(props?.onRegisterLocalCameraReader);
+  onRegisterLocalCameraReaderRef.current = props?.onRegisterLocalCameraReader;
+  const onSwitchToRegionalRef = useRef(props?.onSwitchToRegional);
+  onSwitchToRegionalRef.current = props?.onSwitchToRegional;
+  const onCancelTransitionRef = useRef(props?.onCancelTransition);
+  onCancelTransitionRef.current = props?.onCancelTransition;
+  const onReadinessChangeRef = useRef(props?.onReadinessChange);
+  onReadinessChangeRef.current = props?.onReadinessChange;
+  const warmCacheRef = useRef<DualMapBoundedWarmCache | null>(props?.warmCache ?? null);
+  warmCacheRef.current = props?.warmCache ?? null;
+  const cameraPoseReaderRef = useRef<
+    | (() => {
+        target: [number, number, number];
+        zoom: number;
+        azimuthDeg: number;
+        tiltRad: number;
+      })
+    | null
+  >(null);
+  const [destinationReadinessBanner, setDestinationReadinessBanner] = useState<{
+    status: DualMapReadinessStatus;
+    title: string;
+    message: string;
+    detail: DualMapReadinessDetail | null;
+  } | null>(() =>
+    props?.dualMapIntegrated
+      ? {
+          status: 'loading',
+          title: props.destinationRequest
+            ? `Loading ${props.destinationRequest.label}`
+            : 'Loading Local 3D View',
+          message: 'Initializing local mosaic manifest and destination coverage...',
+          detail: null,
+        }
+      : null
+  );
+  const destinationFramesRenderedRef = useRef<number>(0);
+  const lastReportedReadinessKeyRef = useRef<string>('');
+  const destinationCoverageBlockedRef = useRef<boolean>(false);
+  const loadedMosaicOriginRef = useRef<{
+    originEasting: number;
+    originNorthing: number;
+    snapshotId: string;
+  } | null>(null);
   const urlSearchParams = useMemo(
     () =>
       typeof window !== 'undefined'
@@ -566,18 +658,35 @@ export default function App() {
         : { minZoom: null, maxZoom: null },
     []
   );
-  const urlLocalStreamingOptions = useMemo(
-    () =>
-      (typeof window !== 'undefined'
+  const urlLocalStreamingOptions = useMemo(() => {
+    const parsed =
+      typeof window !== 'undefined'
         ? parseLocalStreamingOptionsFromSearch(window.location.search)
-        : null) ?? {
-        streamingMode: 'auto' as TileStreamingMode,
-        localResolutionMeters: null,
-        preloadMarginMeters: null,
-        retainMarginMeters: null,
-      },
-    []
-  );
+        : null;
+    if (parsed) {
+      // In the integrated dual-map workspace (TKT-044), default to single-resolution local
+      // streaming when no explicit ?streamingMode= query param is provided so local gameplay
+      // mode never triggers automatic full-detail resolution switches.
+      const hasExplicitModeParam =
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).has('streamingMode');
+      if (dualMapIntegrated && !hasExplicitModeParam) {
+        return {
+          ...parsed,
+          streamingMode: 'local_single_resolution' as TileStreamingMode,
+        };
+      }
+      return parsed;
+    }
+    return {
+      streamingMode: (dualMapIntegrated
+        ? 'local_single_resolution'
+        : 'auto') as TileStreamingMode,
+      localResolutionMeters: null,
+      preloadMarginMeters: null,
+      retainMarginMeters: null,
+    };
+  }, [dualMapIntegrated]);
   const [programmaticRegionalMinZoom, setProgrammaticRegionalMinZoom] = useState<number | null>(
     null
   );
@@ -651,6 +760,123 @@ export default function App() {
     setM1aHarnessMetrics(null);
   };
 
+  const reportDualMapLocalReadiness = (
+    status: DualMapReadinessStatus,
+    message: string | null,
+    detail: DualMapReadinessDetail | null,
+    titleOverride?: string
+  ) => {
+    const key = `${activeTransitionId}|${status}|${detail?.loadedVisibleTileCount ?? 0}/${detail?.requiredTileCount ?? 0}|${detail?.renderedFramesAtDestination ?? 0}|${message ?? ''}`;
+    if (key === lastReportedReadinessKeyRef.current) return;
+    lastReportedReadinessKeyRef.current = key;
+
+    if (dualMapIntegrated) {
+      if (status === 'ready') {
+        setDestinationReadinessBanner(null);
+      } else {
+        const destLabel = destinationRequestRef.current?.label;
+        const defaultTitle =
+          status === 'loading'
+            ? destLabel
+              ? `Loading ${destLabel}`
+              : 'Loading Local 3D Destination'
+            : status === 'valid_empty'
+              ? 'Valid Empty Mosaic Cell'
+              : status === 'outside_coverage'
+                ? 'Destination Outside Local 3D Coverage'
+                : status === 'failed'
+                  ? 'Destination Load Failed'
+                  : 'Transition Status';
+        setDestinationReadinessBanner({
+          status,
+          title: titleOverride ?? defaultTitle,
+          message: message ?? '',
+          detail,
+        });
+      }
+      onReadinessChangeRef.current?.(activeTransitionId, status, {
+        message,
+        detail,
+      });
+    }
+  };
+
+  const evaluateAndReportLocalCoverageReadiness = (
+    manager: TileStreamManager | null,
+    framesRendered: number
+  ) => {
+    if (!dualMapIntegrated || !manager || destinationCoverageBlockedRef.current) return;
+    const summary = manager.evaluateViewportReadiness();
+    const detail: DualMapReadinessDetail = {
+      requiredTileCount: summary.requiredTileCount,
+      loadedVisibleTileCount: summary.loadedVisibleTileCount,
+      emptyVisibleTileCount: summary.visibleEmptyTileCount,
+      pendingVisibleTileCount: summary.pendingVisibleTileCount,
+      failedVisibleTileCount: summary.failedVisibleTileCount,
+      renderedFramesAtDestination: framesRendered,
+      destinationTileId: destinationRequestRef.current?.handoff?.tileId ?? null,
+      withinMosaicGrid: summary.status !== 'outside_coverage',
+      snapshotCompatible: true,
+      errorMessage: summary.lastError,
+    };
+
+    if (summary.status === 'failed') {
+      reportDualMapLocalReadiness(
+        'failed',
+        summary.lastError ?? 'Failed to stream required local 3D tiles for this destination.',
+        detail
+      );
+      return;
+    }
+    if (summary.status === 'outside_coverage') {
+      reportDualMapLocalReadiness(
+        'outside_coverage',
+        'This destination lies outside the active local 3D mosaic grid.',
+        detail
+      );
+      return;
+    }
+    if (summary.status === 'valid_empty') {
+      if (framesRendered >= 1) {
+        reportDualMapLocalReadiness(
+          'valid_empty',
+          `Destination is inside the local mosaic grid (${summary.visibleEmptyTileCount} validly baked empty tile${summary.visibleEmptyTileCount === 1 ? '' : 's'} in view).`,
+          detail
+        );
+      } else {
+        reportDualMapLocalReadiness(
+          'loading',
+          'Presenting local 3D scene for destination...',
+          detail
+        );
+      }
+      return;
+    }
+    if (summary.status === 'ready') {
+      if (framesRendered >= 1) {
+        reportDualMapLocalReadiness('ready', null, detail);
+      } else {
+        reportDualMapLocalReadiness(
+          'loading',
+          `Presenting ${summary.loadedVisibleTileCount}/${summary.visibleNonEmptyTileCount} destination tiles...`,
+          detail
+        );
+      }
+      return;
+    }
+    if (summary.status === 'loading') {
+      const done = summary.loadedVisibleTileCount + summary.visibleEmptyTileCount;
+      const total = Math.max(summary.requiredTileCount, done);
+      reportDualMapLocalReadiness(
+        'loading',
+        total > 0
+          ? `Streaming destination coverage (${done}/${total} required tiles ready)...`
+          : 'Loading local 3D tile coverage...',
+        detail
+      );
+    }
+  };
+
   const disposeM2aStreamManager = (resetIdentity: boolean = true) => {
     if (tileStreamManagerRef.current) {
       if (activeSceneRef.current === tileStreamManagerRef.current.scene) {
@@ -659,6 +885,7 @@ export default function App() {
       tileStreamManagerRef.current.dispose();
       tileStreamManagerRef.current = null;
     }
+    loadedMosaicOriginRef.current = null;
     setM2aStreamDiagnostics(null);
     setManifestCoverage(null);
     if (resetIdentity) {
@@ -1111,6 +1338,7 @@ export default function App() {
         setStreamingFrameBudget(resolvedStreamingFrameBudget);
       }
 
+      const activeWarmCache = warmCacheRef.current;
       const manager = new TileStreamManager({
         apiBaseUrl: extraOptions?.apiBaseUrl,
         preloadMarginTiles: extraOptions?.preloadMarginTiles,
@@ -1130,6 +1358,7 @@ export default function App() {
         hierarchicalPolicy: resolvedHierarchicalPolicy,
         hierarchicalBudget: resolvedHierarchicalBudget,
         streamingFrameBudget: resolvedStreamingFrameBudget,
+        warmPayloadCache: activeWarmCache?.isEnabled() ? activeWarmCache : null,
         onDiagnosticsChange: (diag) => {
           if (diag.failedTiles > 0 && readinessWaitersRef.current.length > 0) {
             const remaining: typeof readinessWaitersRef.current = [];
@@ -1146,6 +1375,12 @@ export default function App() {
               }
             }
             readinessWaitersRef.current = remaining;
+          }
+          if (tileStreamManagerRef.current === manager) {
+            evaluateAndReportLocalCoverageReadiness(
+              manager,
+              destinationFramesRenderedRef.current
+            );
           }
           if (typeof window !== 'undefined' && (window as any).__BENCHMARK_ACTIVE__ === true) {
             return;
@@ -1167,9 +1402,15 @@ export default function App() {
         manager.attachRenderer(webglRendererRef.current);
       }
       tileStreamManagerRef.current = manager;
+      destinationFramesRenderedRef.current = 0;
+      destinationCoverageBlockedRef.current = false;
 
       const tInit0 = performance.now();
-      const packMeta = await manager.initialize();
+      const cachedManifest =
+        isRegionalPilot && activeWarmCache?.isEnabled()
+          ? activeWarmCache.getLocalManifest()
+          : null;
+      const packMeta = await manager.initialize(cachedManifest ?? undefined);
       const initElapsedMs = performance.now() - tInit0;
 
       if (loadToken !== m2aLoadTokenRef.current) {
@@ -1180,6 +1421,15 @@ export default function App() {
           sceneRevision: transitionRevisionRef.current,
         };
       }
+
+      if (isRegionalPilot && activeWarmCache?.isEnabled()) {
+        activeWarmCache.setLocalManifest(manager.getLoadedManifestPayload());
+      }
+      loadedMosaicOriginRef.current = {
+        originEasting: packMeta.studyOriginEasting,
+        originNorthing: packMeta.studyOriginNorthing,
+        snapshotId: packMeta.snapshotId,
+      };
 
       const loadedDiagnostics = manager.getDiagnostics();
       const coverageSummary = manager.getManifestCoverageSummary();
@@ -1203,24 +1453,122 @@ export default function App() {
             ? extraOptions.localMaxZoom
             : null,
       });
+
+      // TKT-044: Resolve absolute EPSG:25832 UTM destination or saved local camera directly
+      // against the loaded local mosaic origin BEFORE any tile request is dispatched.
+      let resolvedTarget: [number, number, number] = initialTarget;
+      let resolvedZoomRequested = initialZoomRequested;
+      let resolvedAzimuthDeg = overrideAzimuthDeg ?? DEFAULT_LOCAL_CAMERA_AZIMUTH_DEG;
+
+      const pendingDestReq =
+        dualMapIntegrated && isInitialStartupLoad ? destinationRequestRef.current : null;
+      const savedLocalCam =
+        dualMapIntegrated && isInitialStartupLoad ? initialCameraSnapshotRef.current : null;
+      const utmAnchor = pendingDestReq
+        ? {
+            utmEasting: pendingDestReq.utmEasting,
+            utmNorthing: pendingDestReq.utmNorthing,
+            projectionId: pendingDestReq.projectionId,
+            snapshotId: pendingDestReq.snapshotId,
+            sourceSha256: pendingDestReq.sourceSha256,
+            isExplicitEntry: pendingDestReq.kind === 'enter_destination',
+          }
+        : savedLocalCam
+          ? {
+              utmEasting: savedLocalCam.utmEasting,
+              utmNorthing: savedLocalCam.utmNorthing,
+              projectionId: savedLocalCam.projectionId,
+              snapshotId: null,
+              sourceSha256: null,
+              isExplicitEntry: false,
+            }
+          : null;
+
+      if (savedLocalCam) {
+        if (overrideZoom === undefined && Number.isFinite(savedLocalCam.zoom)) {
+          resolvedZoomRequested = savedLocalCam.zoom;
+        }
+        if (overrideAzimuthDeg === undefined && Number.isFinite(savedLocalCam.azimuthDeg)) {
+          resolvedAzimuthDeg = savedLocalCam.azimuthDeg;
+        }
+      }
+
+      if (utmAnchor && !extraOptions?.target) {
+        const localCoverage = createLocalMosaicCoverageDescriptor(
+          packMeta,
+          manager.getTileEmptyLookup()
+        );
+        const compat = validateDestinationCompatibility(
+          {
+            utmEasting: utmAnchor.utmEasting,
+            utmNorthing: utmAnchor.utmNorthing,
+            projectionId: utmAnchor.projectionId,
+            snapshotId: utmAnchor.snapshotId,
+            sourceSha256: utmAnchor.sourceSha256,
+          },
+          localCoverage,
+          { requireMatchingSnapshot: utmAnchor.isExplicitEntry }
+        );
+        if (!compat.compatible) {
+          destinationCoverageBlockedRef.current = true;
+          const blockedStatus: DualMapReadinessStatus =
+            compat.status === 'outside_coverage' ? 'outside_coverage' : 'failed';
+          reportDualMapLocalReadiness(
+            blockedStatus,
+            compat.reason ?? 'Destination is incompatible with the active local 3D mosaic.',
+            {
+              requiredTileCount: 0,
+              loadedVisibleTileCount: 0,
+              emptyVisibleTileCount: 0,
+              pendingVisibleTileCount: 0,
+              failedVisibleTileCount: 0,
+              renderedFramesAtDestination: 0,
+              destinationTileId: compat.tileId,
+              withinMosaicGrid: compat.withinMosaicGrid,
+              snapshotCompatible: compat.snapshotMatches,
+              errorMessage: compat.reason,
+            },
+            compat.status === 'snapshot_mismatch'
+              ? 'Dataset Snapshot Mismatch'
+              : 'Destination Outside Local 3D Coverage'
+          );
+          setLoading(false);
+          setIsM2aStreamingActive(true);
+          isM2aStreamingActiveRef.current = true;
+          setManifestCoverage(coverageSummary);
+          setActiveMosaicIdentity(
+            createMosaicIdentityFromDiagnostics(loadedDiagnostics, resolvedIsRegional)
+          );
+          setM2aStreamDiagnostics(loadedDiagnostics);
+          return {
+            initElapsedMs: Number(initElapsedMs.toFixed(2)),
+            packMetadata: packMeta,
+            sceneRevision: transitionRevisionRef.current,
+          };
+        }
+        resolvedTarget = [compat.localWorldX!, 0, compat.localWorldZ!];
+      }
+
       const initialZoom = clampCameraZoom(
-        initialZoomRequested,
+        resolvedZoomRequested,
         resolvedZoomPolicy.minZoom,
         resolvedZoomPolicy.maxZoom
       );
       manager.updateCameraZoom(initialZoom);
 
-      // Seed initial viewport around target before first WebGL frame
+      // Seed initial viewport directly around resolvedTarget before first WebGL frame
+      // so distant destination jumps download zero intervening tiles around (0, 0).
       const halfSpan = Math.max(256, 700 / Math.max(initialZoom, resolvedZoomPolicy.minZoom));
       manager.updateViewport({
-        minX: initialTarget[0] - halfSpan,
-        maxX: initialTarget[0] + halfSpan,
-        minZ: initialTarget[2] - halfSpan,
-        maxZ: initialTarget[2] + halfSpan,
-        focusX: initialTarget[0],
-        focusZ: initialTarget[2],
+        minX: resolvedTarget[0] - halfSpan,
+        maxX: resolvedTarget[0] + halfSpan,
+        minZ: resolvedTarget[2] - halfSpan,
+        maxZ: resolvedTarget[2] + halfSpan,
+        focusX: resolvedTarget[0],
+        focusZ: resolvedTarget[2],
         cameraZoom: initialZoom,
       });
+      evaluateAndReportLocalCoverageReadiness(manager, 0);
 
       const totalPackTiles = packMeta.gridCols * packMeta.gridRows;
       const halfWidthM = (packMeta.gridCols * packMeta.tileSizeMeters) / 2;
@@ -1303,9 +1651,9 @@ export default function App() {
       mapLoadTrackerRef.current.markLoadingIndicatorHidden(requestId);
 
       setExplicitPose((prev) => ({
-        target: initialTarget,
+        target: resolvedTarget,
         zoom: initialZoom,
-        azimuthRad: ((overrideAzimuthDeg ?? 45) * Math.PI) / 180,
+        azimuthRad: (resolvedAzimuthDeg * Math.PI) / 180,
         signal: prev.signal + 1,
       }));
 
@@ -1317,7 +1665,11 @@ export default function App() {
     } catch (err: any) {
       console.error('Failed to initialize M2-A Runtime Tile Streaming:', err);
       if (loadToken !== m2aLoadTokenRef.current) {
-        throw err;
+        return {
+          initElapsedMs: 0,
+          packMetadata: null as any,
+          sceneRevision: transitionRevisionRef.current,
+        };
       }
       disposeM2aStreamManager(false);
       isM2aStreamingActiveRef.current = false;
@@ -1331,6 +1683,12 @@ export default function App() {
       );
       setError(`Regional Mosaic Unavailable: ${err?.message || String(err)}`);
       setLoading(false);
+      reportDualMapLocalReadiness(
+        'failed',
+        err?.message || 'Failed to initialize baked regional tile streaming',
+        null,
+        'Regional Mosaic Unavailable'
+      );
       mapLoadTrackerRef.current.markLoadingIndicatorHidden(requestId);
       const failed = mapLoadTrackerRef.current.markLoadFailed(
         requestId,
@@ -1871,13 +2229,15 @@ export default function App() {
       void loadLiveHengeloPreset([0, 0, 0], zoomParam ?? 1.0, azParam ?? 45, true);
     } else {
       void loadHengeloM2aTileStreaming(
-        zoomParam ?? 1.2,
-        azParam ?? 45,
+        zoomParam ?? initialCameraSnapshotRef.current?.zoom ?? DEFAULT_LOCAL_CAMERA_ZOOM,
+        azParam ?? initialCameraSnapshotRef.current?.azimuthDeg ?? DEFAULT_LOCAL_CAMERA_AZIMUTH_DEG,
         true,
         {
           ...DEFAULT_REGIONAL_MOSAIC_OPTIONS,
         }
-      );
+      ).catch(() => {
+        // Error state already surfaced via setError / reportDualMapLocalReadiness
+      });
     }
   }, []);
 
@@ -2054,13 +2414,59 @@ export default function App() {
     }
   }, [wireframe, isM2aStreamingActive]);
 
+  // Register synchronous zero-overhead local camera reader returning absolute EPSG:25832 UTM
+  useEffect(() => {
+    const register = onRegisterLocalCameraReaderRef.current;
+    if (!register) return;
+    register(() => {
+      const origin = loadedMosaicOriginRef.current;
+      const pose = cameraPoseReaderRef.current?.();
+      if (!origin) {
+        return initialCameraSnapshotRef.current;
+      }
+      const target = pose ? pose.target : explicitPose.target;
+      const [utmEasting, utmNorthing] = localWorldToUtmForOrigin(
+        target[0],
+        target[2],
+        origin.originEasting,
+        origin.originNorthing
+      );
+      return {
+        projectionId: EPSG_25832_CODE,
+        utmEasting,
+        utmNorthing,
+        zoom: pose ? pose.zoom : currentCameraZoomRef.current || DEFAULT_LOCAL_CAMERA_ZOOM,
+        azimuthDeg: pose ? pose.azimuthDeg : cameraOrientation.azimuthDeg,
+        ...(pose ? { tiltRad: pose.tiltRad } : {}),
+      };
+    });
+    return () => {
+      register(null);
+    };
+  }, [explicitPose.target, cameraOrientation.azimuthDeg]);
+
+  // Hardened unmount cleanup (TKT-044 WP3): invalidate in-flight loads, clear timers,
+  // dispose active Three.js scenes & TileStreamManager workers/buffers, and clear globals.
   useEffect(() => {
     return () => {
+      m2aLoadTokenRef.current += 1;
+      for (const waiter of readinessWaitersRef.current) {
+        clearTimeout(waiter.timer);
+        waiter.reject(new Error('Local 3D view unmounted before readiness completed.'));
+      }
+      readinessWaitersRef.current = [];
       disposeM1aHarnessScenes();
-      disposeM2aStreamManager();
+      disposeM2aStreamManager(false);
       if (activeSceneRef.current) {
         activeSceneRef.current.dispose();
         activeSceneRef.current = null;
+      }
+      webglRendererRef.current = null;
+      imperativePoseSetterRef.current = null;
+      cameraPoseReaderRef.current = null;
+      if (typeof window !== 'undefined') {
+        delete (window as any).__M21_LAB__;
+        delete (window as any).__BENCHMARK_HARNESS__;
       }
     };
   }, []);
@@ -2206,6 +2612,16 @@ export default function App() {
       if (completedRecord) {
         setLastMapLoadDiagnostics(completedRecord);
       }
+    }
+    if (dualMapIntegrated && isM2aStreamingActiveRef.current && tileStreamManagerRef.current) {
+      destinationFramesRenderedRef.current = Math.max(
+        destinationFramesRenderedRef.current + 1,
+        meta.webglFramesRendered || 1
+      );
+      evaluateAndReportLocalCoverageReadiness(
+        tileStreamManagerRef.current,
+        destinationFramesRenderedRef.current
+      );
     }
     if (readinessWaitersRef.current.length === 0) return;
 
@@ -3207,6 +3623,15 @@ export default function App() {
         }
         return countsByResolution;
       },
+      getWebGlMemoryInfo: () => {
+        const renderer = webglRendererRef.current;
+        if (!renderer) return null;
+        return {
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
+          programs: Array.isArray(renderer.info.programs) ? renderer.info.programs.length : null,
+        };
+      },
     };
     (window as any).__BENCHMARK_HARNESS__ = (window as any).__M21_LAB__;
   }, [
@@ -3444,7 +3869,7 @@ export default function App() {
         data-testid="webgl-viewport"
         onContextMenu={(e) => e.preventDefault()}
       >
-        {loading && (
+        {loading && !destinationReadinessBanner && (
           <div className="absolute inset-0 z-10 pointer-events-none flex flex-col items-center justify-center bg-slate-950/80 backdrop-blur-sm">
             <div className="w-10 h-10 border-4 border-cyan-500/20 border-t-cyan-400 rounded-full animate-spin mb-3" />
             <h2 className="text-base font-semibold tracking-wide text-slate-100">
@@ -3456,7 +3881,117 @@ export default function App() {
           </div>
         )}
 
-        {error && (
+        {/* TKT-044 Explicit Destination Readiness, Empty-Cell, Coverage & Error Status UI */}
+        {dualMapIntegrated && destinationReadinessBanner && !isBenchmarkMode && (
+          destinationReadinessBanner.status === 'valid_empty' ? (
+            <div
+              data-testid="dual-map-valid-empty-banner"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute top-14 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex items-center gap-3 px-3.5 py-2 rounded-md bg-slate-950/92 border border-amber-500/45 text-xs text-amber-100 shadow-xl backdrop-blur-md max-w-[540px]"
+            >
+              <Info className="w-4 h-4 text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="font-semibold text-amber-200">{destinationReadinessBanner.title}</div>
+                <p className="text-[11px] text-slate-300 leading-snug">{destinationReadinessBanner.message}</p>
+              </div>
+              {onSwitchToRegionalRef.current && (
+                <button
+                  type="button"
+                  data-testid="btn-empty-return-regional"
+                  onClick={() => onSwitchToRegionalRef.current?.()}
+                  className="px-2.5 py-1 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Regional Map
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Dismiss notice"
+                onClick={() => setDestinationReadinessBanner(null)}
+                className="p-1 text-slate-400 hover:text-slate-100 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div
+              data-testid="dual-map-transition-overlay"
+              data-readiness-status={destinationReadinessBanner.status}
+              className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/88 backdrop-blur-sm p-6 text-center"
+            >
+              {destinationReadinessBanner.status === 'loading' ? (
+                <div className="w-10 h-10 border-4 border-cyan-500/20 border-t-cyan-400 rounded-full animate-spin mb-3" />
+              ) : (
+                <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-rose-400 mb-3">
+                  <Info className="w-7 h-7" />
+                </div>
+              )}
+              <h2
+                className={`text-base font-semibold tracking-wide ${
+                  destinationReadinessBanner.status === 'loading'
+                    ? 'text-slate-100'
+                    : 'text-rose-200'
+                }`}
+              >
+                {destinationReadinessBanner.title}
+              </h2>
+              <p className="text-xs text-slate-300 mt-1.5 max-w-md break-words">
+                {destinationReadinessBanner.message}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {destinationReadinessBanner.status === 'failed' && (
+                  <button
+                    type="button"
+                    data-testid="btn-dual-map-retry-destination"
+                    onClick={() => {
+                      const mgr = tileStreamManagerRef.current;
+                      if (mgr && mgr.currentManifestStatus === 'loaded') {
+                        mgr.retryFailedTiles();
+                        evaluateAndReportLocalCoverageReadiness(
+                          mgr,
+                          destinationFramesRenderedRef.current
+                        );
+                      } else {
+                        void loadHengeloM2aTileStreaming(
+                          initialCameraSnapshotRef.current?.zoom ?? DEFAULT_LOCAL_CAMERA_ZOOM,
+                          initialCameraSnapshotRef.current?.azimuthDeg ??
+                            DEFAULT_LOCAL_CAMERA_AZIMUTH_DEG,
+                          true,
+                          { ...DEFAULT_REGIONAL_MOSAIC_OPTIONS }
+                        ).catch(() => {});
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/45 text-xs font-semibold text-cyan-100 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Retry Destination
+                  </button>
+                )}
+                {(onCancelTransitionRef.current || onSwitchToRegionalRef.current) && (
+                  <button
+                    type="button"
+                    data-testid="btn-dual-map-cancel-return-regional"
+                    onClick={() => {
+                      if (destinationReadinessBanner.status === 'loading' && onCancelTransitionRef.current) {
+                        onCancelTransitionRef.current();
+                      } else {
+                        onSwitchToRegionalRef.current?.();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+                  >
+                    <Compass className="w-3.5 h-3.5 text-cyan-400" />
+                    {destinationReadinessBanner.status === 'loading'
+                      ? 'Cancel & Return to Regional Map'
+                      : 'Return to Regional Map'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        )}
+
+        {error && !destinationReadinessBanner && (
           <div
             data-testid="viewport-error-overlay"
             className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-slate-950/95 p-6 text-center"
@@ -3552,6 +4087,9 @@ export default function App() {
                   onRegisterImperativePoseSetter={(setter) => {
                     imperativePoseSetterRef.current = setter;
                   }}
+                  onRegisterCameraPoseReader={(reader) => {
+                    cameraPoseReaderRef.current = reader;
+                  }}
                   controlsEnabled={!isSpatialSelectActive}
                 />
 
@@ -3638,6 +4176,24 @@ export default function App() {
           >
             <PanelLeft className="w-3.5 h-3.5 text-cyan-400" />
             <span>{hideCameraToolbar ? 'Show UI' : 'Show Sidebar'}</span>
+          </button>
+        )}
+
+        {/* TKT-044 Explicit Workspace Switcher Button (Local 3D -> Regional 2D Map) */}
+        {dualMapIntegrated && onSwitchToRegionalRef.current && !isBenchmarkMode && (
+          <button
+            type="button"
+            data-testid="btn-switch-to-regional-map"
+            onClick={() => onSwitchToRegionalRef.current?.()}
+            onPointerDown={(e) => e.stopPropagation()}
+            title="Switch to Regional 2D Planning Map (M)"
+            className="absolute top-3 right-3 z-20 pointer-events-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-950/92 hover:bg-slate-900 border border-cyan-500/40 text-xs font-medium text-cyan-200 shadow-xl backdrop-blur-md transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-cyan-400 cursor-pointer"
+          >
+            <Compass className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Regional Map</span>
+            <span className="ml-0.5 text-[10px] font-mono text-slate-400 border border-slate-700 rounded px-1">
+              M
+            </span>
           </button>
         )}
 

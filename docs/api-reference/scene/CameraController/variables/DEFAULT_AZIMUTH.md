@@ -8,4 +8,4 @@
 
 > `const` **DEFAULT\_AZIMUTH**: `number`
 
-Defined in: scene/CameraController.tsx:61
+Defined in: scene/CameraController.tsx:72

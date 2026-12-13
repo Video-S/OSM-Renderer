@@ -703,6 +703,28 @@ export interface TileStreamManagerOptions {
   gpuUploadAdapter?: GpuPrepUploadAdapter | null;
   /** Optional monotonic clock override (milliseconds) for deterministic debounce/scheduler tests. */
   nowFn?: () => number;
+  /**
+   * Optional bounded raw tile payload cache used ONLY when `bounded_warm_cache` policy is selected
+   * in TKT-044 dual-map comparisons. Null/unused in the default `full_release` policy.
+   */
+  warmPayloadCache?: TileWarmPayloadCacheAdapter | null;
+}
+
+export interface TileWarmPayloadCacheAdapter {
+  getTilePayload(key: string): ArrayBuffer | null;
+  putTilePayload(key: string, bytes: Uint8Array): void;
+}
+
+export interface LocalViewportReadinessSummary {
+  status: 'idle' | 'loading' | 'ready' | 'valid_empty' | 'outside_coverage' | 'failed';
+  manifestStatus: TileManifestLoadStatus;
+  requiredTileCount: number;
+  visibleNonEmptyTileCount: number;
+  visibleEmptyTileCount: number;
+  loadedVisibleTileCount: number;
+  pendingVisibleTileCount: number;
+  failedVisibleTileCount: number;
+  lastError: string | null;
 }
 
 interface TilePipelineTimings {
@@ -1087,7 +1109,7 @@ export class TileStreamManager {
   private readonly decodeClient: TileDecodeClient;
   private readonly ownsDecodeClient: boolean;
   private readonly fetchFn: typeof fetch;
-  private readonly onDiagnosticsChange?: (
+  private onDiagnosticsChange?: (
     diagnostics: TileStreamDiagnosticsSnapshot
   ) => void;
   private profiler: StreamingProfiler | null;
@@ -1250,6 +1272,9 @@ export class TileStreamManager {
   private readonly transitionDurationMsRing: number[] = [];
 
   private metadata: TilePackMetadata | null = null;
+  private manifestPayload: TilePackManifestPayload | null = null;
+  private manifestAbortController: AbortController | null = null;
+  private readonly warmPayloadCache: TileWarmPayloadCacheAdapter | null;
   private manifestStatus: TileManifestLoadStatus = 'idle';
   private manifestPackPath: string | null = null;
   private manifestError: string | null = null;
@@ -1359,6 +1384,7 @@ export class TileStreamManager {
         ? options.retainMarginMeters
         : null;
     this.nowFn = options.nowFn ?? (() => performance.now());
+    this.warmPayloadCache = options.warmPayloadCache ?? null;
     this.streamingFrameBudget = resolveStreamingFrameBudgetConfig(
       options.streamingFrameBudget,
       DEFAULT_MANAGER_STREAMING_FRAME_BUDGET_CONFIG
@@ -2035,6 +2061,163 @@ export class TileStreamManager {
     };
   }
 
+  /** Returns the currently loaded raw manifest payload (if any). */
+  getLoadedManifestPayload(): TilePackManifestPayload | null {
+    return this.manifestStatus === 'loaded' ? this.manifestPayload : null;
+  }
+
+  /** Returns a lookup map of `tileKey -> isEmpty` for the active resolution level. */
+  getTileEmptyLookup(): Map<string, boolean> {
+    const map = new Map<string, boolean>();
+    const activeLevel = this.getActiveLevelState();
+    const recordSource = activeLevel ? activeLevel.tilesByKey : this.tilesByKey;
+    for (const rec of recordSource.values()) {
+      map.set(formatTileId(rec.manifest.tx, rec.manifest.ty), Boolean(rec.manifest.isEmpty));
+    }
+    return map;
+  }
+
+  /**
+   * Evaluates explicit coverage-based destination readiness for the current visible viewport.
+   * Never uses a wall-clock timer or mounted-canvas assumption; explicitly distinguishes
+   * `ready`, `valid_empty`, `outside_coverage`, `loading`, and `failed`.
+   */
+  evaluateViewportReadiness(): LocalViewportReadinessSummary {
+    if (this.manifestStatus === 'loading') {
+      return {
+        status: 'loading',
+        manifestStatus: this.manifestStatus,
+        requiredTileCount: 0,
+        visibleNonEmptyTileCount: 0,
+        visibleEmptyTileCount: 0,
+        loadedVisibleTileCount: 0,
+        pendingVisibleTileCount: 0,
+        failedVisibleTileCount: 0,
+        lastError: this.manifestError,
+      };
+    }
+    if (this.manifestStatus === 'error') {
+      return {
+        status: 'failed',
+        manifestStatus: this.manifestStatus,
+        requiredTileCount: 0,
+        visibleNonEmptyTileCount: 0,
+        visibleEmptyTileCount: 0,
+        loadedVisibleTileCount: 0,
+        pendingVisibleTileCount: 0,
+        failedVisibleTileCount: 0,
+        lastError: this.manifestError ?? 'Failed to load local tile manifest.',
+      };
+    }
+    if (this.manifestStatus !== 'loaded' || !this.metadata || !this.currentViewport) {
+      return {
+        status: 'idle',
+        manifestStatus: this.manifestStatus,
+        requiredTileCount: 0,
+        visibleNonEmptyTileCount: 0,
+        visibleEmptyTileCount: 0,
+        loadedVisibleTileCount: 0,
+        pendingVisibleTileCount: 0,
+        failedVisibleTileCount: 0,
+        lastError: this.lastTileError,
+      };
+    }
+
+    const activeLevel = this.getActiveLevelState();
+    const recordSource = activeLevel ? activeLevel.tilesByKey : this.tilesByKey;
+    let requiredTileCount = 0;
+    let visibleNonEmptyTileCount = 0;
+    let visibleEmptyTileCount = 0;
+    let loadedVisibleTileCount = 0;
+    let pendingVisibleTileCount = 0;
+    let failedVisibleTileCount = 0;
+    let firstVisibleError: string | null = null;
+
+    for (const record of recordSource.values()) {
+      if (!record.isVisibleInViewport) continue;
+      requiredTileCount += 1;
+      if (record.manifest.isEmpty) {
+        visibleEmptyTileCount += 1;
+        continue;
+      }
+      visibleNonEmptyTileCount += 1;
+      if (record.state === 'loaded') {
+        loadedVisibleTileCount += 1;
+      } else if (record.state === 'error') {
+        failedVisibleTileCount += 1;
+        if (!firstVisibleError && record.lastError) {
+          firstVisibleError = `${record.tileKey}: ${record.lastError}`;
+        }
+      } else {
+        pendingVisibleTileCount += 1;
+      }
+    }
+
+    if (requiredTileCount === 0) {
+      return {
+        status: 'outside_coverage',
+        manifestStatus: this.manifestStatus,
+        requiredTileCount,
+        visibleNonEmptyTileCount,
+        visibleEmptyTileCount,
+        loadedVisibleTileCount,
+        pendingVisibleTileCount,
+        failedVisibleTileCount,
+        lastError: null,
+      };
+    }
+    if (failedVisibleTileCount > 0) {
+      return {
+        status: 'failed',
+        manifestStatus: this.manifestStatus,
+        requiredTileCount,
+        visibleNonEmptyTileCount,
+        visibleEmptyTileCount,
+        loadedVisibleTileCount,
+        pendingVisibleTileCount,
+        failedVisibleTileCount,
+        lastError: firstVisibleError ?? this.lastTileError,
+      };
+    }
+    if (pendingVisibleTileCount > 0) {
+      return {
+        status: 'loading',
+        manifestStatus: this.manifestStatus,
+        requiredTileCount,
+        visibleNonEmptyTileCount,
+        visibleEmptyTileCount,
+        loadedVisibleTileCount,
+        pendingVisibleTileCount,
+        failedVisibleTileCount,
+        lastError: null,
+      };
+    }
+    if (visibleNonEmptyTileCount === 0 && visibleEmptyTileCount > 0) {
+      return {
+        status: 'valid_empty',
+        manifestStatus: this.manifestStatus,
+        requiredTileCount,
+        visibleNonEmptyTileCount,
+        visibleEmptyTileCount,
+        loadedVisibleTileCount,
+        pendingVisibleTileCount,
+        failedVisibleTileCount,
+        lastError: null,
+      };
+    }
+    return {
+      status: 'ready',
+      manifestStatus: this.manifestStatus,
+      requiredTileCount,
+      visibleNonEmptyTileCount,
+      visibleEmptyTileCount,
+      loadedVisibleTileCount,
+      pendingVisibleTileCount,
+      failedVisibleTileCount,
+      lastError: null,
+    };
+  }
+
 
   /**
    * Clears any currently loaded tiles and manifest metadata so a reload or
@@ -2179,6 +2362,16 @@ export class TileStreamManager {
     }
     const t0 = performance.now();
     this.resetLoadedManifestState();
+    if (this.manifestAbortController) {
+      try {
+        this.manifestAbortController.abort();
+      } catch {
+        // ignore
+      }
+      this.manifestAbortController = null;
+    }
+    const manifestAbort = new AbortController();
+    this.manifestAbortController = manifestAbort;
     this.manifestStatus = 'loading';
     this.manifestError = null;
     this.emitDiagnostics();
@@ -2188,7 +2381,12 @@ export class TileStreamManager {
       if (manifestOverride) {
         payload = manifestOverride;
       } else {
-        const response = await this.fetchFn(`${this.apiBaseUrl}/manifest`);
+        const response = await this.fetchFn(`${this.apiBaseUrl}/manifest`, {
+          signal: manifestAbort.signal,
+        });
+        if (this.isDisposed || manifestAbort.signal.aborted) {
+          throw new Error('TileStreamManager manifest request aborted.');
+        }
         if (!response.ok) {
           let errorMessage = `Failed to load tile manifest (HTTP ${response.status})`;
           try {
@@ -2213,6 +2411,12 @@ export class TileStreamManager {
         throw new Error('Tile manifest response is unavailable or malformed.');
       }
     } catch (err) {
+      if (this.manifestAbortController === manifestAbort) {
+        this.manifestAbortController = null;
+      }
+      if (this.isDisposed || manifestAbort.signal.aborted) {
+        throw err;
+      }
       this.resetLoadedManifestState();
       this.manifestStatus = 'error';
       this.manifestError = err instanceof Error ? err.message : String(err);
@@ -2220,7 +2424,10 @@ export class TileStreamManager {
       throw err;
     }
 
-    if (this.isDisposed) {
+    if (this.manifestAbortController === manifestAbort) {
+      this.manifestAbortController = null;
+    }
+    if (this.isDisposed || manifestAbort.signal.aborted) {
       throw new Error('TileStreamManager has been disposed.');
     }
 
@@ -2228,6 +2435,7 @@ export class TileStreamManager {
     // Keep diagnostics in the loading state until the complete setup succeeds.
     try {
       this.lastManifestLoadMs = performance.now() - t0;
+      this.manifestPayload = payload;
       this.manifestPackPath =
         typeof payload.packPath === 'string' && payload.packPath.trim().length > 0
           ? payload.packPath.trim()
@@ -7302,6 +7510,16 @@ export class TileStreamManager {
   dispose(): void {
     if (this.isDisposed) return;
     this.isDisposed = true;
+    this.onDiagnosticsChange = undefined;
+
+    if (this.manifestAbortController) {
+      try {
+        this.manifestAbortController.abort();
+      } catch {
+        // ignore
+      }
+      this.manifestAbortController = null;
+    }
 
     this.deferredDisposalQueue.flushAll();
     this.gpuPreparer.dispose();
@@ -7341,6 +7559,7 @@ export class TileStreamManager {
     this.pendingDebounceStartedAtMs = null;
     this.transitionState = 'idle';
     this.metadata = null;
+    this.manifestPayload = null;
     this.manifestPackPath = null;
     this.manifestStatus = 'idle';
     this.manifestError = null;
@@ -7938,32 +8157,48 @@ export class TileStreamManager {
 
     (async () => {
       try {
-        const response = await this.fetchFn(url, {
-          signal: abortController.signal,
-        });
-        if (
-          abortController.signal.aborted ||
-          record.requestGeneration !== generation
-        ) {
-          return;
+        const cacheKey = `${this.metadata?.snapshotId ?? 'local'}|${tileSizeMeters}|${url}`;
+        const warmCached = this.warmPayloadCache?.getTilePayload(cacheKey) ?? null;
+        let arrayBuffer: ArrayBuffer;
+        let responseHeaders: Headers | null = null;
+
+        if (warmCached) {
+          arrayBuffer = warmCached;
+          releaseHttpSlot();
+        } else {
+          const response = await this.fetchFn(url, {
+            signal: abortController.signal,
+          });
+          if (
+            abortController.signal.aborted ||
+            record.requestGeneration !== generation
+          ) {
+            return;
+          }
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status} fetching tile ${tileKey}`);
+          }
+          arrayBuffer = await response.arrayBuffer();
+          responseHeaders = response.headers;
+          // Release HTTP slot & reservation IMMEDIATELY when payload arrives!
+          releaseHttpSlot();
+          if (this.warmPayloadCache && !this.isDisposed) {
+            this.warmPayloadCache.putTilePayload(cacheKey, new Uint8Array(arrayBuffer));
+          }
         }
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status} fetching tile ${tileKey}`);
-        }
-        const arrayBuffer = await response.arrayBuffer();
-        // Release HTTP slot & reservation IMMEDIATELY when payload arrives!
-        releaseHttpSlot();
 
         if (
           this.isDisposed ||
           abortController.signal.aborted ||
           record.requestGeneration !== generation
         ) {
-          this.wastedNetworkBytes += arrayBuffer.byteLength;
+          if (!warmCached) {
+            this.wastedNetworkBytes += arrayBuffer.byteLength;
+          }
           return;
         }
 
-        const headers = response.headers;
+        const headers = responseHeaders;
         if (headers && typeof headers.get === 'function') {
           const sqliteStr = headers.get('X-Tile-Server-Sqlite-Ms');
           const inflateStr = headers.get('X-Tile-Server-Inflate-Ms');
@@ -7991,7 +8226,9 @@ export class TileStreamManager {
         record.pipeline.retrievedQueuedAtMs = fetchEnd;
         this.totalFetchMs += fetchMs;
         this.fetchSamples += 1;
-        this.totalNetworkTransferBytes += payloadBytes;
+        if (!warmCached) {
+          this.totalNetworkTransferBytes += payloadBytes;
+        }
         this.totalHttpRetrievalDurationMs += fetchMs;
         pushBoundedSample(this.fetchMsRing, fetchMs);
 

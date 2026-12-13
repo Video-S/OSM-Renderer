@@ -52,6 +52,17 @@ export interface CameraControllerProps {
       | ((target: [number, number, number], zoom: number, azimuthDeg?: number) => void)
       | null
   ) => void;
+  /** Zero-overhead synchronous camera pose reader used on mode switch (TKT-044). */
+  onRegisterCameraPoseReader?: (
+    reader:
+      | (() => {
+          target: [number, number, number];
+          zoom: number;
+          azimuthDeg: number;
+          tiltRad: number;
+        })
+      | null
+  ) => void;
   controlsEnabled?: boolean;
 }
 
@@ -225,6 +236,7 @@ export const CameraController: React.FC<CameraControllerProps> = ({
   initialZoom = DEFAULT_INITIAL_ZOOM,
   explicitPose,
   onRegisterImperativePoseSetter,
+  onRegisterCameraPoseReader,
   controlsEnabled = true,
 }) => {
   const safeMaxZoom =
@@ -629,6 +641,47 @@ export const CameraController: React.FC<CameraControllerProps> = ({
     invalidate,
   ]);
 
+  // 5c. Register zero-overhead camera pose reader for dual-map camera preservation (TKT-044)
+  useEffect(() => {
+    if (!onRegisterCameraPoseReader) return;
+    const readPose = () => {
+      const t = controlsRef.current?.target;
+      const tx = t ? t.x : target[0];
+      const ty = t ? t.y : target[1];
+      const tz = t ? t.z : target[2];
+      const dx = camera.position.x - tx;
+      const dz = camera.position.z - tz;
+      const rawDeg = (Math.atan2(dx, dz) * 180) / Math.PI;
+      const azimuthDeg = Number((((rawDeg % 360) + 360) % 360).toFixed(2));
+      const zoom =
+        'zoom' in camera
+          ? clampCameraZoom(
+              (camera as THREE.OrthographicCamera).zoom,
+              safeMinZoom,
+              safeMaxZoom
+            )
+          : clampedInitialZoom;
+      return {
+        target: [tx, ty, tz] as [number, number, number],
+        zoom,
+        azimuthDeg,
+        tiltRad: fixedTiltAngle,
+      };
+    };
+    onRegisterCameraPoseReader(readPose);
+    return () => {
+      onRegisterCameraPoseReader(null);
+    };
+  }, [
+    onRegisterCameraPoseReader,
+    camera,
+    target,
+    safeMinZoom,
+    safeMaxZoom,
+    clampedInitialZoom,
+    fixedTiltAngle,
+  ]);
+
   // Frame loop
   useFrame((state, delta) => {
     if (!controlsRef.current) return;
@@ -750,28 +803,76 @@ export const CameraController: React.FC<CameraControllerProps> = ({
     }
   });
 
-  const initialFrustum = useMemo(() => {
-    const pos = boundsFraming ? boundsFraming.position : DEFAULT_CAMERA_POS;
-    const tgt = boundsFraming ? boundsFraming.target : DEFAULT_CAMERA_TARGET;
-    return computeSceneFrustumPlanes(bounds, pos, tgt, verticalEnvelope);
-  }, [bounds, boundsFraming, verticalEnvelope]);
+  // When mounted with an explicit destination/saved camera pose (signal > 0), start the
+  // OrthographicCamera and MapControls directly at that target on frame 0 so no intervening
+  // tiles around (0, 0) are ever requested during distant destination handoffs.
+  // Freeze the mount-time pose & frustum in a ref so later viewport resizes (e.g. toggling
+  // a sidebar) or re-renders never cause R3F to overwrite the user's interactive camera pose.
+  const initialMountSpecRef = useRef<{
+    position: [number, number, number];
+    target: [number, number, number];
+    zoom: number;
+    near: number;
+    far: number;
+  } | null>(null);
+  if (initialMountSpecRef.current === null) {
+    const mountPose =
+      explicitPose && explicitPose.signal > 0
+        ? (() => {
+            const [tx, ty, tz] = explicitPose.target;
+            const az =
+              typeof explicitPose.azimuthRad === 'number' &&
+              Number.isFinite(explicitPose.azimuthRad)
+                ? explicitPose.azimuthRad
+                : DEFAULT_AZIMUTH;
+            const dist = navigationDistance;
+            return {
+              position: [
+                tx + dist * Math.sin(fixedTiltAngle) * Math.sin(az),
+                ty + dist * Math.cos(fixedTiltAngle),
+                tz + dist * Math.sin(fixedTiltAngle) * Math.cos(az),
+              ] as [number, number, number],
+              target: [tx, ty, tz] as [number, number, number],
+              zoom: clampCameraZoom(explicitPose.zoom, safeMinZoom, safeMaxZoom),
+            };
+          })()
+        : {
+            position: boundsFraming ? boundsFraming.position : DEFAULT_CAMERA_POS,
+            target: boundsFraming ? boundsFraming.target : DEFAULT_CAMERA_TARGET,
+            zoom: boundsFraming
+              ? clampCameraZoom(boundsFraming.zoom, safeMinZoom, safeMaxZoom)
+              : clampedInitialZoom,
+          };
+    const mountFrustum = computeSceneFrustumPlanes(
+      bounds,
+      mountPose.position,
+      mountPose.target,
+      verticalEnvelope
+    );
+    initialMountSpecRef.current = {
+      position: mountPose.position,
+      target: mountPose.target,
+      zoom: mountPose.zoom,
+      near: mountFrustum.near,
+      far: mountFrustum.far,
+    };
+  }
+  const initialMountPose = initialMountSpecRef.current;
+  const initialFrustum = initialMountSpecRef.current;
 
   return (
     <>
       <OrthographicCamera
         makeDefault
-        position={boundsFraming ? boundsFraming.position : DEFAULT_CAMERA_POS}
-        zoom={
-          boundsFraming
-            ? clampCameraZoom(boundsFraming.zoom, safeMinZoom, safeMaxZoom)
-            : clampedInitialZoom
-        }
+        position={initialMountPose.position}
+        zoom={initialMountPose.zoom}
         near={initialFrustum.near}
         far={initialFrustum.far}
       />
       <MapControls
         ref={controlsRef}
         makeDefault
+        target={initialMountPose.target}
         enabled={controlsEnabled}
         minPolarAngle={fixedTiltAngle}
         maxPolarAngle={fixedTiltAngle}

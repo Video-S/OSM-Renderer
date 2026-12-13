@@ -251,6 +251,8 @@ interface ChunkLayerRuntimeState {
   failedByKey: Map<string, FailedChunkRecord>;
   inflightByKey: Map<string, Promise<RegionalLayerLoadOutcome>>;
   inflightAbortByKey: Map<string, AbortController>;
+  /** Total unsettled fetchLayerPayload invocations (including aborted ones still unwinding). */
+  activeFetchCount: number;
   queuedByKey: Map<string, QueuedChunkEntry>;
   activeAtCurrentResolution: boolean;
   activeViewportKeys: Set<string>;
@@ -372,6 +374,7 @@ export class RegionalLayerLifecycleController<TConverted> {
           failedByKey: new Map(),
           inflightByKey: new Map(),
           inflightAbortByKey: new Map(),
+          activeFetchCount: 0,
           queuedByKey: new Map(),
           activeAtCurrentResolution: false,
           activeViewportKeys: new Set(),
@@ -462,9 +465,13 @@ export class RegionalLayerLifecycleController<TConverted> {
       entry.resolve({ layerId: ch.layerId, chunkKey: key, status: 'aborted' });
     }
 
-    // 2. Abort in-flight chunk fetches that have left the active viewport or resolution band
-    for (const [key, ac] of ch.inflightAbortByKey.entries()) {
+    // 2. Abort in-flight chunk fetches that have left the active viewport or resolution band.
+    // Detach them immediately from inflightByKey / inflightAbortByKey so an immediate revisit
+    // to the same chunk launches a fresh fetch instead of awaiting the aborted promise.
+    for (const [key, ac] of Array.from(ch.inflightAbortByKey.entries())) {
       if (keepKeys && keepKeys.has(key)) continue;
+      ch.inflightAbortByKey.delete(key);
+      ch.inflightByKey.delete(key);
       if (!ac.signal.aborted) {
         ch.staleChunksAbortedCount += 1;
         try {
@@ -876,8 +883,13 @@ export class RegionalLayerLifecycleController<TConverted> {
       return Promise.resolve({ layerId: ch.layerId, chunkKey: meta.key, status: 'loaded' });
     }
     const inflight = ch.inflightByKey.get(meta.key);
-    if (inflight) {
+    const inflightAbort = ch.inflightAbortByKey.get(meta.key);
+    if (inflight && (!inflightAbort || !inflightAbort.signal.aborted)) {
       return inflight;
+    }
+    if (inflight) {
+      ch.inflightByKey.delete(meta.key);
+      ch.inflightAbortByKey.delete(meta.key);
     }
     const queued = ch.queuedByKey.get(meta.key);
     if (queued) {
@@ -896,7 +908,7 @@ export class RegionalLayerLifecycleController<TConverted> {
     }
 
     // Immediate launch if under concurrency budget
-    if (ch.inflightByKey.size < this.maxConcurrentChunkLoads) {
+    if (ch.activeFetchCount < this.maxConcurrentChunkLoads) {
       return this.startChunkLoad(ch, meta, Boolean(options?.allowRetry));
     }
 
@@ -919,7 +931,7 @@ export class RegionalLayerLifecycleController<TConverted> {
   private pumpChunkQueue(ch: ChunkLayerRuntimeState): void {
     while (
       !this.disposed &&
-      ch.inflightByKey.size < this.maxConcurrentChunkLoads &&
+      ch.activeFetchCount < this.maxConcurrentChunkLoads &&
       ch.queuedByKey.size > 0
     ) {
       // Pick closest chunk to current viewport center
@@ -986,6 +998,7 @@ export class RegionalLayerLifecycleController<TConverted> {
 
     const chunkAbort = new AbortController();
     ch.inflightAbortByKey.set(meta.key, chunkAbort);
+    ch.activeFetchCount += 1;
 
     const task: Promise<RegionalLayerLoadOutcome> = (async () => {
       const tStart = performance.now();
@@ -1127,8 +1140,13 @@ export class RegionalLayerLifecycleController<TConverted> {
         });
         return { layerId: ch.layerId, chunkKey: meta.key, status: 'error' as const, error: message };
       } finally {
-        ch.inflightByKey.delete(meta.key);
-        ch.inflightAbortByKey.delete(meta.key);
+        ch.activeFetchCount = Math.max(0, ch.activeFetchCount - 1);
+        if (ch.inflightByKey.get(meta.key) === task) {
+          ch.inflightByKey.delete(meta.key);
+        }
+        if (ch.inflightAbortByKey.get(meta.key) === chunkAbort) {
+          ch.inflightAbortByKey.delete(meta.key);
+        }
         if (!this.disposed) {
           this.pumpChunkQueue(ch);
           this.syncChunkEntry(ch.layerId);

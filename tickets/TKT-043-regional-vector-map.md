@@ -2,7 +2,7 @@
 id: TKT-043
 title: "Lightweight Regional Vector Map"
 type: feature
-status: in_progress
+status: closed
 priority: high
 created: 2026-12-12
 updated: 2026-12-13
@@ -32,8 +32,8 @@ The owner accepts a 2D map and an explicit map-mode switch. Regional presentatio
 - [x] Reproducible bounded vector preparation with identity/coverage validation, deterministic tests and no dependency on detailed 3D meshes.
 - [x] Regional pan/zoom, geographic selection and synthetic moving-symbol, route and area overlays demonstrated; incidental details omitted; no hidden intelligence implied by geography.
 - [x] Known coordinate fixtures round-trip between vector map and existing baked UTM coordinates within a documented tolerance appropriate for selecting a destination; source feature mapping tested, including tile/extract boundaries.
-- [ ] Benchmark and documented owner commands for real Twente vector generation and evaluation; report actual synthetic and owner measurements separately. *(Owner ran real-Twente v1.2.0 baseline: `18.66 MiB`, `484,964` features, `1,046.3 MiB` peak JS heap. Runtime memory optimizations and `--compare-baseline` benchmark suite implemented and synthetically verified; final owner hardware memory comparison on existing `twente-full-v12.rvmap.sqlite` pending.)*
-- [x] Owner accepts visual usefulness/readability and responsiveness before closure. *(Owner accepted v1.2.0 visual usefulness, complete building representation, and interactive responsiveness on real Twente; final ticket closure awaits acceptable owner hardware memory benchmark.)*
+- [x] Benchmark and documented owner commands for real Twente vector generation and evaluation; report actual synthetic and owner measurements separately. *(Owner ran real-Twente hardware `--compare-baseline` validation on `data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite` on 2026-12-13; 13/13 checks passed. See Verification and Report §5.)*
+- [x] Owner accepts visual usefulness/readability and responsiveness before closure. *(Owner accepted TKT-043 on 2026-12-13 following real-Twente hardware validation.)*
 
 ## Dependencies and boundaries
 
@@ -52,16 +52,20 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 
 ## Verification
 
-- **Status:** `in_progress` — final runtime memory optimization and strict offline housekeeping pass implemented on unchanged `RVMAP1` v1.2.0 and deterministically verified in sandbox; final owner hardware `--compare-baseline` memory verification on existing `twente-full-v12.rvmap.sqlite` remains open before closure.
+- **Status:** `closed` (`2026-12-13`) — accepted by owner following real-Twente hardware validation on `data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite`.
 - **Architectural decision & full report:**
   - [`docs/decisions/ADR-0019-lightweight-regional-vector-map.md`](../docs/decisions/ADR-0019-lightweight-regional-vector-map.md) — library trade-off evaluation (`ol` v10 Canvas2D), `RVMAP1` v1.2.0 complete physical building representation (`buildings_major` `>= 400 m²` + spatially chunked `4,096 m` `buildings_detail` `< 400 m²`), direct flat-coordinate OL decoding + compact metadata, adaptive chunk/feature/byte residency budgets (`10` chunks / `45,000` features / `48 MiB`) protecting live viewport chunks, `4,000 ms` zoom-out inactive chunk release (`VectorSource.clear(true)`), `maxConcurrentChunkLoads = 2` + per-chunk abort & late-stale guards, strict zero-external-requests offline runtime, and reproducible `?memoryPolicy=baseline` comparison mode.
-  - [`docs/reports/tkt043-regional-vector-map.md`](../docs/reports/tkt043-regional-vector-map.md) — owner v1.2.0 real-Twente baseline (`18.66 MiB`, `484,964` features, `91.1 -> 354.6 -> 822.5 -> 1,046.3 MiB` peak), allocation/retention audit, runtime optimizations, `package-lock.json` / `npm audit` breakdown, synthetic `--compare-baseline` benchmark results, and zero-regeneration PowerShell & Bash owner commands.
+  - [`docs/reports/tkt043-regional-vector-map.md`](../docs/reports/tkt043-regional-vector-map.md) — implementation audit, sandbox synthetic verification, owner-supplied real-Twente hardware comparison (`§5`), and documented limitations.
 - **Automated checks executed (sandbox, 2026-12-13, memory optimization & housekeeping pass):**
-  - `npx tsx --test src/world/RegionalVectorMap.test.ts` — **18 / 18 passed** (`0` failed, `0` skipped; adds tests for direct flat-coordinate OL decoding parity & compact metadata, adaptive feature/byte residency eviction protecting live viewport chunks, inactive zoom-out release & rapid zoom-reversal cancellation, bounded concurrency + per-chunk abort + late-stale rejection, and strict zero-external-link `index.html` + CLI flag parsing).
-  - `npx tsx benchmarks/regionalVectorMapRunner.ts --synthetic --compare-baseline --quick --output=benchmarks/results/tkt043-synthetic-regional-map.json --markdown=benchmarks/results/tkt043-synthetic-regional-map.md` — **PASSED** (`0` external requests of **any** kind including fonts, `0` page errors, `0` failed layers, `0` demo overlays at startup, `52.0 KiB` pack / `532` features / `6` verified `buildings_detail` chunks, peak JS heap `91.5 -> 91.4 MiB`, post-zoom-out chunks remaining/released `6/0 -> 0/7`, real pointer drag at `16 m/px` rAF P95 `16.80 ms`, regional/local interactive drag P95 `16.70 ms / 33.40 ms`, max UTM round-trip error `0.0000 m`).
+  - `npx tsx --test src/world/RegionalVectorMap.test.ts` — **18 / 18 passed** (`0` failed, `0` skipped).
+  - `npx tsx benchmarks/regionalVectorMapRunner.ts --synthetic --compare-baseline --quick --output=benchmarks/results/tkt043-synthetic-regional-map.json --markdown=benchmarks/results/tkt043-synthetic-regional-map.md` — **PASSED** (`0` external requests incl. fonts, `0` page errors, `0` failed layers, `0.0000 m` max UTM round-trip error).
   - `npm test` — **560 total across 54 suites: 548 passed, 9 failed, 3 skipped** (all 9 failures are pre-existing unrelated road/railway geometry tests; `+5` new passing tests, zero regressions).
-  - `npm run docs:api` — **0 errors** (`5` pre-existing warnings).
-  - `npm run lint` (`tsc --noEmit`) & `npm run build` (`vite build`) — verified with `0` errors (`0 kB` added to default 3D viewer entry bundle).
-  - `package-lock.json` generated/synced and non-breaking `npm audit fix` applied (`2/8` resolved: `ws`, `cross-spawn`; remaining `6` accurately classified as legacy server-only live-Overpass XML or dev-only `typedoc`, zero browser/regional-map runtime exposure).
-- **Pending owner gate:**
-  1. Run `npx tsx benchmarks/regionalVectorMapRunner.ts --pack=data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite --compare-baseline --viewport=1920x1080 --stress-units=60 --output=benchmarks/results/tkt043-owner-twente-full-v12-memory.json --markdown=benchmarks/results/tkt043-owner-twente-full-v12-memory.md` on owner hardware (no pack regeneration needed) and confirm acceptable peak/post-GC retained heap, urban eviction/revisit latency, and zoom-out release before closing `TKT-043`.
+  - `npm run docs:api`, `npm run lint` (`tsc --noEmit`), `npm run build` (`vite build`) — verified with `0` errors.
+- **Owner-supplied hardware validation & closure (2026-12-13):**
+  - Dataset: `data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite` (owner benchmark artifacts `tkt043-owner-twente-full-v12-memory.json` / `.md`, supplied by owner rather than independently inspected in repository).
+  - Results (v1.2.0 Baseline → Optimized): Peak JS heap `1,231.5 -> 1,077.3 MiB`; Post-cold-zoom retained `328.9 -> 270.6 MiB`; Post-pan retained `382.6 -> 277.4 MiB`; Post-urban-navigation retained `479.5 -> 221.5 MiB`; Post-zoom-out retained `586.6 -> 257.0 MiB`; Peak resident building features `235,927 -> 93,667`; Peak resident chunks `16 -> 10`; Regional drag P95 `16.8 -> 16.7 ms`; Local-scale drag P95 `16.8 -> 16.8 ms`; Cold zoom completion `1,987 -> 1,808 ms`; Evicted-area revisit `1,127 -> 917 ms`.
+  - Additional owner-supplied checks: `13/13` validation checks passed, `33` distinct chunks exercised across `14` destinations, `54` cumulative LRU evictions, `14` stale requests cancelled or skipped, `0` remaining detailed chunks after zoom-out release, `0` external requests, `0` reported layer failures, `0` measured coordinate round-trip error.
+- **Deferred defects & remaining limitations recorded at closure:**
+  - **Deferred Windows lockfile defect:** `package-lock.json` generated on Linux lacked Windows x64 optional native dependencies (Rolldown, Lightning CSS, Tailwind Oxide, esbuild); repaired in `TKT-044` WP1.
+  - **Memory-measurement limitations:** Chromium `performance.memory.usedJSHeapSize` mixes transient allocations with retained objects until GC and does not directly measure off-heap Canvas2D / browser compositor / GPU backing stores.
+  - **Integrated dual-map lifecycle verification:** Standalone regional view accepted; cross-mode switching, shared resource budgets, and chunk abort/revisit edge cases during integrated dual-map transitions remain scoped to `TKT-044`.

@@ -2,10 +2,10 @@
 id: TKT-044
 title: "Dual-Map Navigation and Resource Lifecycle"
 type: feature
-status: open
+status: in_progress
 priority: high
 created: 2026-12-12
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # TKT-044 — Dual-Map Navigation and Resource Lifecycle
@@ -36,8 +36,9 @@ Requires usable outputs of [TKT-042](./TKT-042-local-single-resolution-streaming
 
 ## Related
 
-- `src/app/App.tsx`, `src/scene/MapScene.tsx`, `src/scene/CameraController.tsx`, `src/world/tiling/TileStreamManager.ts`
-- Outputs of [TKT-042](./TKT-042-local-single-resolution-streaming-baseline.md) and [TKT-043](./TKT-043-regional-vector-map.md)
+- `src/App.tsx`, `src/app/App.tsx`, `src/world/dualMap/DualMapNavigationContract.ts`, `src/components/regionalMap/RegionalVectorMapView.tsx`, `src/world/regionalMap/RegionalLayerLifecycle.ts`, `src/scene/CameraController.tsx`, `src/world/tiling/TileStreamManager.ts`, `scripts/verify-lockfile-integrity.ts`, `benchmarks/dualMapLifecycleRunner.ts`, `src/world/DualMapNavigationAndLifecycle.test.ts`
+- Outputs of [TKT-042](./TKT-042-local-single-resolution-streaming-baseline.md) (`closed`, 2026-12-12) and [TKT-043](./TKT-043-regional-vector-map.md) (`closed`, 2026-12-13)
+- [ADR-0020](../docs/decisions/ADR-0020-dual-map-navigation-and-resource-lifecycle.md) and [TKT-044 Report](../docs/reports/tkt044-dual-map-navigation-and-lifecycle.md)
 
 ## Shared scope and verification rules
 
@@ -47,4 +48,13 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 
 ## Verification
 
-- Status: Unverified — ticket created; no implementation or benchmark run yet.
+- **Status:** `in_progress` — WP0–WP6 implemented and verified in Linux x64 sandbox (synthetic data + SwiftShader WebGL); **open owner gates**: Windows x64 `npm ci`, real-Twente hardware benchmark (`npm run bench:dual-map`), interactive visual/UX acceptance, and transition policy sign-off (`full_release` default vs. opt-in `bounded_warm_cache`).
+- **Sandbox checks (2026-12-13):**
+  - `npm run verify:lockfile`: PASS (`lockfileVersion=3`, `7` optional parents, `69` optional entries, `11/11` `win32-x64` & `linux-x64` native checks); clean Linux x64 `npm ci --no-audit --no-fund`: PASS (`324` packages); `npm audit`: same 6 baseline advisories (not an independent security audit).
+  - `npx tsx --test src/world/DualMapNavigationAndLifecycle.test.ts`: PASS (`13/13`).
+  - `npx tsx --test src/world/WorkspaceUiAndSearch.test.ts`: PASS (`3/3`).
+  - `npx tsx --test src/world/RegionalVectorMap.test.ts`: PASS (`18/18`).
+  - `npm test`: `573` total (`561` passed, `9` pre-existing unrelated road/railway topology/geometry failures, `3` skipped); `0` TKT-042/043/044/workspace/tiling/streaming regressions.
+  - `npx tsx benchmarks/dualMapLifecycleRunner.ts --synthetic --cycles 4` (SwiftShader software WebGL, `1280×720`, ephemeral synthetic datasets): BOTH `full_release` and `bounded_warm_cache` PASSED `8/8` validation checks (`0 m` arrival error, `0` intervening tiles, WebGL Geom/Tex steady `37/1`, `0` external requests, `0` console/page errors; full metrics & measurement caveats in [`docs/reports/tkt044-dual-map-navigation-and-lifecycle.md`](../docs/reports/tkt044-dual-map-navigation-and-lifecycle.md)).
+  - `npm run lint` (`tsc --noEmit`), `npm run build`, and `npm run docs:api`: PASS (`0` errors).
+

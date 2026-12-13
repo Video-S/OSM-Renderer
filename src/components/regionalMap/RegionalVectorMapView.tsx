@@ -92,6 +92,8 @@ import {
   styleTransportFeature,
 } from '../../world/regionalMap/RegionalMapStyles';
 import type { UtmBox2D } from '../../world/tiling/TileGrid';
+import { EPSG_25832_CODE } from '../../world/tiling/RegionalProjection';
+import type { RegionalCameraSnapshot } from '../../world/dualMap/DualMapNavigationContract';
 
 export type RegionalInteractionTool = 'select' | 'draw_route' | 'draw_zone';
 
@@ -284,6 +286,20 @@ function readBrowserMemorySample(): RegionalMemorySample {
 export interface RegionalVectorMapViewProps {
   apiBaseUrl?: string;
   memoryPolicy?: RegionalMemoryPolicyMode;
+  /** Optional saved regional camera restored on mode switch (TKT-044). */
+  initialCamera?: RegionalCameraSnapshot | null;
+  /** Registers a synchronous zero-overhead regional camera reader for mode switches (TKT-044). */
+  onRegisterCameraReader?: (reader: (() => RegionalCameraSnapshot | null) | null) => void;
+  /** Explicit workspace mode switch back to Local 3D preserving saved local camera (TKT-044). */
+  onSwitchToLocal?: () => void;
+  /** Explicit destination handoff into Local 3D at the selected coordinates (TKT-044). */
+  onEnterLocalDestination?: (handoff: RegionalDestinationHandoff) => void;
+  /** Reports regional map initialization readiness to the dual-map workspace coordinator. */
+  onReadinessChange?: (status: 'loading' | 'ready' | 'failed', message?: string | null) => void;
+  /** Optional cached manifest metadata used only when bounded_warm_cache policy is enabled. */
+  cachedManifest?: RegionalVectorMapManifest | null;
+  /** Optional callback invoked when a manifest is loaded. */
+  onManifestLoaded?: (manifest: RegionalVectorMapManifest) => void;
 }
 
 function resolveRuntimeMemoryPolicy(
@@ -335,9 +351,22 @@ const STATIC_LAYER_TOGGLES: ReadonlyArray<{ id: RegionalVectorLayerId; label: st
 export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
   apiBaseUrl = '/api/regional-map',
   memoryPolicy,
+  initialCamera = null,
+  onRegisterCameraReader,
+  onSwitchToLocal,
+  onEnterLocalDestination,
+  onReadinessChange,
+  cachedManifest = null,
+  onManifestLoaded,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const olMapRef = useRef<OlMap | null>(null);
+  const initialCameraRef = useRef<RegionalCameraSnapshot | null>(initialCamera);
+  const cachedManifestRef = useRef<RegionalVectorMapManifest | null>(cachedManifest);
+  const onManifestLoadedRef = useRef(onManifestLoaded);
+  onManifestLoadedRef.current = onManifestLoaded;
+  const onReadinessChangeRef = useRef(onReadinessChange);
+  onReadinessChangeRef.current = onReadinessChange;
   const resolvedMemoryPolicyRef = useRef<RegionalChunkMemoryPolicy>(
     resolveRuntimeMemoryPolicy(memoryPolicy)
   );
@@ -1125,23 +1154,30 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       syncViewportDetailLayers();
     });
 
-    // Fetch offline manifest and initial overview layers with explicit abort & session isolation
+    // Fetch offline manifest (or reuse opt-in bounded warm manifest metadata) and initial overview layers
+    onReadinessChangeRef.current?.('loading', 'Loading regional vector map...');
     (async () => {
       try {
         const tManifest0 = performance.now();
-        const res = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/manifest`, {
-          signal: manifestAbortController.signal,
-        });
-        if (!res.ok) {
-          const text = await res.text();
-          throw new Error(`Manifest HTTP ${res.status}: ${text}`);
+        let loadedManifest: RegionalVectorMapManifest;
+        if (cachedManifestRef.current) {
+          loadedManifest = cachedManifestRef.current;
+        } else {
+          const res = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/manifest`, {
+            signal: manifestAbortController.signal,
+          });
+          if (!res.ok) {
+            const text = await res.text();
+            throw new Error(`Manifest HTTP ${res.status}: ${text}`);
+          }
+          loadedManifest = (await res.json()) as RegionalVectorMapManifest;
         }
-        const loadedManifest = (await res.json()) as RegionalVectorMapManifest;
         if (disposed || manifestAbortController.signal.aborted) return;
 
         perfStatsRef.current.manifestLoadMs = Number((performance.now() - tManifest0).toFixed(2));
         manifestRef.current = loadedManifest;
         setManifest(loadedManifest);
+        onManifestLoadedRef.current?.(loadedManifest);
 
         const activePolicy = resolveRuntimeMemoryPolicy(memoryPolicy);
         resolvedMemoryPolicyRef.current = activePolicy;
@@ -1224,9 +1260,10 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         lifecycleRef.current = controller;
         setLayerSnapshot(controller.getSnapshot());
 
-        // Fit map view cleanly to the region's UTM bounds
+        // Restore saved regional camera when returning from Local 3D, or fit region extent initially
+        const savedCam = initialCameraRef.current;
         const b = loadedManifest.metadata.utmBounds;
-        const center: [number, number] = [
+        const defaultCenter: [number, number] = [
           (b.minEasting + b.maxEasting) * 0.5,
           (b.minNorthing + b.maxNorthing) * 0.5,
         ];
@@ -1235,10 +1272,21 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
           (b.maxEasting - b.minEasting) / Math.max(320, mapSize[0] * 0.9),
           (b.maxNorthing - b.minNorthing) / Math.max(240, mapSize[1] * 0.9)
         );
+        const startCenter: [number, number] =
+          savedCam &&
+          Number.isFinite(savedCam.centerUtm[0]) &&
+          Number.isFinite(savedCam.centerUtm[1])
+            ? [savedCam.centerUtm[0], savedCam.centerUtm[1]]
+            : defaultCenter;
+        const startRes =
+          savedCam && Number.isFinite(savedCam.resolutionMetersPerPx) && savedCam.resolutionMetersPerPx > 0
+            ? Math.min(180, Math.max(1.0, savedCam.resolutionMetersPerPx))
+            : Math.min(180, Math.max(4, fitRes));
+
         const tOv0 = performance.now();
-        map.getView().setCenter(center);
-        map.getView().setResolution(Math.min(180, Math.max(4, fitRes)));
-        setViewResolution(map.getView().getResolution() ?? 42);
+        map.getView().setCenter(startCenter);
+        map.getView().setResolution(startRes);
+        setViewResolution(map.getView().getResolution() ?? startRes);
 
         // Initialize deterministic synthetic operational overlays (hidden by default for clean geography)
         const initialOverlays = createSyntheticOperationalOverlays(loadedManifest.metadata);
@@ -1258,15 +1306,17 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
 
         const failedOverview = outcomes.filter((o) => o.status === 'error');
         if (failedOverview.length === overviewIds.length) {
-          setLoadError(
-            failedOverview[0]?.error ?? 'All regional overview layers failed to load.'
-          );
+          const errMsg =
+            failedOverview[0]?.error ?? 'All regional overview layers failed to load.';
+          setLoadError(errMsg);
+          onReadinessChangeRef.current?.('failed', errMsg);
           return;
         }
 
         perfStatsRef.current.initialOverviewLoadMs = Number((performance.now() - tOv0).toFixed(2));
         isReadyRef.current = true;
         setIsReady(true);
+        onReadinessChangeRef.current?.('ready', null);
 
         // Also trigger any detail layers or spatial chunks already visible at initial viewport
         syncViewportDetailLayers();
@@ -1274,7 +1324,9 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         const isAbort =
           err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError';
         if (!disposed && !isAbort) {
-          setLoadError(err instanceof Error ? err.message : String(err));
+          const msg = err instanceof Error ? err.message : String(err);
+          setLoadError(msg);
+          onReadinessChangeRef.current?.('failed', msg);
         }
       }
     })();
@@ -1285,6 +1337,18 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       lifecycleRef.current?.dispose();
       lifecycleRef.current = null;
       chunkFeaturesRef.current.clear();
+      if (drawInteractionRef.current) {
+        map.removeInteraction(drawInteractionRef.current);
+        drawInteractionRef.current = null;
+      }
+      if (modifyRoutesInteractionRef.current) {
+        map.removeInteraction(modifyRoutesInteractionRef.current);
+        modifyRoutesInteractionRef.current = null;
+      }
+      if (modifyZonesInteractionRef.current) {
+        map.removeInteraction(modifyZonesInteractionRef.current);
+        modifyZonesInteractionRef.current = null;
+      }
       for (const id of REGIONAL_VECTOR_LAYER_IDS) {
         staticSources[id].clear(true);
       }
@@ -1293,8 +1357,26 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       routesSource.clear(true);
       unitsSource.clear(true);
       destinationSource.clear(true);
+      staticSourcesRef.current = null;
+      staticLayersRef.current = null;
+      intelSourceRef.current = null;
+      zonesSourceRef.current = null;
+      routesSourceRef.current = null;
+      unitsSourceRef.current = null;
+      destinationSourceRef.current = null;
+      intelLayerRef.current = null;
+      zonesLayerRef.current = null;
+      routesLayerRef.current = null;
+      unitsLayerRef.current = null;
+      manifestRef.current = null;
       isReadyRef.current = false;
+      if (passiveRafCaptureRef.current.rafId) {
+        cancelAnimationFrame(passiveRafCaptureRef.current.rafId);
+        passiveRafCaptureRef.current.rafId = 0;
+        passiveRafCaptureRef.current.active = false;
+      }
       map.setTarget(undefined);
+      map.dispose();
       olMapRef.current = null;
     };
   }, [
@@ -1304,6 +1386,35 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
     reloadNonce,
     syncOperationalLayersFromState,
   ]);
+
+  // Register synchronous zero-overhead regional camera reader for dual-map mode switches
+  useEffect(() => {
+    if (!onRegisterCameraReader) return;
+    onRegisterCameraReader(() => {
+      const view = olMapRef.current?.getView();
+      if (!view) return null;
+      const center = view.getCenter();
+      const res = view.getResolution();
+      if (
+        !center ||
+        center.length < 2 ||
+        !Number.isFinite(center[0]) ||
+        !Number.isFinite(center[1]) ||
+        typeof res !== 'number' ||
+        !Number.isFinite(res)
+      ) {
+        return null;
+      }
+      return {
+        projectionId: EPSG_25832_CODE,
+        centerUtm: [center[0], center[1]],
+        resolutionMetersPerPx: res,
+      };
+    });
+    return () => {
+      onRegisterCameraReader(null);
+    };
+  }, [onRegisterCameraReader]);
 
   // Synchronize static & operational layer visibility toggles
   useEffect(() => {
@@ -2039,14 +2150,27 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
               </p>
             </div>
           </div>
-          <a
-            href="/"
-            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-700 text-[11px] font-medium text-slate-300 hover:text-slate-100 hover:bg-slate-900 whitespace-nowrap shrink-0 transition"
-            title="Return to Local 3D Viewer"
-          >
-            <ArrowLeft className="w-3 h-3" />
-            3D View
-          </a>
+          {onSwitchToLocal ? (
+            <button
+              type="button"
+              data-testid="btn-switch-to-local-3d"
+              onClick={onSwitchToLocal}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-[11px] font-medium text-cyan-200 whitespace-nowrap shrink-0 transition cursor-pointer"
+              title="Switch to Local 3D View (M)"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              Local 3D
+            </button>
+          ) : (
+            <a
+              href="/"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-700 text-[11px] font-medium text-slate-300 hover:text-slate-100 hover:bg-slate-900 whitespace-nowrap shrink-0 transition"
+              title="Return to Local 3D Viewer"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              3D View
+            </a>
+          )}
         </div>
 
         {/* Scrollable Planning Controls */}
@@ -2552,6 +2676,17 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
                     WGS84: {lastDestination.lat.toFixed(5)}°, {lastDestination.lon.toFixed(5)}°
                   </div>
                 </div>
+                {onEnterLocalDestination && (
+                  <button
+                    type="button"
+                    data-testid="btn-enter-local-destination"
+                    onClick={() => onEnterLocalDestination(lastDestination)}
+                    className="w-full mt-1.5 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded border border-cyan-500/50 bg-cyan-500/20 hover:bg-cyan-500/30 text-xs font-semibold text-cyan-100 transition cursor-pointer"
+                  >
+                    <Crosshair className="w-3.5 h-3.5" />
+                    Enter Local 3D View Here
+                  </button>
+                )}
               </div>
             )}
           </div>

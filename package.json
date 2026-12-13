@@ -25,6 +25,8 @@
     "bench:hierarchical-streaming": "tsx benchmarks/hierarchicalStreamingRunner.ts",
     "bench:local-streaming": "tsx benchmarks/localSingleResStreamingRunner.ts",
     "bench:regional-map": "tsx benchmarks/regionalVectorMapRunner.ts",
+    "bench:dual-map": "tsx benchmarks/dualMapLifecycleRunner.ts",
+    "verify:lockfile": "tsx scripts/verify-lockfile-integrity.ts",
     "osm:fetch-overijssel": "tsx scripts/fetch-overijssel-pbf.ts",
     "osm:build-overijssel-index": "tsx scripts/build-overijssel-index.ts",
     "osm:build-search-index": "tsx scripts/build-overijssel-search-index.ts",

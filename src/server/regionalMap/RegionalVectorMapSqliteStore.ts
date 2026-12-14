@@ -867,7 +867,9 @@ export class RegionalVectorMapSqliteStore {
       this.layerStats.map((s) => s.layerId)
     );
     const layersToVerify =
-      this.metadata.schemaVersion === '1.2.0' || this.metadata.schemaVersion === '1.3.0'
+      this.metadata.schemaVersion === '1.2.0' ||
+      this.metadata.schemaVersion === '1.3.0' ||
+      this.metadata.schemaVersion === '1.4.0'
         ? REGIONAL_VECTOR_LAYER_IDS.filter((id) => presentLayerIds.has(id))
         : REGIONAL_VECTOR_LAYER_IDS;
 

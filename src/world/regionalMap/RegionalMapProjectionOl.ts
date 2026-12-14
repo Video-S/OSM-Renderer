@@ -113,6 +113,7 @@ export function regionalFeatureToOlFeature(
     lengthMeters: feat.lengthMeters ?? null,
     placement: feat.tags?.placement ?? null,
     layer: parsedLayer,
+    intermittent: feat.tags?.intermittent ?? null,
     tags: feat.tags ?? null,
     nonAuthoritativeDisplayGeometry: true,
   });
@@ -277,6 +278,7 @@ export function decodeEncodedPayloadToOlFeatures(
       if (typeof f.ar === 'number') props.areaSqMeters = f.ar;
       if (typeof f.ln === 'number') props.lengthMeters = f.ln;
       if (f.t?.placement) props.placement = f.t.placement;
+      if (f.t?.intermittent) props.intermittent = f.t.intermittent;
       if (f.t?.layer !== undefined) {
         const parsedLayer = Number(f.t.layer);
         if (Number.isFinite(parsedLayer) && parsedLayer !== 0) {
@@ -307,6 +309,7 @@ export function decodeEncodedPayloadToOlFeatures(
           lengthMeters: f.ln ?? null,
           placement: f.t?.placement ?? null,
           layer: parsedLayer,
+          intermittent: f.t?.intermittent ?? null,
           tags: f.t ?? null,
           nonAuthoritativeDisplayGeometry: true,
         },

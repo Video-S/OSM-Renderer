@@ -18,8 +18,15 @@ import {
   RVMAP_MAJOR_BUILDING_MIN_AREA_SQM,
   RVMAP_DEFAULT_CHUNK_SIZE_METERS,
   RVMAP_DESTINATION_ROUNDTRIP_TOLERANCE_METERS,
+  RVMAP_LAND_LOCAL_MIN_AREA_SQM,
+  RVMAP_LAND_OVERVIEW_MIN_AREA_SQM,
+  RVMAP_LAND_REGIONAL_MIN_AREA_SQM,
+  RVMAP_MIN_PHYSICAL_HOLE_AREA_SQM,
   RVMAP_QUANTIZED_ANCHOR_TOLERANCE_METERS,
   RVMAP_SCHEMA_VERSION,
+  RVMAP_WATER_LOCAL_STYLE_MIN_AREA_SQM,
+  RVMAP_WATER_OVERVIEW_MIN_AREA_SQM,
+  RVMAP_WATER_REGIONAL_MIN_AREA_SQM,
   computeGeneralizationPolicyHash,
   computePolygonAreaSqMeters,
   computeRingSignedAreaSqMeters,
@@ -30,6 +37,7 @@ import {
   simplifyBuildingPolygonSafelyUtm,
   simplifyBuildingRingSafelyUtm,
   simplifyClosedRingUtm,
+  simplifyLandWaterPolygonSafelyUtm,
   simplifyPolylineUtm,
   simplifyTransportLineSafelyUtm,
   studyLocalToRegionalDestination,
@@ -49,6 +57,7 @@ import {
   regionalFeatureToOlFeature,
 } from './regionalMap/RegionalMapProjectionOl';
 import {
+  REGIONAL_DEFAULT_MEMORY_POLICY,
   RegionalLayerLifecycleController,
   estimateRegionalChunkMemoryBytes,
 } from './regionalMap/RegionalLayerLifecycle';
@@ -66,9 +75,11 @@ import {
 } from './regionalMap/RegionalOperationalOverlays';
 import {
   styleBuildingFootprintFeature,
+  styleLandWaterFeature,
   styleMovingUnitFeature,
   styleSettlementFeature,
   styleTransportFeature,
+  styleWaterFeature,
 } from './regionalMap/RegionalMapStyles';
 import Feature from 'ol/Feature.js';
 import LineString from 'ol/geom/LineString.js';
@@ -78,6 +89,8 @@ import {
   buildRegionalVectorMapFromOsmStore,
   buildSyntheticRegionalVectorMapDataset,
   classifyPhysicalHighway,
+  classifyPhysicalLandOrWater,
+  selectLandWaterPolygonLayerId,
   writeSyntheticRegionalVectorMapPack,
 } from '../server/regionalMap/RegionalVectorMapBuilder';
 import {
@@ -97,6 +110,7 @@ import { parseBuildRegionalVectorMapCli } from '../../scripts/build-regional-vec
 import { parseRegionalVectorMapBenchmarkCli } from '../../benchmarks/regionalVectorMapRunner';
 import {
   auditRegionalBuildingCompleteness,
+  auditRegionalLandWaterCompleteness,
   auditRegionalTransportCompleteness,
 } from '../server/osm/GeographicCoverageAudit';
 import { deflateSync } from 'node:zlib';
@@ -537,8 +551,11 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
         const primary = store.readDecodedLayerFeatures('transport_primary');
         assert.ok(primary.some((f) => f.id === 'osm:way:1001' && f.kind === 'motorway'));
         assert.ok(primary.some((f) => f.id === 'osm:way:1002' && f.kind === 'rail_main'));
-        assert.ok(primary.some((f) => f.id === 'osm:way:1003' && f.kind === 'waterway_canal'));
         assert.ok(!primary.some((f) => f.osmId === 2001 || f.osmId === 2002));
+
+        // TKT-050: Linear surface waterways belong to the dedicated water layer stack (below roads/bridges)
+        const waterOverview = store.readDecodedLayerFeatures('water_overview');
+        assert.ok(waterOverview.some((f) => f.id === 'osm:way:1003' && f.kind === 'waterway_canal'));
 
         const localRoads = store.readDecodedLayerFeatures('transport_local');
         assert.ok(localRoads.some((f) => f.id === 'osm:way:2002' && f.kind === 'residential'));
@@ -981,12 +998,14 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
         ]);
         // Outer #2 (180m x 180m = 32,400 m²), disconnected to the east
         addWayFromUtm(6103, rect(350, 0, 180, 180));
-        // Significant island hole inside Outer #1 (70m x 70m = 4,900 m² >= 2,500 m²)
+        // Significant island hole inside Outer #1 (70m x 70m = 4,900 m² >= 4 m²)
         addWayFromUtm(6104, rect(30, 30, 70, 70));
-        // Tiny insignificant rock hole inside Outer #1 (12m x 12m = 144 m² < 2,500 m²)
+        // Smaller meaningful island hole inside Outer #1 (12m x 12m = 144 m² >= 4 m² — now retained under TKT-050!)
         addWayFromUtm(6105, rect(140, 140, 12, 12));
-        // Tiny disconnected outer pond (20m x 20m = 400 m² < 10,000 m²)
+        // Disconnected outer pond (20m x 20m = 400 m² >= 1 m² — now retained under TKT-050!)
         addWayFromUtm(6106, rect(700, 0, 20, 20));
+        // Degenerate sub-4 m² rock/sliver hole inside Outer #1 (1.5m x 1.5m = 2.25 m² < 4 m² -> omitted)
+        addWayFromUtm(6107, rect(170, 170, 1.5, 1.5));
 
         const b6001Min = utmToGeo(baseE - 10, baseN - 10);
         const b6001Max = utmToGeo(baseE + 750, baseN + 250);
@@ -999,6 +1018,7 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
             { type: 'way', ref: 6104, role: 'inner' },
             { type: 'way', ref: 6105, role: 'inner' },
             { type: 'way', ref: 6106, role: 'outer' },
+            { type: 'way', ref: 6107, role: 'inner' },
           ]),
           JSON.stringify({ type: 'multipolygon', natural: 'water', name: 'Twente Twin Reservoir' })
         );
@@ -1062,7 +1082,7 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
         preset: 'twente-pilot',
       });
 
-      assert.ok(built.metadata.omittedCounts.smallHolesOmitted >= 1, 'Tiny inner hole should be accounted');
+      assert.ok(built.metadata.omittedCounts.smallHolesOmitted >= 1, 'Degenerate sub-4 m² inner hole should be accounted');
       assert.ok(
         built.metadata.omittedCounts.incompleteRelationPartsOmitted >= 2,
         'Missing way and unclosed segment should be accounted'
@@ -1070,23 +1090,26 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
 
       const store = new RegionalVectorMapSqliteStore(outPackPath);
       try {
-        const landWater = store.readDecodedLayerFeatures('land_water_overview');
-        const reservoir = landWater.find((f) => f.id === 'osm:relation:6001');
-        assert.ok(reservoir, 'Expected MultiPolygon reservoir osm:relation:6001');
+        const waterOverview = store.readDecodedLayerFeatures('water_overview');
+        const reservoir = waterOverview.find((f) => f.id === 'osm:relation:6001');
+        assert.ok(reservoir, 'Expected MultiPolygon reservoir osm:relation:6001 in water_overview');
         assert.equal(reservoir.geomType, 'MultiPolygon');
         const mpCoords = reservoir.coords as [number, number][][][];
-        assert.equal(mpCoords.length, 2, 'Expected both significant disconnected outer polygons');
-        // Outer #1 (largest) has outer ring + 1 significant island hole (tiny hole omitted)
-        assert.equal(mpCoords[0].length, 2, 'Outer #1 should contain its significant island hole');
+        assert.equal(mpCoords.length, 3, 'Expected all 3 valid disconnected outer polygons (including 400 m² pond)');
+        // Outer #1 (largest) has outer ring + BOTH meaningful island holes (4,900 m² & 144 m²; sub-4 m² hole omitted)
+        assert.equal(mpCoords[0].length, 3, 'Outer #1 should contain both meaningful island holes');
         assert.equal(mpCoords[1].length, 1, 'Outer #2 should have no holes');
-        // Winding order: outer CCW (>0), hole CW (<0)
+        assert.equal(mpCoords[2].length, 1, 'Outer #3 (400 m² pond) should be preserved');
+        // Winding order: outer CCW (>0), holes CW (<0)
         assert.ok(computeRingSignedAreaSqMeters(mpCoords[0][0]) > 0, 'Outer #1 must be CCW');
-        assert.ok(computeRingSignedAreaSqMeters(mpCoords[0][1]) < 0, 'Inner hole must be CW');
+        assert.ok(computeRingSignedAreaSqMeters(mpCoords[0][1]) < 0, 'Inner hole #1 must be CW');
+        assert.ok(computeRingSignedAreaSqMeters(mpCoords[0][2]) < 0, 'Inner hole #2 must be CW');
         assert.ok(computeRingSignedAreaSqMeters(mpCoords[1][0]) > 0, 'Outer #2 must be CCW');
-        // Net area ~ (40,000 - 4,900) + 32,400 = 67,500 m²
+        assert.ok(computeRingSignedAreaSqMeters(mpCoords[2][0]) > 0, 'Outer #3 must be CCW');
+        // Net area ~ (40,000 - 4,900 - 144) + 32,400 + 400 = 67,756 m²
         assert.ok(
-          reservoir.areaSqMeters !== undefined && Math.abs(reservoir.areaSqMeters - 67_500) < 500,
-          `Expected net area ~67,500 m², got ${reservoir.areaSqMeters}`
+          reservoir.areaSqMeters !== undefined && Math.abs(reservoir.areaSqMeters - 67_756) < 500,
+          `Expected net area ~67,756 m², got ${reservoir.areaSqMeters}`
         );
 
         // Verify OpenLayers conversion produces a valid MultiPolygon
@@ -1095,6 +1118,7 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
         assert.equal(olFeat.getGeometry()?.getType(), 'MultiPolygon');
 
         // Incomplete forest relation preserves valid outer & records incomplete tag
+        const landWater = store.readDecodedLayerFeatures('land_water_overview');
         const forest = landWater.find((f) => f.id === 'osm:relation:6002');
         assert.ok(forest, 'Expected valid outer of incomplete relation osm:relation:6002');
         assert.equal(forest.geomType, 'Polygon');
@@ -3353,9 +3377,16 @@ describe('TKT-048 Regional Building Correctness', () => {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
 
-        const legacyV12LayerIds: RegionalVectorLayerId[] = REGIONAL_VECTOR_LAYER_IDS.filter(
-          (id) => id !== 'transport_local' && id !== 'transport_paths'
-        );
+        const legacyV12LayerIds: RegionalVectorLayerId[] = [
+          'extract_boundary',
+          'land_water_overview',
+          'transport_primary',
+          'settlements_major',
+          'transport_secondary',
+          'settlements_minor',
+          'buildings_major',
+          'buildings_detail',
+        ];
         const layerStats: Array<Record<string, unknown>> = [];
         for (const layerId of legacyV12LayerIds) {
           const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
@@ -4322,9 +4353,16 @@ describe('TKT-049 Regional Road and Path Coverage', () => {
         schemaVersion: '1.3.0',
         builderVersion: '1.3.0-tkt048',
       };
-      const v13LayerIds: RegionalVectorLayerId[] = REGIONAL_VECTOR_LAYER_IDS.filter(
-        (id) => id !== 'transport_local' && id !== 'transport_paths'
-      );
+      const v13LayerIds: RegionalVectorLayerId[] = [
+        'extract_boundary',
+        'land_water_overview',
+        'transport_primary',
+        'settlements_major',
+        'transport_secondary',
+        'settlements_minor',
+        'buildings_major',
+        'buildings_detail',
+      ];
 
       const db = new DatabaseSync(legacyPackPath);
       try {
@@ -4565,6 +4603,991 @@ describe('TKT-049 Regional Road and Path Coverage', () => {
         assert.equal(body.metadata.schemaVersion, '1.3.0');
       } finally {
         httpCtrl.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ============================================================================
+// TKT-050 — Regional Land and Water Coverage (RVMAP1 v1.5.0)
+// ============================================================================
+
+describe('TKT-050 Regional Land and Water Coverage', () => {
+  function createEmptyCanonicalOsmStore(dbPath: string): DatabaseSync {
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE nodes (id INTEGER PRIMARY KEY, lon REAL NOT NULL, lat REAL NOT NULL, tags_json TEXT);
+      CREATE VIRTUAL TABLE tagged_node_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+      CREATE TABLE ways (id INTEGER PRIMARY KEY, refs_json TEXT NOT NULL, tags_json TEXT);
+      CREATE VIRTUAL TABLE way_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+      CREATE TABLE relations (id INTEGER PRIMARY KEY, members_json TEXT NOT NULL, tags_json TEXT);
+      CREATE VIRTUAL TABLE relation_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+    `);
+    const insMeta = db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
+    insMeta.run('schema_version', OVERIJSSEL_INDEX_SCHEMA_VERSION);
+    insMeta.run('snapshot_id', OVERIJSSEL_SNAPSHOT_ID);
+    insMeta.run('source_sha256', OVERIJSSEL_PBF_EXPECTED_SHA256);
+    insMeta.run('osm_timestamp', OVERIJSSEL_OSM_TIMESTAMP_ISO);
+    insMeta.run('attribution', OVERIJSSEL_ATTRIBUTION);
+    return db;
+  }
+
+  function makeUtmStoreHelpers(db: DatabaseSync) {
+    const insNode = db.prepare('INSERT INTO nodes (id, lon, lat, tags_json) VALUES (?, ?, ?, ?)');
+    const insWay = db.prepare('INSERT INTO ways (id, refs_json, tags_json) VALUES (?, ?, ?)');
+    const insWayRt = db.prepare(
+      'INSERT INTO way_rtree (id, min_lon, max_lon, min_lat, max_lat) VALUES (?, ?, ?, ?, ?)'
+    );
+    const insRel = db.prepare('INSERT INTO relations (id, members_json, tags_json) VALUES (?, ?, ?)');
+    const insRelRt = db.prepare(
+      'INSERT INTO relation_rtree (id, min_lon, max_lon, min_lat, max_lat) VALUES (?, ?, ?, ?, ?)'
+    );
+
+    let nextNodeId = 500_000;
+    const nodeCache = new Map<string, number>();
+
+    const getOrAddNode = (e: number, n: number): { id: number; lon: number; lat: number } => {
+      const key = `${e.toFixed(2)},${n.toFixed(2)}`;
+      const [lon, lat] = utm32NToGeo(e, n);
+      let id = nodeCache.get(key);
+      if (id === undefined) {
+        id = nextNodeId++;
+        nodeCache.set(key, id);
+        insNode.run(id, lon, lat, null);
+      }
+      return { id, lon, lat };
+    };
+
+    const addWay = (wayId: number, utmCoords: [number, number][], tags: Record<string, string>) => {
+      const refs: number[] = [];
+      let minLon = Infinity;
+      let maxLon = -Infinity;
+      let minLat = Infinity;
+      let maxLat = -Infinity;
+      for (const [e, n] of utmCoords) {
+        const pt = getOrAddNode(e, n);
+        refs.push(pt.id);
+        if (pt.lon < minLon) minLon = pt.lon;
+        if (pt.lon > maxLon) maxLon = pt.lon;
+        if (pt.lat < minLat) minLat = pt.lat;
+        if (pt.lat > maxLat) maxLat = pt.lat;
+      }
+      insWay.run(wayId, JSON.stringify(refs), JSON.stringify(tags));
+      insWayRt.run(wayId, minLon, maxLon, minLat, maxLat);
+      return { minLon, maxLon, minLat, maxLat };
+    };
+
+    const addRelation = (
+      relId: number,
+      members: Array<{ type: 'way'; ref: number; role: string }>,
+      tags: Record<string, string>,
+      bboxUtm: [number, number, number, number]
+    ) => {
+      const [minLon, minLat] = utm32NToGeo(bboxUtm[0], bboxUtm[1]);
+      const [maxLon, maxLat] = utm32NToGeo(bboxUtm[2], bboxUtm[3]);
+      insRel.run(relId, JSON.stringify(members), JSON.stringify(tags));
+      insRelRt.run(relId, minLon, maxLon, minLat, maxLat);
+    };
+
+    const rect = (e0: number, n0: number, w: number, h: number): [number, number][] => [
+      [e0, n0],
+      [e0 + w, n0],
+      [e0 + w, n0 + h],
+      [e0, n0 + h],
+      [e0, n0],
+    ];
+
+    return { addWay, addRelation, rect };
+  }
+
+  it('covers Scenarios 1-4: classifies physical land, water, linear waterways, intermittent hydrology, buried culverts, and parking vs stalls', () => {
+    const validKind = (tags: Record<string, string>, isClosedWay = true) => {
+      const r = classifyPhysicalLandOrWater(tags, { isClosedWay });
+      assert.ok(r && r.status === 'valid', `Expected valid classification for ${JSON.stringify(tags)}`);
+      return r.kind;
+    };
+    const excludedReason = (tags: Record<string, string>, isClosedWay = true) => {
+      const r = classifyPhysicalLandOrWater(tags, { isClosedWay });
+      assert.ok(r && r.status === 'excluded', `Expected excluded classification for ${JSON.stringify(tags)}`);
+      return r.reason;
+    };
+
+    assert.equal(validKind({ natural: 'water' }), 'water_body');
+    assert.equal(validKind({ landuse: 'forest' }), 'forest');
+    assert.equal(validKind({ landuse: 'farmland' }), 'farmland');
+    assert.equal(validKind({ landuse: 'orchard' }), 'orchard');
+    assert.equal(validKind({ landuse: 'meadow' }), 'meadow');
+    assert.equal(validKind({ landuse: 'grass' }), 'grass');
+    assert.equal(validKind({ natural: 'heath' }), 'heath');
+    assert.equal(validKind({ natural: 'wetland' }), 'wetland');
+    assert.equal(validKind({ landuse: 'quarry' }), 'quarry');
+    assert.equal(validKind({ leisure: 'park' }), 'park');
+    assert.equal(validKind({ leisure: 'pitch' }), 'pitch');
+    assert.equal(validKind({ leisure: 'playground' }), 'playground');
+    assert.equal(validKind({ leisure: 'garden' }), 'garden');
+    assert.equal(validKind({ landuse: 'cemetery' }), 'cemetery');
+    assert.equal(validKind({ landuse: 'allotments' }), 'allotments');
+    assert.equal(validKind({ amenity: 'parking' }), 'parking');
+    assert.equal(excludedReason({ amenity: 'parking', parking: 'multi-storey' }), 'non_surface_or_stall_parking');
+    assert.equal(excludedReason({ amenity: 'parking_space' }), 'non_surface_or_stall_parking');
+    assert.equal(excludedReason({ waterway: 'ditch', tunnel: 'culvert' }, false), 'buried_culvert');
+    assert.equal(excludedReason({ waterway: 'stream', covered: 'yes' }, false), 'buried_culvert');
+    assert.equal(excludedReason({ waterway: 'drain', location: 'underground' }, false), 'buried_culvert');
+
+    const streamRes = classifyPhysicalLandOrWater({ waterway: 'stream', intermittent: 'yes' }, { isClosedWay: false });
+    assert.ok(streamRes && streamRes.status === 'valid');
+    assert.equal(streamRes.kind, 'waterway_stream');
+    assert.equal(streamRes.fixedLayerId, 'water_regional');
+    assert.equal(streamRes.intermittent, true);
+
+    const ditchRes = classifyPhysicalLandOrWater({ waterway: 'ditch', seasonal: 'winter' }, { isClosedWay: false });
+    assert.ok(ditchRes && ditchRes.status === 'valid');
+    assert.equal(ditchRes.kind, 'waterway_ditch');
+    assert.equal(ditchRes.fixedLayerId, 'water_detail');
+    assert.equal(ditchRes.intermittent, true);
+
+    assert.equal(selectLandWaterPolygonLayerId('land', RVMAP_LAND_OVERVIEW_MIN_AREA_SQM), 'land_water_overview');
+    assert.equal(selectLandWaterPolygonLayerId('land', RVMAP_LAND_REGIONAL_MIN_AREA_SQM), 'land_regional');
+    assert.equal(selectLandWaterPolygonLayerId('land', RVMAP_LAND_LOCAL_MIN_AREA_SQM), 'land_local');
+    assert.equal(selectLandWaterPolygonLayerId('land', 80), 'land_detail');
+    assert.equal(selectLandWaterPolygonLayerId('water_body', RVMAP_WATER_OVERVIEW_MIN_AREA_SQM), 'water_overview');
+    assert.equal(selectLandWaterPolygonLayerId('water_body', RVMAP_WATER_REGIONAL_MIN_AREA_SQM), 'water_regional');
+    assert.equal(selectLandWaterPolygonLayerId('water_body', 250), 'water_detail');
+    assert.equal(selectLandWaterPolygonLayerId('water_body', 50), 'water_detail');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt050-s1-4-'));
+    try {
+      const osmDbPath = path.join(tmpDir, 'osm.sqlite');
+      const packPath = path.join(tmpDir, 'pack.rvmap.sqlite');
+      const db = createEmptyCanonicalOsmStore(osmDbPath);
+      const baseE = 349_500;
+      const baseN = 5_792_500;
+      try {
+        const { addWay, rect } = makeUtmStoreHelpers(db);
+        addWay(8101, rect(baseE, baseN, 120, 100), { natural: 'water', name: 'Large Lake' });
+        addWay(8102, rect(baseE + 200, baseN, 50, 40), { natural: 'water', name: 'Park Pond' });
+        addWay(8103, rect(baseE + 300, baseN, 20, 20), { natural: 'water', water: 'pond' });
+        addWay(8104, rect(baseE + 350, baseN, 8, 8), { natural: 'water', water: 'pond' });
+
+        addWay(
+          8110,
+          [
+            [baseE, baseN + 200],
+            [baseE + 180, baseN + 205],
+          ],
+          { waterway: 'stream' }
+        );
+        addWay(
+          8111,
+          [
+            [baseE, baseN + 240],
+            [baseE + 120, baseN + 240],
+          ],
+          { waterway: 'ditch', intermittent: 'yes' }
+        );
+        addWay(
+          8112,
+          [
+            [baseE + 120, baseN + 240],
+            [baseE + 220, baseN + 240],
+          ],
+          { waterway: 'drain', seasonal: 'spring' }
+        );
+        addWay(
+          8113,
+          [
+            [baseE + 220, baseN + 240],
+            [baseE + 240, baseN + 240],
+          ],
+          { waterway: 'ditch', tunnel: 'culvert' }
+        );
+        addWay(
+          8114,
+          [
+            [baseE + 250, baseN + 240],
+            [baseE + 270, baseN + 240],
+          ],
+          { waterway: 'stream', covered: 'yes' }
+        );
+
+        addWay(8120, rect(baseE, baseN + 400, 200, 150), { landuse: 'forest', name: 'Twickel Woods' });
+        addWay(8121, rect(baseE + 250, baseN + 400, 200, 150), { landuse: 'farmland' });
+        addWay(8122, rect(baseE, baseN + 600, 80, 60), { landuse: 'orchard' });
+        addWay(8123, rect(baseE + 100, baseN + 600, 80, 50), { landuse: 'meadow' });
+        addWay(8124, rect(baseE + 200, baseN + 600, 70, 50), { natural: 'heath' });
+        addWay(8125, rect(baseE + 300, baseN + 600, 70, 50), { natural: 'wetland' });
+        addWay(8126, rect(baseE + 400, baseN + 600, 60, 50), { landuse: 'quarry' });
+        addWay(8127, rect(baseE, baseN + 720, 30, 25), { leisure: 'park', name: 'Pocket Park' });
+        addWay(8128, rect(baseE + 50, baseN + 720, 30, 20), { leisure: 'pitch', sport: 'soccer' });
+        addWay(8129, rect(baseE + 100, baseN + 720, 20, 15), { landuse: 'cemetery' });
+        addWay(8130, rect(baseE + 140, baseN + 720, 20, 15), { landuse: 'allotments' });
+        addWay(8131, rect(baseE + 180, baseN + 720, 25, 20), { amenity: 'parking', surface: 'asphalt' });
+        addWay(8132, rect(baseE, baseN + 780, 12, 10), { leisure: 'playground' });
+        addWay(8133, rect(baseE + 20, baseN + 780, 10, 10), { leisure: 'garden' });
+        addWay(8134, rect(baseE + 40, baseN + 780, 10, 8), { landuse: 'grass' });
+
+        addWay(8140, rect(baseE + 80, baseN + 780, 30, 20), { amenity: 'parking', parking: 'multi-storey' });
+        addWay(8141, rect(baseE + 120, baseN + 780, 5, 2.5), { amenity: 'parking_space' });
+        addWay(8142, rect(baseE + 140, baseN + 780, 40, 40), { landuse: 'proposed' });
+      } finally {
+        db.close();
+      }
+
+      const built = buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmDbPath,
+        outPath: packPath,
+        preset: 'twente-pilot',
+      });
+
+      assert.equal(built.metadata.schemaVersion, RVMAP_SCHEMA_VERSION);
+      assert.equal(built.metadata.omittedCounts.buriedCulvertsOmitted, 2);
+      assert.equal(built.metadata.omittedCounts.nonSurfaceOrStallParkingOmitted, 2);
+      assert.equal(built.metadata.omittedCounts.nonPhysicalLandWaterOmitted, 1);
+
+      const store = new RegionalVectorMapSqliteStore(packPath);
+      try {
+        const wOverview = store.readDecodedLayerFeatures('water_overview');
+        const wRegional = store.readDecodedLayerFeatures('water_regional');
+        const wDetail = store.readDecodedLayerFeatures('water_detail');
+        const lOverview = store.readDecodedLayerFeatures('land_water_overview');
+        const lRegional = store.readDecodedLayerFeatures('land_regional');
+        const lLocal = store.readDecodedLayerFeatures('land_local');
+        const lDetail = store.readDecodedLayerFeatures('land_detail');
+
+        assert.ok(wOverview.some((f) => f.id === 'osm:way:8101' && f.kind === 'water_body'));
+        assert.ok(wRegional.some((f) => f.id === 'osm:way:8102' && f.kind === 'water_body'));
+        assert.ok(wRegional.some((f) => f.id === 'osm:way:8110' && f.kind === 'waterway_stream'), 'Unnamed stream MUST be preserved');
+        assert.ok(wDetail.some((f) => f.id === 'osm:way:8103' && f.kind === 'water_pond'));
+        const microPond = wDetail.find((f) => f.id === 'osm:way:8104');
+        assert.ok(microPond && (microPond.areaSqMeters ?? 0) < RVMAP_WATER_LOCAL_STYLE_MIN_AREA_SQM);
+
+        const intermittentDitch = wDetail.find((f) => f.id === 'osm:way:8111');
+        assert.ok(intermittentDitch && intermittentDitch.tags?.intermittent === 'yes');
+        const seasonalDrain = wDetail.find((f) => f.id === 'osm:way:8112');
+        assert.ok(seasonalDrain && seasonalDrain.tags?.intermittent === 'yes');
+        assert.ok(!wDetail.some((f) => f.osmId === 8113 || f.osmId === 8114), 'Buried culverts MUST NOT be emitted');
+
+        ensureUtm32NOlProjection();
+        const olMicroPond = regionalFeatureToOlFeature(microPond);
+        assert.equal(
+          styleWaterFeature(olMicroPond, 10),
+          undefined,
+          'Micro-pond (< 100 m²) must be hidden above 6 m/px'
+        );
+        const microStyleClose = styleWaterFeature(olMicroPond, 4);
+        assert.ok(
+          microStyleClose && microStyleClose.getFill() !== null,
+          'Micro-pond (< 100 m²) must render at <= 6 m/px'
+        );
+
+        const olNormalPond = regionalFeatureToOlFeature(wDetail.find((f) => f.id === 'osm:way:8103')!);
+        const normalPondStyle = styleWaterFeature(olNormalPond, 10);
+        assert.ok(
+          normalPondStyle && normalPondStyle.getFill() !== null,
+          'Medium pond (400 m²) must render at <= 14 m/px'
+        );
+
+        const olDitch = regionalFeatureToOlFeature(intermittentDitch);
+        assert.equal(olDitch.get('intermittent'), 'yes');
+        const ditchStroke = styleWaterFeature(olDitch, 4)?.getStroke();
+        assert.ok(
+          Array.isArray(ditchStroke?.getLineDash()) && (ditchStroke!.getLineDash()!.length ?? 0) > 0,
+          'Intermittent waterway must use dashed stroke styling'
+        );
+
+        assert.ok(lOverview.some((f) => f.id === 'osm:way:8120' && f.kind === 'forest'));
+        assert.ok(lOverview.some((f) => f.id === 'osm:way:8121' && f.kind === 'farmland'));
+        assert.ok(lRegional.some((f) => f.id === 'osm:way:8122' && f.kind === 'orchard'));
+        assert.ok(lRegional.some((f) => f.id === 'osm:way:8123' && f.kind === 'meadow'));
+        assert.ok(lRegional.some((f) => f.id === 'osm:way:8124' && f.kind === 'heath'));
+        assert.ok(lRegional.some((f) => f.id === 'osm:way:8125' && f.kind === 'wetland'));
+        assert.ok(lRegional.some((f) => f.id === 'osm:way:8126' && f.kind === 'quarry'));
+        assert.ok(lLocal.some((f) => f.id === 'osm:way:8127' && f.kind === 'park'));
+        assert.ok(lLocal.some((f) => f.id === 'osm:way:8128' && f.kind === 'pitch'));
+        assert.ok(lLocal.some((f) => f.id === 'osm:way:8129' && f.kind === 'cemetery'));
+        assert.ok(lLocal.some((f) => f.id === 'osm:way:8130' && f.kind === 'allotments'));
+        assert.ok(lLocal.some((f) => f.id === 'osm:way:8131' && f.kind === 'parking'));
+        assert.ok(lDetail.some((f) => f.id === 'osm:way:8132' && f.kind === 'playground'));
+        assert.ok(lDetail.some((f) => f.id === 'osm:way:8133' && f.kind === 'garden'));
+        assert.ok(lDetail.some((f) => f.id === 'osm:way:8134' && f.kind === 'grass'));
+
+        const allLandIds = new Set([...lOverview, ...lRegional, ...lLocal, ...lDetail].map((f) => f.osmId));
+        assert.equal(allLandIds.has(8140), false, 'Multi-storey parking must not emit surface parking');
+        assert.equal(allLandIds.has(8141), false, 'Parking space stall must not emit surface parking');
+        assert.equal(allLandIds.has(8142), false, 'Proposed landuse must not emit physical land');
+      } finally {
+        store.close();
+      }
+
+      const audit = auditRegionalLandWaterCompleteness(osmDbPath, packPath);
+      assert.equal(audit.reconciliation.reconciledCleanly, true);
+      assert.equal(audit.reconciliation.unexplainedMissingLandWater.count, 0);
+      assert.equal(audit.reconciliation.unexplainedExtraLandWater.count, 0);
+      assert.equal(audit.reconciliation.duplicateLandWaterFeatureIds.count, 0);
+      assert.equal(audit.reconciliation.chunkExtentViolations.count, 0);
+      assert.equal(audit.accountedExclusions.buriedCulvertsOmitted, 2);
+      assert.equal(audit.accountedExclusions.nonSurfaceOrStallParkingOmitted, 2);
+      assert.equal(audit.accountedExclusions.nonPhysicalLifecycleOmitted, 1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers Scenario 5: enforces deterministic intra-layer and cross-layer drawing order (broad landuse < ground cover < paved civic < water < transport < buildings)', () => {
+    const mkPolyFeat = (kind: string, layerId: string) =>
+      new Feature({
+        geometry: new Polygon([
+          [
+            [0, 0],
+            [20, 0],
+            [20, 20],
+            [0, 20],
+            [0, 0],
+          ],
+        ]),
+        kind,
+        layerId,
+        areaSqMeters: 400,
+      });
+
+    const builtUpZ = styleLandWaterFeature(mkPolyFeat('built_up', 'land_local'), 5).getZIndex() ?? 0;
+    const farmlandZ = styleLandWaterFeature(mkPolyFeat('farmland', 'land_local'), 5).getZIndex() ?? 0;
+    const parkZ = styleLandWaterFeature(mkPolyFeat('park', 'land_local'), 5).getZIndex() ?? 0;
+    const forestZ = styleLandWaterFeature(mkPolyFeat('forest', 'land_local'), 5).getZIndex() ?? 0;
+    const pitchZ = styleLandWaterFeature(mkPolyFeat('pitch', 'land_local'), 5).getZIndex() ?? 0;
+    const parkingZ = styleLandWaterFeature(mkPolyFeat('parking', 'land_local'), 5).getZIndex() ?? 0;
+    const waterBodyZ = styleWaterFeature(mkPolyFeat('water_body', 'water_overview'), 5).getZIndex() ?? 0;
+    const waterwayZ =
+      styleWaterFeature(
+        new Feature({
+          geometry: new LineString([
+            [0, 0],
+            [20, 0],
+          ]),
+          kind: 'waterway_stream',
+          layerId: 'water_regional',
+        }),
+        5
+      ).getZIndex() ?? 0;
+
+    assert.ok(builtUpZ < parkZ, `Broad built_up (${builtUpZ}) must draw beneath park (${parkZ})`);
+    assert.ok(farmlandZ < forestZ, `Broad farmland (${farmlandZ}) must draw beneath forest (${forestZ})`);
+    assert.ok(parkZ < pitchZ, `Park (${parkZ}) must draw beneath sports pitch (${pitchZ})`);
+    assert.ok(pitchZ < parkingZ, `Ground cover pitch (${pitchZ}) must draw beneath paved surface parking (${parkingZ})`);
+    assert.ok(parkingZ < waterBodyZ, `Land/paved (${parkingZ}) must have lower intra-layer zIndex than water body (${waterBodyZ})`);
+    assert.ok(waterBodyZ < waterwayZ, `Water body (${waterBodyZ}) must draw beneath linear waterways (${waterwayZ})`);
+
+    const idx = (id: RegionalVectorLayerId) => REGIONAL_VECTOR_LAYER_IDS.indexOf(id);
+    assert.ok(idx('land_water_overview') < idx('land_regional'));
+    assert.ok(idx('land_regional') < idx('land_local'));
+    assert.ok(idx('land_local') < idx('land_detail'));
+    assert.ok(idx('land_detail') < idx('water_overview'));
+    assert.ok(idx('water_overview') < idx('water_regional'));
+    assert.ok(idx('water_regional') < idx('water_detail'));
+    assert.ok(idx('water_detail') < idx('transport_paths'));
+    assert.ok(idx('transport_primary') < idx('buildings_major'));
+    assert.ok(idx('buildings_major') < idx('buildings_detail'));
+  });
+
+  it('covers Scenarios 6-9: multipolygon islands (>= 4 m²), disconnected outers, outer-way deduplication, outer-only inheritance, fenced parks, and topology-safe simplification', () => {
+    const bowtie: [number, number][] = [
+      [0, 0],
+      [20, 20],
+      [20, 0],
+      [0, 20],
+      [0, 0],
+    ];
+    const invalidRes = simplifyLandWaterPolygonSafelyUtm(bowtie, [], 1.0);
+    assert.equal(invalidRes, null, 'Self-intersecting bowtie outer must return null');
+
+    const narrowOuter: [number, number][] = [
+      [0, 0],
+      [20, 0],
+      [20, 10],
+      [15, 10],
+      [14, 1.5],
+      [6, 1.5],
+      [5, 10],
+      [0, 10],
+      [0, 0],
+    ];
+    const safeRes = simplifyLandWaterPolygonSafelyUtm(narrowOuter, [], 8.0);
+    assert.ok(safeRes !== null && safeRes.outer.length >= 4);
+
+    const goodOuter: [number, number][] = [
+      [0, 0],
+      [100, 0],
+      [100, 100],
+      [0, 100],
+      [0, 0],
+    ];
+    const badInner: [number, number][] = [
+      [20, 20],
+      [60, 60],
+      [60, 20],
+      [20, 60],
+      [20, 20],
+    ];
+    const rescued = simplifyLandWaterPolygonSafelyUtm(goodOuter, [badInner], 1.0);
+    assert.ok(rescued !== null);
+    assert.equal(rescued.holes.length, 0, 'Malformed inner ring must be discarded while preserving valid outer');
+    assert.equal(rescued.droppedMalformedHoles, 1);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt050-s6-9-'));
+    try {
+      const osmDbPath = path.join(tmpDir, 'osm.sqlite');
+      const packPath = path.join(tmpDir, 'pack.rvmap.sqlite');
+      const db = createEmptyCanonicalOsmStore(osmDbPath);
+      const baseE = 350_000;
+      const baseN = 5_793_000;
+      try {
+        const { addWay, addRelation, rect } = makeUtmStoreHelpers(db);
+
+        addWay(82011, rect(baseE, baseN, 60, 60), { natural: 'water', name: 'Dup Outer Pond' });
+        addWay(82012, rect(baseE + 10, baseN + 10, 5, 5), {});
+        addWay(82013, rect(baseE + 40, baseN + 40, 1.5, 1.5), {});
+        addWay(82014, rect(baseE + 80, baseN, 20, 20), {});
+        addRelation(
+          8201,
+          [
+            { type: 'way', ref: 82011, role: 'outer' },
+            { type: 'way', ref: 82012, role: 'inner' },
+            { type: 'way', ref: 82013, role: 'inner' },
+            { type: 'way', ref: 82014, role: 'outer' },
+          ],
+          { type: 'multipolygon', natural: 'water', name: 'Twin Island Pond' },
+          [baseE - 5, baseN - 5, baseE + 110, baseN + 70]
+        );
+
+        addWay(82021, rect(baseE, baseN + 120, 80, 60), { landuse: 'forest', name: 'Outer-Tagged Woods' });
+        addWay(82022, rect(baseE + 20, baseN + 135, 10, 10), {});
+        addRelation(
+          8202,
+          [
+            { type: 'way', ref: 82021, role: 'outer' },
+            { type: 'way', ref: 82022, role: 'inner' },
+          ],
+          { type: 'multipolygon' },
+          [baseE - 5, baseN + 115, baseE + 85, baseN + 185]
+        );
+
+        addWay(8203, rect(baseE + 150, baseN + 120, 40, 30), {
+          barrier: 'fence',
+          leisure: 'park',
+          name: 'Fenced Dog Park',
+        });
+
+        addWay(8204, rect(baseE + 210, baseN + 120, 30, 20), { barrier: 'fence' });
+
+        // Asymmetric self-intersecting figure-8 polygon (net area > 1 m² so it reaches topology validation)
+        addWay(
+          8205,
+          [
+            [baseE + 260, baseN + 120],
+            [baseE + 310, baseN + 120],
+            [baseE + 270, baseN + 160],
+            [baseE + 290, baseN + 160],
+            [baseE + 260, baseN + 120],
+          ],
+          { landuse: 'grass' }
+        );
+      } finally {
+        db.close();
+      }
+
+      const built = buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmDbPath,
+        outPath: packPath,
+        preset: 'twente-pilot',
+      });
+
+      assert.equal(built.metadata.omittedCounts.smallHolesOmitted, 1, 'Only < 4 m² sliver hole should be omitted');
+      assert.equal(built.metadata.omittedCounts.landWaterTopologyRejected, 1, 'Self-intersecting bowtie must be rejected');
+
+      const store = new RegionalVectorMapSqliteStore(packPath);
+      try {
+        const wRegional = store.readDecodedLayerFeatures('water_regional');
+        const wAll = [
+          ...store.readDecodedLayerFeatures('water_overview'),
+          ...wRegional,
+          ...store.readDecodedLayerFeatures('water_detail'),
+        ];
+        const rel8201 = wRegional.find((f) => f.id === 'osm:relation:8201');
+        assert.ok(rel8201, 'Relation 8201 (~3,975 m²) must be in water_regional');
+        assert.equal(rel8201.geomType, 'MultiPolygon');
+        const coords8201 = rel8201.coords as [number, number][][][];
+        assert.equal(coords8201.length, 2, 'Both disconnected outers must be preserved');
+        assert.equal(coords8201[0].length, 2, '25 m² island hole must be retained; 2.25 m² hole omitted');
+        assert.equal(
+          wAll.some((f) => f.id === 'osm:way:82011'),
+          false,
+          'Duplicate outer way 82011 MUST NOT emit standalone'
+        );
+
+        const lRegional = store.readDecodedLayerFeatures('land_regional');
+        const lLocal = store.readDecodedLayerFeatures('land_local');
+        const allLand = [
+          ...store.readDecodedLayerFeatures('land_water_overview'),
+          ...lRegional,
+          ...lLocal,
+          ...store.readDecodedLayerFeatures('land_detail'),
+        ];
+        const rel8202 = lRegional.find((f) => f.id === 'osm:relation:8202');
+        assert.ok(rel8202 && rel8202.kind === 'forest', 'Outer-only-tagged forest multipolygon must inherit forest');
+        assert.equal((rel8202.coords as [number, number][][]).length, 2, '100 m² clearing hole retained');
+        assert.equal(allLand.some((f) => f.id === 'osm:way:82021'), false, 'Outer way 82021 must not duplicate');
+
+        assert.ok(lLocal.some((f) => f.id === 'osm:way:8203' && f.kind === 'park'), 'Fenced park MUST be preserved');
+        assert.equal(allLand.some((f) => f.id === 'osm:way:8204'), false, 'Bare fence must not emit');
+        assert.equal(allLand.some((f) => f.id === 'osm:way:8205'), false, 'Self-intersecting bowtie must not emit');
+      } finally {
+        store.close();
+      }
+
+      const audit = auditRegionalLandWaterCompleteness(osmDbPath, packPath);
+      assert.equal(audit.reconciliation.reconciledCleanly, true);
+      assert.equal(audit.reconciliation.duplicateLandWaterFeatureIds.count, 0);
+      assert.equal(audit.accountedExclusions.suppressedLandWaterOuterWays, 2);
+      assert.equal(audit.accountedExclusions.invalidSourceTopologyOmitted, 1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers Scenarios 10-12: progressive visibility thresholds (buildings & transport unchanged), extent-aware 4,096 m land/water chunk seams, combined 6-layer residency budgets, and zoom-out release', async () => {
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_water_overview.maxResolutionMetersPerPx, null);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_regional.maxResolutionMetersPerPx, 28);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_local.maxResolutionMetersPerPx, 14);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_detail.maxResolutionMetersPerPx, 6);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.water_overview.maxResolutionMetersPerPx, null);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.water_regional.maxResolutionMetersPerPx, 28);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.water_detail.maxResolutionMetersPerPx, 14);
+
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_major.maxResolutionMetersPerPx, 14);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_detail.maxResolutionMetersPerPx, 6);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_primary.maxResolutionMetersPerPx, null);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_secondary.maxResolutionMetersPerPx, 28);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_local.maxResolutionMetersPerPx, 14);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_paths.maxResolutionMetersPerPx, 6);
+
+    assert.equal(REGIONAL_DEFAULT_MEMORY_POLICY.maxTotalLoadedChunks, 42);
+    assert.equal(REGIONAL_DEFAULT_MEMORY_POLICY.maxTotalLoadedFeatures, 110_000);
+    assert.equal(REGIONAL_DEFAULT_MEMORY_POLICY.maxTotalEstimatedBytes, 96 * 1024 * 1024);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt050-s10-12-'));
+    try {
+      const osmDbPath = path.join(tmpDir, 'osm.sqlite');
+      const packPath = path.join(tmpDir, 'pack.rvmap.sqlite');
+      const db = createEmptyCanonicalOsmStore(osmDbPath);
+      const seamE = 85 * RVMAP_DEFAULT_CHUNK_SIZE_METERS;
+      const seamN = 1414 * RVMAP_DEFAULT_CHUNK_SIZE_METERS;
+      try {
+        const { addWay, rect } = makeUtmStoreHelpers(db);
+        addWay(8301, rect(seamE - 120, seamN + 50, 240, 150), { landuse: 'forest' });
+        addWay(8302, rect(seamE - 90, seamN + 300, 150, 12), { leisure: 'park', name: 'Seam Park' });
+        addWay(8303, rect(seamE - 40, seamN + 350, 60, 3), { landuse: 'grass' });
+        addWay(
+          8304,
+          [
+            [seamE - 600, seamN + 400],
+            [seamE - 200, seamN + 410],
+            [seamE + 400, seamN + 400],
+          ],
+          { waterway: 'ditch' }
+        );
+        for (let i = 0; i < 3; i++) {
+          const ce = seamE + (i + 1) * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200;
+          addWay(8310 + i, rect(ce, seamN + 200, 30, 20), { leisure: 'park' });
+          addWay(8320 + i, rect(ce, seamN + 260, 10, 10), { leisure: 'garden' });
+          addWay(
+            8330 + i,
+            [
+              [ce, seamN + 300],
+              [ce + 80, seamN + 300],
+            ],
+            { waterway: 'ditch' }
+          );
+        }
+      } finally {
+        db.close();
+      }
+
+      buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmDbPath,
+        outPath: packPath,
+        preset: 'twente-pilot',
+      });
+
+      const store = new RegionalVectorMapSqliteStore(packPath);
+      try {
+        const manifest: RegionalVectorMapManifest = {
+          available: true,
+          sourceKind: 'sqlite_pack',
+          packPath,
+          fileSizeBytes: store.getFileSizeBytes(),
+          metadata: store.getMetadata(),
+          layers: store.listManifestLayers('/api/regional-map'),
+        };
+
+        const residentByLayer = new Map<RegionalVectorLayerId, Set<string>>();
+        for (const id of REGIONAL_VECTOR_LAYER_IDS) residentByLayer.set(id, new Set());
+        const ctrl = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+          manifest,
+          maxTotalLoadedChunks: 6,
+          maxLoadedChunksPerLayer: 4,
+          inactiveChunkReleaseGraceMs: 25,
+          fetchLayerPayload: async (url, layerId) => {
+            const m = /chunks\/(-?\d+)\/(-?\d+)$/.exec(url);
+            if (m) return store.readEncodedLayerChunkPayload(layerId, Number(m[1]), Number(m[2]));
+            return store.readEncodedLayerPayload(layerId);
+          },
+          convertFeatures: (decoded) => decoded,
+          commitLayer: () => {},
+          commitLayerChunk: (layerId, chunkKey) => {
+            residentByLayer.get(layerId)!.add(chunkKey);
+          },
+          evictLayerChunk: (layerId, chunkKey) => {
+            residentByLayer.get(layerId)!.delete(chunkKey);
+          },
+          clearLayerChunks: (layerId) => {
+            residentByLayer.get(layerId)!.clear();
+          },
+        });
+
+        try {
+          await ctrl.ensureForViewport(35, {
+            minEasting: seamE + 5,
+            maxEasting: seamE + 150,
+            minNorthing: seamN + 250,
+            maxNorthing: seamN + 450,
+          });
+          assert.equal(ctrl.getSnapshot().byLayer.land_water_overview.status, 'loaded');
+          assert.equal(ctrl.getSnapshot().byLayer.water_overview.status, 'loaded');
+          assert.equal(ctrl.getSnapshot().byLayer.land_regional.status, 'idle');
+          assert.equal(ctrl.getSnapshot().byLayer.water_regional.status, 'idle');
+          assert.equal(residentByLayer.get('land_local')!.size, 0);
+          assert.equal(residentByLayer.get('water_detail')!.size, 0);
+
+          await ctrl.ensureForViewport(20, {
+            minEasting: seamE + 5,
+            maxEasting: seamE + 150,
+            minNorthing: seamN + 250,
+            maxNorthing: seamN + 450,
+          });
+          assert.equal(ctrl.getSnapshot().byLayer.land_regional.status, 'loaded');
+          assert.equal(ctrl.getSnapshot().byLayer.water_regional.status, 'loaded');
+          assert.equal(residentByLayer.get('land_local')!.size, 0);
+
+          await ctrl.ensureForViewport(10, {
+            minEasting: seamE + 5,
+            maxEasting: seamE + 150,
+            minNorthing: seamN + 250,
+            maxNorthing: seamN + 450,
+          });
+          assert.ok(residentByLayer.get('land_local')!.has('84:1414'), 'land_local must discover seam-straddling west chunk');
+          assert.ok(residentByLayer.get('water_detail')!.has('84:1414'), 'water_detail must discover seam-straddling west chunk');
+          assert.equal(residentByLayer.get('land_detail')!.size, 0, 'land_detail stays unloaded above 6 m/px');
+
+          await ctrl.ensureForViewport(4, {
+            minEasting: seamE + 5,
+            maxEasting: seamE + 150,
+            minNorthing: seamN + 250,
+            maxNorthing: seamN + 450,
+          });
+          assert.ok(residentByLayer.get('land_detail')!.has('84:1414'), 'land_detail must discover seam-straddling west chunk');
+
+          for (let i = 0; i < 3; i++) {
+            const ce = seamE + (i + 1) * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200;
+            await ctrl.ensureForViewport(4, {
+              minEasting: ce - 20,
+              maxEasting: ce + 100,
+              minNorthing: seamN + 180,
+              maxNorthing: seamN + 340,
+            });
+          }
+          const totalLoaded =
+            residentByLayer.get('land_local')!.size +
+            residentByLayer.get('land_detail')!.size +
+            residentByLayer.get('water_detail')!.size;
+          assert.ok(totalLoaded <= 6, `Combined residency budget (6) must be enforced, got ${totalLoaded}`);
+          const activeKey = `${85 + 3}:1414`;
+          assert.ok(residentByLayer.get('land_local')!.has(activeKey), 'Active viewport land_local chunk protected');
+          assert.ok(residentByLayer.get('land_detail')!.has(activeKey), 'Active viewport land_detail chunk protected');
+          assert.ok(residentByLayer.get('water_detail')!.has(activeKey), 'Active viewport water_detail chunk protected');
+
+          await ctrl.ensureForViewport(35, {
+            minEasting: seamE - 500,
+            maxEasting: seamE + 15_000,
+            minNorthing: seamN - 500,
+            maxNorthing: seamN + 2_000,
+          });
+          await new Promise((r) => setTimeout(r, 60));
+          assert.equal(residentByLayer.get('land_local')!.size, 0, 'land_local released on zoom-out');
+          assert.equal(residentByLayer.get('land_detail')!.size, 0, 'land_detail released on zoom-out');
+          assert.equal(residentByLayer.get('water_detail')!.size, 0, 'water_detail released on zoom-out');
+        } finally {
+          ctrl.dispose();
+        }
+      } finally {
+        store.close();
+      }
+
+      const audit = auditRegionalLandWaterCompleteness(osmDbPath, packPath);
+      assert.equal(audit.reconciliation.reconciledCleanly, true);
+      assert.equal(audit.reconciliation.chunkExtentViolations.count, 0);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers Scenario 14: maintains full read, integrity, HTTP, and lifecycle compatibility with authentic 10-layer RVMAP1 v1.4.0 packs', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt050-v14-compat-'));
+    try {
+      const legacyPackPath = path.join(tmpDir, 'legacy-v14.rvmap.sqlite');
+      const { metadata, featuresByLayer } = buildSyntheticRegionalVectorMapDataset('twente-pilot');
+      const v14Meta = {
+        ...metadata,
+        schemaVersion: '1.4.0',
+        builderVersion: '1.4.0-tkt049',
+      };
+      const v14LayerIds: RegionalVectorLayerId[] = [
+        'extract_boundary',
+        'land_water_overview',
+        'transport_primary',
+        'settlements_major',
+        'transport_secondary',
+        'settlements_minor',
+        'buildings_major',
+        'buildings_detail',
+        'transport_local',
+        'transport_paths',
+      ];
+
+      const db = new DatabaseSync(legacyPackPath);
+      try {
+        db.exec(`
+          CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE TABLE layers (
+            layer_id TEXT PRIMARY KEY,
+            tier TEXT NOT NULL,
+            encoding TEXT NOT NULL,
+            feature_count INTEGER NOT NULL,
+            vertex_count INTEGER NOT NULL,
+            raw_bytes INTEGER NOT NULL,
+            compressed_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            payload BLOB NOT NULL
+          );
+          CREATE TABLE layer_chunks (
+            layer_id TEXT NOT NULL,
+            cx INTEGER NOT NULL,
+            cy INTEGER NOT NULL,
+            encoding TEXT NOT NULL,
+            feature_count INTEGER NOT NULL,
+            vertex_count INTEGER NOT NULL,
+            raw_bytes INTEGER NOT NULL,
+            compressed_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            min_easting REAL,
+            min_northing REAL,
+            max_easting REAL,
+            max_northing REAL,
+            payload BLOB NOT NULL,
+            PRIMARY KEY (layer_id, cx, cy)
+          );
+        `);
+
+        const insLayer = db.prepare(
+          `INSERT INTO layers (layer_id, tier, encoding, feature_count, vertex_count, raw_bytes, compressed_bytes, sha256, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        const insChunk = db.prepare(
+          `INSERT INTO layer_chunks (layer_id, cx, cy, encoding, feature_count, vertex_count, raw_bytes, compressed_bytes, sha256, min_easting, min_northing, max_easting, max_northing, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+
+        const layerStats: Array<Record<string, unknown>> = [];
+        for (const layerId of v14LayerIds) {
+          const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
+          const feats = featuresByLayer[layerId] ?? [];
+          if (spec.deliveryMode === 'chunked') {
+            const chunkSize = spec.chunkSizeMeters ?? RVMAP_DEFAULT_CHUNK_SIZE_METERS;
+            const byChunk = new Map<string, { cx: number; cy: number; feats: RegionalVectorFeature[] }>();
+            for (const f of feats) {
+              const { cx, cy } = utmToRegionalChunkCoord(f.anchorUtm[0], f.anchorUtm[1], chunkSize);
+              const k = `${cx}:${cy}`;
+              let bucket = byChunk.get(k);
+              if (!bucket) {
+                bucket = { cx, cy, feats: [] };
+                byChunk.set(k, bucket);
+              }
+              bucket.feats.push(f);
+            }
+            let totalRaw = 0;
+            let totalComp = 0;
+            let totalVerts = 0;
+            const hash = crypto.createHash('sha256');
+            for (const bucket of byChunk.values()) {
+              const enc = encodeRegionalLayerPayload({
+                layerId,
+                originEasting: v14Meta.originEasting,
+                originNorthing: v14Meta.originNorthing,
+                features: bucket.feats,
+                chunk: { cx: bucket.cx, cy: bucket.cy, chunkSizeMeters: chunkSize },
+              });
+              const v14Payload = { ...enc.payload, schemaVersion: '1.4.0' };
+              const rawBuf = Buffer.from(JSON.stringify(v14Payload), 'utf-8');
+              const compBuf = deflateSync(rawBuf);
+              const sha = crypto.createHash('sha256').update(rawBuf).digest('hex');
+              insChunk.run(
+                layerId,
+                bucket.cx,
+                bucket.cy,
+                'json+deflate',
+                bucket.feats.length,
+                enc.vertexCount,
+                rawBuf.byteLength,
+                compBuf.byteLength,
+                sha,
+                bucket.cx * chunkSize,
+                bucket.cy * chunkSize,
+                (bucket.cx + 1) * chunkSize,
+                (bucket.cy + 1) * chunkSize,
+                compBuf
+              );
+              totalRaw += rawBuf.byteLength;
+              totalComp += compBuf.byteLength;
+              totalVerts += enc.vertexCount;
+              hash.update(sha);
+            }
+            layerStats.push({
+              layerId,
+              tier: spec.tier,
+              deliveryMode: 'chunked',
+              chunkSizeMeters: chunkSize,
+              chunkCount: byChunk.size,
+              featureCount: feats.length,
+              vertexCount: totalVerts,
+              rawBytes: totalRaw,
+              compressedBytes: totalComp,
+              sha256: hash.digest('hex'),
+            });
+          } else {
+            const enc = encodeRegionalLayerPayload({
+              layerId,
+              originEasting: v14Meta.originEasting,
+              originNorthing: v14Meta.originNorthing,
+              features: feats,
+            });
+            const v14Payload = { ...enc.payload, schemaVersion: '1.4.0' };
+            const rawBuf = Buffer.from(JSON.stringify(v14Payload), 'utf-8');
+            const compBuf = deflateSync(rawBuf);
+            const sha = crypto.createHash('sha256').update(rawBuf).digest('hex');
+            insLayer.run(
+              layerId,
+              spec.tier,
+              'json+deflate',
+              feats.length,
+              enc.vertexCount,
+              rawBuf.byteLength,
+              compBuf.byteLength,
+              sha,
+              compBuf
+            );
+            layerStats.push({
+              layerId,
+              tier: spec.tier,
+              deliveryMode: 'monolithic',
+              chunkSizeMeters: null,
+              chunkCount: 0,
+              featureCount: feats.length,
+              vertexCount: enc.vertexCount,
+              rawBytes: rawBuf.byteLength,
+              compressedBytes: compBuf.byteLength,
+              sha256: sha,
+            });
+          }
+        }
+
+        const insMeta = db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
+        for (const [k, v] of [
+          ['format', v14Meta.format],
+          ['schema_version', '1.4.0'],
+          ['region_id', v14Meta.regionId],
+          ['snapshot_id', v14Meta.snapshotId],
+          ['source_sha256', v14Meta.sourceSha256],
+          ['metadata_json', JSON.stringify(v14Meta)],
+          ['layer_stats_json', JSON.stringify(layerStats)],
+        ] as const) {
+          insMeta.run(k, v);
+        }
+      } finally {
+        db.close();
+      }
+
+      const store = new RegionalVectorMapSqliteStore(legacyPackPath, { allowSynthetic: true });
+      try {
+        assert.equal(store.getMetadata().schemaVersion, '1.4.0');
+        const integrity = store.verifyAllLayersIntegrity();
+        assert.equal(integrity.valid, true, `10-layer v1.4.0 pack must verify cleanly: ${integrity.errors.join('; ')}`);
+        assert.equal(integrity.verifiedLayers, 10);
+
+        const manifest: RegionalVectorMapManifest = {
+          available: true,
+          sourceKind: 'sqlite_pack',
+          packPath: legacyPackPath,
+          fileSizeBytes: store.getFileSizeBytes(),
+          metadata: store.getMetadata(),
+          layers: store.listManifestLayers('/api/regional-map'),
+        };
+        assert.equal(manifest.layers.length, 10);
+
+        const fetchedLayers: RegionalVectorLayerId[] = [];
+        const ctrl = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+          manifest,
+          fetchLayerPayload: async (url, layerId) => {
+            fetchedLayers.push(layerId);
+            const m = /chunks\/(-?\d+)\/(-?\d+)$/.exec(url);
+            if (m) return store.readEncodedLayerChunkPayload(layerId, Number(m[1]), Number(m[2]));
+            return store.readEncodedLayerPayload(layerId);
+          },
+          convertFeatures: (decoded) => decoded,
+          commitLayer: () => {},
+          commitLayerChunk: () => {},
+        });
+        const detailLayer = manifest.layers.find((l) => l.layerId === 'buildings_detail')!;
+        const localLayer = manifest.layers.find((l) => l.layerId === 'transport_local')!;
+        const pathsLayer = manifest.layers.find((l) => l.layerId === 'transport_paths')!;
+        for (const layer of [detailLayer, localLayer, pathsLayer]) {
+          if (layer.availableChunks && layer.availableChunks.length > 0) {
+            const [cx0, cy0] = layer.availableChunks[0];
+            await ctrl.ensureForViewport(3, {
+              minEasting: cx0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50,
+              maxEasting: cx0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 250,
+              minNorthing: cy0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50,
+              maxNorthing: cy0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 250,
+            });
+          }
+        }
+        for (const v15Only of [
+          'land_regional',
+          'land_local',
+          'land_detail',
+          'water_overview',
+          'water_regional',
+          'water_detail',
+        ] as RegionalVectorLayerId[]) {
+          assert.equal(fetchedLayers.includes(v15Only), false, `v1.4.0 lifecycle must not fetch ${v15Only}`);
+        }
+        assert.equal(fetchedLayers.includes('transport_local'), true);
+        assert.equal(fetchedLayers.includes('transport_paths'), true);
+        assert.equal(fetchedLayers.includes('buildings_detail'), true);
+        ctrl.dispose();
+      } finally {
+        store.close();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -26,8 +26,12 @@ import { RegionalVectorMapSqliteStore } from '../regionalMap/RegionalVectorMapSq
 import {
   classifyPhysicalBuilding,
   classifyPhysicalHighway,
+  classifyPhysicalLandOrWater,
   hasConflictingPrimaryNonBuildingRelationTag,
+  selectLandWaterPolygonLayerId,
+  type ExcludedLandWaterReason,
   type PhysicalHighwayLayerId,
+  type PhysicalLandWaterClassification,
 } from '../regionalMap/RegionalVectorMapBuilder';
 import {
   computePolygonAreaSqMeters,
@@ -38,8 +42,13 @@ import {
   REGIONAL_VECTOR_LAYER_IDS,
   REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
   RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM,
+  RVMAP_MIN_PHYSICAL_HOLE_AREA_SQM,
+  RVMAP_MIN_PHYSICAL_LAND_AREA_SQM,
+  RVMAP_MIN_PHYSICAL_WATER_AREA_SQM,
+  RVMAP_MIN_PHYSICAL_WATERWAY_LENGTH_METERS,
   simplifyBuildingPolygonSafelyUtm,
   simplifyBuildingRingSafelyUtm,
+  simplifyLandWaterPolygonSafelyUtm,
   type RegionalVectorFeature,
   type RegionalVectorLayerId,
   type RegionalVectorOmittedCounts,
@@ -463,6 +472,78 @@ export interface RegionalTransportCompletenessAudit {
   };
 }
 
+export type RegionalLandWaterLayerId =
+  | 'land_water_overview'
+  | 'land_regional'
+  | 'land_local'
+  | 'land_detail'
+  | 'water_overview'
+  | 'water_regional'
+  | 'water_detail';
+
+export interface RegionalLandWaterCompletenessAudit {
+  regionId: string;
+  packSchemaVersion: string;
+  extentAwareChunks: boolean;
+  sourceRegionCounts: {
+    landWaterWayCandidates: number;
+    landWaterMultipolygonCandidates: number;
+    sourceCategoriesByKind: NamedCountEntry[];
+  };
+  accountedExclusions: {
+    nonPhysicalLifecycleOmitted: number;
+    buriedCulvertsOmitted: number;
+    nonSurfaceOrStallParkingOmitted: number;
+    suppressedLandWaterOuterWays: number;
+    missingNodeRefsOmitted: number;
+    degenerateAreaOrLengthOmitted: number;
+    incompleteLandWaterRelationsOmitted: number;
+    largeRelationsMemberLimitOmitted: number;
+    invalidSourceTopologyOmitted: number;
+  };
+  outputCounts: {
+    emittedByLayer: Record<RegionalLandWaterLayerId, number>;
+    emittedByKind: NamedCountEntry[];
+    totalEmittedLandFeatures: number;
+    totalEmittedWaterBodyFeatures: number;
+    totalEmittedSurfaceWaterwayFeatures: number;
+    totalEmittedLandWaterFeatures: number;
+    emittedWays: number;
+    emittedRelations: number;
+    emittedMultipolygonsWithHoles: number;
+    totalPreservedHoles: number;
+    emittedIntermittentFeatures: number;
+    smallAreasOmittedInPackMetadata: number;
+    simplificationFallbacksInPackMetadata: number;
+  };
+  chunkDiagnostics: {
+    landLocalChunkCount: number;
+    landDetailChunkCount: number;
+    waterDetailChunkCount: number;
+    straddlingNominalChunkBounds: CountWithSamples;
+    chunkExtentViolations: CountWithSamples;
+  };
+  representativeInspectionSamples: {
+    urbanParks: RepresentativeElementSample[];
+    agricultural: RepresentativeElementSample[];
+    forests: RepresentativeElementSample[];
+    smallPonds: RepresentativeElementSample[];
+    surfaceWaterways: RepresentativeElementSample[];
+    intermittentWater: RepresentativeElementSample[];
+    surfaceParkingAndCivic: RepresentativeElementSample[];
+    chunkBoundaryStraddlers: RepresentativeElementSample[];
+  };
+  reconciliation: {
+    expectedEmittedCount: number;
+    actualEmittedCount: number;
+    unexplainedMissingLandWater: CountWithSamples;
+    unexplainedExtraLandWater: CountWithSamples;
+    duplicateLandWaterFeatureIds: CountWithSamples;
+    chunkExtentViolations: CountWithSamples;
+    reconciledCleanly: boolean;
+  };
+}
+
 export interface StageCoverageAssessment {
   state: CoverageState;
   evidenceBasis: EvidenceBasis;
@@ -557,6 +638,7 @@ export interface GeographicCoverageAuditReport {
   bakedRegionalMap: BakedRegionalMapAudit | null;
   regionalBuildingCompleteness: RegionalBuildingCompletenessAudit | null;
   regionalTransportCompleteness: RegionalTransportCompletenessAudit | null;
+  regionalLandWaterCompleteness: RegionalLandWaterCompletenessAudit | null;
   coverageMatrix: CoverageMatrixRow[];
   semanticNavigationAssessment: SemanticNavigationDomainAssessment[];
   findingsRegister: PrioritizedAuditFinding[];
@@ -2637,14 +2719,21 @@ function auditRegionalVectorMapPack(
     }
     if (
       detailChunks.length === 0 &&
-      (meta.schemaVersion === '1.3.0' || meta.schemaVersion === '1.4.0')
+      (meta.schemaVersion === '1.3.0' ||
+        meta.schemaVersion === '1.4.0' ||
+        meta.schemaVersion === '1.5.0')
     ) {
       allChunksHaveExtentBounds = true;
     }
-    for (const transportChunkLayer of ['transport_local', 'transport_paths'] as const) {
-      const chunks = store.listLayerChunks(transportChunkLayer);
-      const tChunkSize =
-        REGIONAL_VECTOR_LAYER_SPEC_BY_ID[transportChunkLayer].chunkSizeMeters ?? 4096;
+    for (const chunkedLayer of [
+      'transport_local',
+      'transport_paths',
+      'land_local',
+      'land_detail',
+      'water_detail',
+    ] as const) {
+      const chunks = store.listLayerChunks(chunkedLayer);
+      const tChunkSize = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[chunkedLayer].chunkSizeMeters ?? 4096;
       for (const tuple of chunks) {
         const parsed = parseRegionalChunkIndexTuple(tuple, tChunkSize);
         if (!parsed.hasActualBounds) {
@@ -2892,7 +2981,11 @@ export function auditRegionalBuildingCompleteness(
 
     const detailChunks = store.listLayerChunks('buildings_detail');
     const chunkSize = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_detail.chunkSizeMeters ?? 4096;
-    let extentAwareChunks = detailChunks.length > 0 || meta.schemaVersion === '1.3.0';
+    let extentAwareChunks =
+      detailChunks.length > 0 ||
+      meta.schemaVersion === '1.3.0' ||
+      meta.schemaVersion === '1.4.0' ||
+      meta.schemaVersion === '1.5.0';
     for (const tuple of detailChunks) {
       const parsed = parseRegionalChunkIndexTuple(tuple, chunkSize);
       if (!parsed.hasActualBounds) extentAwareChunks = false;
@@ -2998,7 +3091,7 @@ export function auditRegionalBuildingCompleteness(
           for (const wid of outerWayIds) governedBuildingOuterWayIds.add(wid);
           continue;
         }
-        if (outerWayIds.length === 0 || outerWayIds.length + innerWayIds.length > 5_000) {
+        if (outerWayIds.length === 0 || outerWayIds.length + innerWayIds.length > 50_000) {
           incompleteBuildingRelationsOmitted += 1;
           continue;
         }
@@ -3015,7 +3108,7 @@ export function auditRegionalBuildingCompleteness(
       if (
         !hasConflictingPrimaryNonBuildingRelationTag(tags) &&
         outerWayIds.length > 0 &&
-        outerWayIds.length + innerWayIds.length <= 5_000
+        outerWayIds.length + innerWayIds.length <= 50_000
       ) {
         for (const wid of outerWayIds) neededRelWayIds.add(wid);
         for (const wid of innerWayIds) neededRelWayIds.add(wid);
@@ -3638,7 +3731,10 @@ export function auditRegionalTransportCompleteness(
 
     let transportLocalChunkCount = 0;
     let transportPathsChunkCount = 0;
-    let extentAwareChunks = meta.schemaVersion === '1.3.0' || meta.schemaVersion === '1.4.0';
+    let extentAwareChunks =
+      meta.schemaVersion === '1.3.0' ||
+      meta.schemaVersion === '1.4.0' ||
+      meta.schemaVersion === '1.5.0';
 
     for (const layerId of REGIONAL_TRANSPORT_LAYER_IDS) {
       if (!manifestLayerSet.has(layerId)) continue;
@@ -3753,7 +3849,7 @@ export function auditRegionalTransportCompleteness(
       }
 
       for (const wid of outerWayIds) suppressedHighwayAreaOuterWayIds.add(wid);
-      if (outerWayIds.length === 0 || outerWayIds.length + innerWayIds.length > 5_000) {
+      if (outerWayIds.length === 0 || outerWayIds.length + innerWayIds.length > 50_000) {
         incompleteHighwayAreaRelationsOmitted += 1;
         continue;
       }
@@ -4072,6 +4168,828 @@ export function auditRegionalTransportCompleteness(
 }
 
 // ============================================================================
+// Stage 4d: Source-to-Output Regional Land & Water Completeness Audit (TKT-050)
+// ============================================================================
+
+const REGIONAL_LAND_WATER_LAYER_IDS: readonly RegionalLandWaterLayerId[] = [
+  'land_water_overview',
+  'land_regional',
+  'land_local',
+  'land_detail',
+  'water_overview',
+  'water_regional',
+  'water_detail',
+];
+
+const LAND_WATER_AUDIT_MAX_MEMBERS = 50_000;
+
+/**
+ * Reconciles every OSM land-use, physical ground-cover, paved civic/parking, water-body,
+ * and linear surface-waterway candidate intersecting a Regional 2D pack's bounds in the
+ * SQLite spatial index against the exact emitted `RVMAP1` v1.5.0 land & water layers
+ * (`land_water_overview`, `land_regional`, `land_local`, `land_detail`, `water_overview`,
+ * `water_regional`, `water_detail`), reusing `classifyPhysicalLandOrWater` and
+ * `selectLandWaterPolygonLayerId` directly from `RegionalVectorMapBuilder`.
+ */
+export function auditRegionalLandWaterCompleteness(
+  indexPath: string,
+  packPath: string,
+  options?: {
+    maxRepresentativeIds?: number;
+    onProgress?: (msg: string) => void;
+  }
+): RegionalLandWaterCompletenessAudit {
+  const maxSamples = options?.maxRepresentativeIds ?? 5;
+  const onProgress = options?.onProgress ?? (() => {});
+  const RTREE_PAD_DEG = 1e-4;
+
+  const store = new RegionalVectorMapSqliteStore(path.resolve(packPath), {
+    allowCustomSnapshot: true,
+    allowSynthetic: true,
+  });
+  const db = new DatabaseSync(path.resolve(indexPath), { readOnly: true });
+
+  try {
+    const meta = store.getMetadata();
+    const manifestLayers = store.listManifestLayers();
+    const manifestLayerSet = new Set<RegionalVectorLayerId>(manifestLayers.map((l) => l.layerId));
+
+    onProgress(
+      `[LandWaterCompleteness] Reconciling source OSM land & water in "${meta.regionId}" against ${path.basename(packPath)}...`
+    );
+
+    const emittedByLayer: Record<RegionalLandWaterLayerId, number> = {
+      land_water_overview: 0,
+      land_regional: 0,
+      land_local: 0,
+      land_detail: 0,
+      water_overview: 0,
+      water_regional: 0,
+      water_detail: 0,
+    };
+    const emittedByKindMap = new Map<string, number>();
+    const emittedLandWaterIds = new Set<string>();
+    const emittedWayIds = new Set<number>();
+    const emittedRelIds = new Set<number>();
+    const duplicateLandWaterFeatureIds = emptyCountWithSamples();
+    const straddlingNominalChunkBounds = emptyCountWithSamples();
+    const chunkExtentViolations = emptyCountWithSamples();
+
+    let totalEmittedLandFeatures = 0;
+    let totalEmittedWaterBodyFeatures = 0;
+    let totalEmittedSurfaceWaterwayFeatures = 0;
+    let emittedMultipolygonsWithHoles = 0;
+    let totalPreservedHoles = 0;
+    let emittedIntermittentFeatures = 0;
+
+    const representativeInspectionSamples: RegionalLandWaterCompletenessAudit['representativeInspectionSamples'] =
+      {
+        urbanParks: [],
+        agricultural: [],
+        forests: [],
+        smallPonds: [],
+        surfaceWaterways: [],
+        intermittentWater: [],
+        surfaceParkingAndCivic: [],
+        chunkBoundaryStraddlers: [],
+      };
+
+    const pushSample = (
+      arr: RepresentativeElementSample[],
+      feat: RegionalVectorFeature,
+      summary: string
+    ) => {
+      if (arr.length >= maxSamples) return;
+      if (arr.some((s) => s.id === feat.id)) return;
+      const lonLat = utm32NToGeo(feat.anchorUtm[0], feat.anchorUtm[1]);
+      arr.push({
+        id: feat.id,
+        lonLat: [Number(lonLat[0].toFixed(6)), Number(lonLat[1].toFixed(6))],
+        summary,
+      });
+    };
+
+    const inspectLandWaterFeature = (
+      layerId: RegionalLandWaterLayerId,
+      feat: RegionalVectorFeature,
+      nominalChunkBounds?: { minE: number; maxE: number; minN: number; maxN: number },
+      storedChunkBounds?: { minE: number; maxE: number; minN: number; maxN: number } | null
+    ) => {
+      if (feat.osmType !== 'way' && feat.osmType !== 'relation') return;
+
+      emittedByLayer[layerId] += 1;
+      incrementBoundedMap(emittedByKindMap, feat.kind, 128);
+
+      if (emittedLandWaterIds.has(feat.id)) {
+        recordCountSample(
+          duplicateLandWaterFeatureIds,
+          { id: feat.id, summary: `layer=${layerId} kind=${feat.kind}` },
+          maxSamples
+        );
+      } else {
+        emittedLandWaterIds.add(feat.id);
+      }
+
+      if (feat.osmType === 'way') emittedWayIds.add(feat.osmId);
+      else if (feat.osmType === 'relation') emittedRelIds.add(feat.osmId);
+
+      const isWaterLine = feat.kind.startsWith('waterway_');
+      const isWaterPoly = feat.kind === 'water_body' || feat.kind === 'water_pond';
+      if (isWaterLine) totalEmittedSurfaceWaterwayFeatures += 1;
+      else if (isWaterPoly) totalEmittedWaterBodyFeatures += 1;
+      else totalEmittedLandFeatures += 1;
+
+      if (feat.tags?.intermittent === 'yes') {
+        emittedIntermittentFeatures += 1;
+        pushSample(
+          representativeInspectionSamples.intermittentWater,
+          feat,
+          `${feat.kind}${feat.name ? ` "${feat.name}"` : ''} (intermittent)`
+        );
+      }
+
+      let holes = 0;
+      if (feat.geomType === 'Polygon') {
+        const rings = feat.coords as [number, number][][];
+        if (rings.length > 1) holes = rings.length - 1;
+      } else if (feat.geomType === 'MultiPolygon') {
+        const polys = feat.coords as [number, number][][][];
+        for (const p of polys) {
+          if (p.length > 1) holes += p.length - 1;
+        }
+      }
+      if (holes > 0) {
+        emittedMultipolygonsWithHoles += 1;
+        totalPreservedHoles += holes;
+      }
+
+      if (nominalChunkBounds || storedChunkBounds) {
+        const bbox = computeFeatureBBoxUtm(feat);
+        if (bbox) {
+          if (
+            nominalChunkBounds &&
+            (bbox.minE < nominalChunkBounds.minE ||
+              bbox.maxE > nominalChunkBounds.maxE ||
+              bbox.minN < nominalChunkBounds.minN ||
+              bbox.maxN > nominalChunkBounds.maxN)
+          ) {
+            const lonLat = utm32NToGeo(feat.anchorUtm[0], feat.anchorUtm[1]);
+            recordCountSample(
+              straddlingNominalChunkBounds,
+              {
+                id: feat.id,
+                lonLat: [Number(lonLat[0].toFixed(6)), Number(lonLat[1].toFixed(6))],
+                summary: `${layerId}:${feat.kind}`,
+              },
+              maxSamples
+            );
+            pushSample(
+              representativeInspectionSamples.chunkBoundaryStraddlers,
+              feat,
+              `${layerId}:${feat.kind}`
+            );
+          }
+          if (
+            storedChunkBounds &&
+            (bbox.minE < storedChunkBounds.minE - 1e-4 ||
+              bbox.maxE > storedChunkBounds.maxE + 1e-4 ||
+              bbox.minN < storedChunkBounds.minN - 1e-4 ||
+              bbox.maxN > storedChunkBounds.maxN + 1e-4)
+          ) {
+            const lonLat = utm32NToGeo(feat.anchorUtm[0], feat.anchorUtm[1]);
+            recordCountSample(
+              chunkExtentViolations,
+              {
+                id: feat.id,
+                lonLat: [Number(lonLat[0].toFixed(6)), Number(lonLat[1].toFixed(6))],
+                summary: `${layerId}:${feat.kind} exceeds stored chunk bounds`,
+              },
+              maxSamples
+            );
+          }
+        }
+      }
+
+      if (feat.kind === 'park' || feat.kind === 'playground' || feat.kind === 'pitch') {
+        pushSample(
+          representativeInspectionSamples.urbanParks,
+          feat,
+          `${feat.kind} (${layerId}${feat.areaSqMeters ? `, ${Math.round(feat.areaSqMeters)} m²` : ''})`
+        );
+      } else if (feat.kind === 'farmland' || feat.kind === 'meadow' || feat.kind === 'orchard') {
+        pushSample(
+          representativeInspectionSamples.agricultural,
+          feat,
+          `${feat.kind} (${layerId})`
+        );
+      } else if (feat.kind === 'forest' || feat.kind === 'heath' || feat.kind === 'wetland') {
+        pushSample(
+          representativeInspectionSamples.forests,
+          feat,
+          `${feat.kind} (${layerId}${holes > 0 ? `, ${holes} holes` : ''})`
+        );
+      } else if (feat.kind === 'water_pond') {
+        pushSample(
+          representativeInspectionSamples.smallPonds,
+          feat,
+          `water_pond (${Math.round(feat.areaSqMeters ?? 0)} m²)`
+        );
+      } else if (isWaterLine) {
+        pushSample(
+          representativeInspectionSamples.surfaceWaterways,
+          feat,
+          `${feat.kind} (${layerId}${feat.name ? `, "${feat.name}"` : ''})`
+        );
+      } else if (feat.kind === 'parking' || feat.kind === 'civic_square') {
+        pushSample(
+          representativeInspectionSamples.surfaceParkingAndCivic,
+          feat,
+          `${feat.kind} (${layerId})`
+        );
+      }
+    };
+
+    let landLocalChunkCount = 0;
+    let landDetailChunkCount = 0;
+    let waterDetailChunkCount = 0;
+    let extentAwareChunks =
+      meta.schemaVersion === '1.3.0' ||
+      meta.schemaVersion === '1.4.0' ||
+      meta.schemaVersion === '1.5.0';
+
+    for (const layerId of REGIONAL_LAND_WATER_LAYER_IDS) {
+      if (!manifestLayerSet.has(layerId)) continue;
+      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
+      if (spec.deliveryMode === 'monolithic') {
+        const feats = decodeRegionalLayerPayload(store.readEncodedLayerPayload(layerId));
+        for (const f of feats) inspectLandWaterFeature(layerId, f);
+      } else {
+        const chunks = store.listLayerChunks(layerId);
+        if (layerId === 'land_local') landLocalChunkCount = chunks.length;
+        if (layerId === 'land_detail') landDetailChunkCount = chunks.length;
+        if (layerId === 'water_detail') waterDetailChunkCount = chunks.length;
+        const chunkSize = spec.chunkSizeMeters ?? 4096;
+        for (const tuple of chunks) {
+          const parsed = parseRegionalChunkIndexTuple(tuple, chunkSize);
+          if (!parsed.hasActualBounds) extentAwareChunks = false;
+          const chunkFeats = decodeRegionalLayerPayload(
+            store.readEncodedLayerChunkPayload(layerId, parsed.cx, parsed.cy)
+          );
+          const nominalBounds = {
+            minE: parsed.cx * chunkSize,
+            maxE: (parsed.cx + 1) * chunkSize,
+            minN: parsed.cy * chunkSize,
+            maxN: (parsed.cy + 1) * chunkSize,
+          };
+          const storedBounds = parsed.hasActualBounds
+            ? {
+                minE: parsed.bounds.minEasting,
+                maxE: parsed.bounds.maxEasting,
+                minN: parsed.bounds.minNorthing,
+                maxN: parsed.bounds.maxNorthing,
+              }
+            : null;
+          for (const f of chunkFeats) {
+            inspectLandWaterFeature(layerId, f, nominalBounds, storedBounds);
+          }
+        }
+      }
+    }
+
+    // Reconcile against SQLite spatial index inside pack bounds
+    const geoBBox = meta.geoBounds;
+    const padMaxLon = geoBBox.maxLon + RTREE_PAD_DEG;
+    const padMinLon = geoBBox.minLon - RTREE_PAD_DEG;
+    const padMaxLat = geoBBox.maxLat + RTREE_PAD_DEG;
+    const padMinLat = geoBBox.minLat - RTREE_PAD_DEG;
+
+    let nonPhysicalLifecycleOmitted = 0;
+    let buriedCulvertsOmitted = 0;
+    let nonSurfaceOrStallParkingOmitted = 0;
+    let suppressedLandWaterOuterWays = 0;
+    let missingNodeRefsOmitted = 0;
+    let degenerateAreaOrLengthOmitted = 0;
+    let incompleteLandWaterRelationsOmitted = 0;
+    let largeRelationsMemberLimitOmitted = 0;
+    let invalidSourceTopologyOmitted = 0;
+    const sourceCategoriesByKindMap = new Map<string, number>();
+
+    const recordLwExclusion = (reason: ExcludedLandWaterReason) => {
+      if (reason === 'non_physical_lifecycle') nonPhysicalLifecycleOmitted += 1;
+      else if (reason === 'buried_culvert') buriedCulvertsOmitted += 1;
+      else if (reason === 'non_surface_or_stall_parking') nonSurfaceOrStallParkingOmitted += 1;
+    };
+
+    // 1. Scan multipolygon relations intersecting pack bounds
+    const relRows = db
+      .prepare(
+        `SELECT rel.id, rel.members_json, rel.tags_json
+         FROM relation_rtree r
+         JOIN relations rel ON rel.id = r.id
+         WHERE r.min_lon <= ? AND r.max_lon >= ? AND r.min_lat <= ? AND r.max_lat >= ?`
+      )
+      .all(padMaxLon, padMinLon, padMaxLat, padMinLat) as Array<{
+      id: number;
+      members_json: string;
+      tags_json: string | null;
+    }>;
+
+    interface SourceLwRel {
+      id: number;
+      domain: 'land' | 'water_body';
+      kind: string;
+      outerWayIds: number[];
+      innerWayIds: number[];
+    }
+    interface PendingUntaggedLwRel {
+      id: number;
+      tags: Record<string, string>;
+      outerWayIds: number[];
+      innerWayIds: number[];
+    }
+
+    const candidateRels: SourceLwRel[] = [];
+    const pendingUntagged: PendingUntaggedLwRel[] = [];
+    const neededRelWayIds = new Set<number>();
+    const suppressedOuterWayIds = new Set<number>();
+
+    const parseRelWays = (membersJson: string) => {
+      const members = JSON.parse(membersJson) as Array<{ type: string; ref: number; role: string }>;
+      const outerWayIds: number[] = [];
+      const innerWayIds: number[] = [];
+      for (const m of members) {
+        if (m.type !== 'way') continue;
+        if (m.role === 'outer' || m.role === '') outerWayIds.push(m.ref);
+        else if (m.role === 'inner') innerWayIds.push(m.ref);
+      }
+      return { outerWayIds, innerWayIds };
+    };
+
+    for (const row of relRows) {
+      const tags = parseTagsJson(row.tags_json);
+      if (!tags || tags.type !== 'multipolygon') continue;
+
+      // Preserve exact builder relation precedence: building -> highway_area -> land_water -> untagged outer inheritance
+      if (classifyPhysicalBuilding(tags)) continue;
+      if (tags.highway && classifyPhysicalHighway(tags, { isMultipolygon: true })) continue;
+
+      const landWater = classifyPhysicalLandOrWater(tags, { isMultipolygon: true });
+      if (landWater) {
+        const { outerWayIds, innerWayIds } = parseRelWays(row.members_json);
+        if (landWater.status === 'excluded') {
+          recordLwExclusion(landWater.reason);
+          for (const wid of outerWayIds) suppressedOuterWayIds.add(wid);
+          continue;
+        }
+        if (landWater.geometryRole === 'area') {
+          incrementBoundedMap(sourceCategoriesByKindMap, landWater.kind, 128);
+          const totalWayMembers = outerWayIds.length + innerWayIds.length;
+          if (totalWayMembers > LAND_WATER_AUDIT_MAX_MEMBERS) {
+            largeRelationsMemberLimitOmitted += 1;
+            incompleteLandWaterRelationsOmitted += 1;
+            for (const wid of outerWayIds) suppressedOuterWayIds.add(wid);
+            continue;
+          }
+          if (outerWayIds.length === 0) {
+            incompleteLandWaterRelationsOmitted += 1;
+            continue;
+          }
+          for (const wid of outerWayIds) {
+            neededRelWayIds.add(wid);
+            suppressedOuterWayIds.add(wid);
+          }
+          for (const wid of innerWayIds) neededRelWayIds.add(wid);
+          candidateRels.push({
+            id: row.id,
+            domain: landWater.domain === 'water_body' ? 'water_body' : 'land',
+            kind: landWater.kind,
+            outerWayIds,
+            innerWayIds,
+          });
+          continue;
+        }
+      }
+
+      const { outerWayIds, innerWayIds } = parseRelWays(row.members_json);
+      if (outerWayIds.length + innerWayIds.length > LAND_WATER_AUDIT_MAX_MEMBERS) {
+        largeRelationsMemberLimitOmitted += 1;
+        continue;
+      }
+      if (outerWayIds.length > 0 && !tags.boundary && !tags.route) {
+        for (const wid of outerWayIds) neededRelWayIds.add(wid);
+        for (const wid of innerWayIds) neededRelWayIds.add(wid);
+        pendingUntagged.push({ id: row.id, tags, outerWayIds, innerWayIds });
+      }
+    }
+
+    const relWayRefs = new Map<number, number[]>();
+    const relWayTags = new Map<number, Record<string, string> | null>();
+    if (neededRelWayIds.size > 0) {
+      const ids = Array.from(neededRelWayIds);
+      for (let i = 0; i < ids.length; i += 500) {
+        const chunk = ids.slice(i, i + 500);
+        const rows = db
+          .prepare(`SELECT id, refs_json, tags_json FROM ways WHERE id IN (${chunk.map(() => '?').join(',')})`)
+          .all(...chunk) as Array<{ id: number; refs_json: string; tags_json: string | null }>;
+        for (const r of rows) {
+          relWayRefs.set(r.id, JSON.parse(r.refs_json) as number[]);
+          relWayTags.set(r.id, parseTagsJson(r.tags_json));
+        }
+      }
+    }
+
+    // Resolve outer-only-tagged land/water multipolygons (respecting building precedence)
+    for (const pending of pendingUntagged) {
+      let hasValidBuilding = false;
+      let sawNonPhysicalBuilding = false;
+      let sawBuildingConflict = hasConflictingPrimaryNonBuildingRelationTag(pending.tags);
+      let bestLw: Extract<PhysicalLandWaterClassification, { status: 'valid' }> | null = null;
+      let excludedReason: ExcludedLandWaterReason | null = null;
+
+      for (const wid of pending.outerWayIds) {
+        const ot = relWayTags.get(wid);
+        if (!ot) continue;
+        const b = classifyPhysicalBuilding(ot);
+        if (b?.status === 'valid') hasValidBuilding = true;
+        else if (b?.status === 'non_physical') sawNonPhysicalBuilding = true;
+        else if (hasConflictingPrimaryNonBuildingRelationTag(ot)) sawBuildingConflict = true;
+
+        const lw = classifyPhysicalLandOrWater(ot, { isMultipolygon: true });
+        if (lw?.status === 'valid' && lw.geometryRole === 'area') {
+          if (!bestLw || lw.rank > bestLw.rank) bestLw = lw;
+        } else if (lw?.status === 'excluded') {
+          excludedReason = lw.reason;
+        }
+      }
+
+      if ((hasValidBuilding || sawNonPhysicalBuilding) && !sawBuildingConflict) {
+        continue;
+      }
+      if (bestLw) {
+        incrementBoundedMap(sourceCategoriesByKindMap, bestLw.kind, 128);
+        for (const wid of pending.outerWayIds) suppressedOuterWayIds.add(wid);
+        candidateRels.push({
+          id: pending.id,
+          domain: bestLw.domain === 'water_body' ? 'water_body' : 'land',
+          kind: bestLw.kind,
+          outerWayIds: pending.outerWayIds,
+          innerWayIds: pending.innerWayIds,
+        });
+      } else if (excludedReason) {
+        recordLwExclusion(excludedReason);
+        for (const wid of pending.outerWayIds) suppressedOuterWayIds.add(wid);
+      }
+    }
+
+    // 2. Scan ways intersecting pack bounds
+    const wayRows = db
+      .prepare(
+        `SELECT w.id, w.refs_json, w.tags_json
+         FROM way_rtree r
+         JOIN ways w ON w.id = r.id
+         WHERE r.min_lon <= ? AND r.max_lon >= ? AND r.min_lat <= ? AND r.max_lat >= ?`
+      )
+      .all(padMaxLon, padMinLon, padMaxLat, padMinLat) as Array<{
+      id: number;
+      refs_json: string;
+      tags_json: string | null;
+    }>;
+
+    interface SourceLwWay {
+      id: number;
+      refs: number[];
+      geometryRole: 'area' | 'line';
+      domain: 'land' | 'water_body' | 'waterway_surface';
+      kind: string;
+    }
+    const candidateWays: SourceLwWay[] = [];
+    const neededNodeIds = new Set<number>();
+
+    for (const rel of candidateRels) {
+      for (const wid of rel.outerWayIds) {
+        const refs = relWayRefs.get(wid);
+        if (refs) for (const n of refs) neededNodeIds.add(n);
+      }
+      for (const wid of rel.innerWayIds) {
+        const refs = relWayRefs.get(wid);
+        if (refs) for (const n of refs) neededNodeIds.add(n);
+      }
+    }
+
+    for (const row of wayRows) {
+      const tags = parseTagsJson(row.tags_json);
+      if (!tags) continue;
+      const mayHaveLandWater = Boolean(
+        tags.landuse ||
+          tags.natural ||
+          tags.waterway ||
+          tags.water ||
+          tags.wetland ||
+          tags.leisure ||
+          tags.amenity ||
+          tags.place ||
+          tags.aeroway ||
+          tags.tourism ||
+          tags.military
+      );
+      if (!mayHaveLandWater) continue;
+
+      const refs = JSON.parse(row.refs_json) as number[];
+      const isClosedWay = refs.length >= 4 && refs[0] === refs[refs.length - 1];
+      const cls = classifyPhysicalLandOrWater(tags, { isClosedWay });
+      if (!cls) continue;
+
+      if (cls.status === 'excluded') {
+        if (!suppressedOuterWayIds.has(row.id)) {
+          recordLwExclusion(cls.reason);
+        }
+        continue;
+      }
+
+      if (cls.geometryRole === 'area') {
+        if (suppressedOuterWayIds.has(row.id)) {
+          suppressedLandWaterOuterWays += 1;
+          continue;
+        }
+        incrementBoundedMap(sourceCategoriesByKindMap, cls.kind, 128);
+        if (!isClosedWay || tags.area === 'no') {
+          degenerateAreaOrLengthOmitted += 1;
+          continue;
+        }
+        for (const n of refs) neededNodeIds.add(n);
+        candidateWays.push({
+          id: row.id,
+          refs,
+          geometryRole: 'area',
+          domain: cls.domain === 'water_body' ? 'water_body' : 'land',
+          kind: cls.kind,
+        });
+      } else {
+        incrementBoundedMap(sourceCategoriesByKindMap, cls.kind, 128);
+        if (refs.length < 2) {
+          degenerateAreaOrLengthOmitted += 1;
+          continue;
+        }
+        for (const n of refs) neededNodeIds.add(n);
+        candidateWays.push({
+          id: row.id,
+          refs,
+          geometryRole: 'line',
+          domain: 'waterway_surface',
+          kind: cls.kind,
+        });
+      }
+    }
+
+    // 3. Batch-resolve UTM coordinates
+    const nodeUtmMap = new Map<number, [number, number]>();
+    const nodeIdsArr = Array.from(neededNodeIds);
+    const BATCH = 500;
+    const stmt500 = db.prepare(
+      `SELECT id, lon, lat FROM nodes WHERE id IN (${new Array(BATCH).fill('?').join(',')})`
+    );
+    for (let i = 0; i < nodeIdsArr.length; i += BATCH) {
+      const chunk = nodeIdsArr.slice(i, i + BATCH);
+      const rows = (
+        chunk.length === BATCH
+          ? stmt500.all(...chunk)
+          : db
+              .prepare(
+                `SELECT id, lon, lat FROM nodes WHERE id IN (${chunk.map(() => '?').join(',')})`
+              )
+              .all(...chunk)
+      ) as Array<{ id: number; lon: number; lat: number }>;
+      for (const r of rows) {
+        nodeUtmMap.set(r.id, geoToUtm32N(r.lon, r.lat));
+      }
+    }
+
+    const resolveRefs = (refs: readonly number[]): [number, number][] | null => {
+      const pts: [number, number][] = [];
+      for (let i = 0; i < refs.length; i++) {
+        const p = nodeUtmMap.get(refs[i]);
+        if (!p) return null;
+        pts.push(p);
+      }
+      return pts;
+    };
+
+    const expectedIds = new Set<string>();
+
+    // Evaluate land/water multipolygon relations (matching builder partial-closed-outer retention)
+    for (const rel of candidateRels) {
+      const outerSegs: Array<{ refs: number[]; pts: [number, number][] }> = [];
+      for (const wid of rel.outerWayIds) {
+        const refs = relWayRefs.get(wid);
+        const pts = refs ? resolveRefs(refs) : null;
+        if (refs && pts && pts.length >= 2) outerSegs.push({ refs, pts });
+      }
+      const innerSegs: Array<{ refs: number[]; pts: [number, number][] }> = [];
+      for (const wid of rel.innerWayIds) {
+        const refs = relWayRefs.get(wid);
+        const pts = refs ? resolveRefs(refs) : null;
+        if (refs && pts && pts.length >= 2) innerSegs.push({ refs, pts });
+      }
+      const oStitched = stitchRefsAndPtsForAudit(outerSegs);
+      const iStitched = stitchRefsAndPtsForAudit(innerSegs);
+      if (oStitched.closed.length === 0) {
+        incompleteLandWaterRelationsOmitted += 1;
+        continue;
+      }
+      const minOuterArea =
+        rel.domain === 'water_body'
+          ? RVMAP_MIN_PHYSICAL_WATER_AREA_SQM
+          : RVMAP_MIN_PHYSICAL_LAND_AREA_SQM;
+
+      const validOuters = oStitched.closed
+        .map((ring) => ({
+          ring,
+          area: computePolygonAreaSqMeters(ring),
+          holes: [] as [number, number][][],
+          holeArea: 0,
+        }))
+        .filter((o) => o.area >= minOuterArea)
+        .sort((a, b) => b.area - a.area);
+      if (validOuters.length === 0) {
+        degenerateAreaOrLengthOmitted += 1;
+        continue;
+      }
+      for (const hole of iStitched.closed) {
+        const ha = computePolygonAreaSqMeters(hole);
+        if (ha < RVMAP_MIN_PHYSICAL_HOLE_AREA_SQM) continue;
+        let bestIdx = -1;
+        let bestArea = Infinity;
+        for (let oi = 0; oi < validOuters.length; oi++) {
+          if (
+            validOuters[oi].area > ha &&
+            validOuters[oi].area < bestArea &&
+            isRingEnclosedByOuterUtm(hole, validOuters[oi].ring)
+          ) {
+            bestArea = validOuters[oi].area;
+            bestIdx = oi;
+          }
+        }
+        if (bestIdx >= 0) {
+          validOuters[bestIdx].holes.push(hole);
+          validOuters[bestIdx].holeArea += ha;
+        }
+      }
+      const rawNetArea = validOuters.reduce(
+        (acc, p) => acc + Math.max(0, p.area - p.holeArea),
+        0
+      );
+      if (rawNetArea < minOuterArea) {
+        degenerateAreaOrLengthOmitted += 1;
+        continue;
+      }
+      const targetLayerId = selectLandWaterPolygonLayerId(rel.domain, rawNetArea);
+      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[targetLayerId];
+      let anyValid = false;
+      for (const part of validOuters) {
+        if (
+          simplifyLandWaterPolygonSafelyUtm(
+            part.ring,
+            part.holes,
+            spec.simplifyToleranceMeters,
+            minOuterArea,
+            RVMAP_MIN_PHYSICAL_HOLE_AREA_SQM
+          )
+        ) {
+          anyValid = true;
+          break;
+        }
+      }
+      if (!anyValid) {
+        invalidSourceTopologyOmitted += 1;
+        continue;
+      }
+      expectedIds.add(`osm:relation:${rel.id}`);
+    }
+
+    // Evaluate land/water ways
+    for (const cw of candidateWays) {
+      const pts = resolveRefs(cw.refs);
+      if (!pts) {
+        missingNodeRefsOmitted += 1;
+        continue;
+      }
+      if (cw.geometryRole === 'area') {
+        const domain: 'land' | 'water_body' = cw.domain === 'water_body' ? 'water_body' : 'land';
+        const minArea =
+          domain === 'water_body'
+            ? RVMAP_MIN_PHYSICAL_WATER_AREA_SQM
+            : RVMAP_MIN_PHYSICAL_LAND_AREA_SQM;
+        const area = computePolygonAreaSqMeters(pts);
+        if (pts.length < 4 || area < minArea) {
+          degenerateAreaOrLengthOmitted += 1;
+          continue;
+        }
+        const targetLayerId = selectLandWaterPolygonLayerId(domain, area);
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[targetLayerId];
+        if (!simplifyBuildingRingSafelyUtm(pts, spec.simplifyToleranceMeters, minArea)) {
+          invalidSourceTopologyOmitted += 1;
+          continue;
+        }
+      } else {
+        if (
+          pts.length < 2 ||
+          computePolylineLengthMeters(pts) <= RVMAP_MIN_PHYSICAL_WATERWAY_LENGTH_METERS
+        ) {
+          degenerateAreaOrLengthOmitted += 1;
+          continue;
+        }
+      }
+      expectedIds.add(`osm:way:${cw.id}`);
+    }
+
+    // 4. Reconcile expected vs actual emitted land/water IDs
+    const unexplainedMissingLandWater = emptyCountWithSamples();
+    const unexplainedExtraLandWater = emptyCountWithSamples();
+
+    for (const id of expectedIds) {
+      if (!emittedLandWaterIds.has(id)) {
+        recordCountSample(unexplainedMissingLandWater, { id }, maxSamples);
+      }
+    }
+    for (const id of emittedLandWaterIds) {
+      if (!expectedIds.has(id)) {
+        recordCountSample(unexplainedExtraLandWater, { id }, maxSamples);
+      }
+    }
+
+    const expectedEmittedCount = expectedIds.size;
+    const actualEmittedCount = emittedLandWaterIds.size;
+    const reconciledCleanly =
+      unexplainedMissingLandWater.count === 0 &&
+      unexplainedExtraLandWater.count === 0 &&
+      duplicateLandWaterFeatureIds.count === 0 &&
+      chunkExtentViolations.count === 0 &&
+      expectedEmittedCount === actualEmittedCount;
+
+    return {
+      regionId: meta.regionId,
+      packSchemaVersion: meta.schemaVersion,
+      extentAwareChunks,
+      sourceRegionCounts: {
+        landWaterWayCandidates: candidateWays.length,
+        landWaterMultipolygonCandidates: candidateRels.length,
+        sourceCategoriesByKind: mapToSortedNamedCounts(sourceCategoriesByKindMap, 40),
+      },
+      accountedExclusions: {
+        nonPhysicalLifecycleOmitted,
+        buriedCulvertsOmitted,
+        nonSurfaceOrStallParkingOmitted,
+        suppressedLandWaterOuterWays,
+        missingNodeRefsOmitted,
+        degenerateAreaOrLengthOmitted,
+        incompleteLandWaterRelationsOmitted,
+        largeRelationsMemberLimitOmitted,
+        invalidSourceTopologyOmitted,
+      },
+      outputCounts: {
+        emittedByLayer,
+        emittedByKind: mapToSortedNamedCounts(emittedByKindMap, 40),
+        totalEmittedLandFeatures,
+        totalEmittedWaterBodyFeatures,
+        totalEmittedSurfaceWaterwayFeatures,
+        totalEmittedLandWaterFeatures:
+          totalEmittedLandFeatures +
+          totalEmittedWaterBodyFeatures +
+          totalEmittedSurfaceWaterwayFeatures,
+        emittedWays: emittedWayIds.size,
+        emittedRelations: emittedRelIds.size,
+        emittedMultipolygonsWithHoles,
+        totalPreservedHoles,
+        emittedIntermittentFeatures,
+        smallAreasOmittedInPackMetadata: meta.omittedCounts.smallAreasOmitted ?? 0,
+        simplificationFallbacksInPackMetadata:
+          meta.omittedCounts.landWaterSimplificationFallbacks ?? 0,
+      },
+      chunkDiagnostics: {
+        landLocalChunkCount,
+        landDetailChunkCount,
+        waterDetailChunkCount,
+        straddlingNominalChunkBounds,
+        chunkExtentViolations,
+      },
+      representativeInspectionSamples,
+      reconciliation: {
+        expectedEmittedCount,
+        actualEmittedCount,
+        unexplainedMissingLandWater,
+        unexplainedExtraLandWater,
+        duplicateLandWaterFeatureIds,
+        chunkExtentViolations,
+        reconciledCleanly,
+      },
+    };
+  } finally {
+    store.close();
+    db.close();
+  }
+}
+
+// ============================================================================
 // Stage 5: Geographic Coverage Matrix
 // ============================================================================
 
@@ -4082,6 +5000,7 @@ function buildCoverageMatrix(params: {
   regionalPack: BakedRegionalMapAudit | null;
   regionalBuildingCompleteness: RegionalBuildingCompletenessAudit | null;
   regionalTransportCompleteness: RegionalTransportCompletenessAudit | null;
+  regionalLandWaterCompleteness: RegionalLandWaterCompletenessAudit | null;
   hasFullCanonicalSource: boolean;
 }): CoverageMatrixRow[] {
   const {
@@ -4091,6 +5010,7 @@ function buildCoverageMatrix(params: {
     regionalPack,
     regionalBuildingCompleteness,
     regionalTransportCompleteness,
+    regionalLandWaterCompleteness,
     hasFullCanonicalSource,
   } = params;
   const sourceBasis: EvidenceBasis =
@@ -4138,7 +5058,9 @@ function buildCoverageMatrix(params: {
 
   const isRegionalPackTkt048Verified = Boolean(
     regionalPack &&
-      (regionalPack.schemaVersion === '1.3.0' || regionalPack.schemaVersion === '1.4.0') &&
+      (regionalPack.schemaVersion === '1.3.0' ||
+        regionalPack.schemaVersion === '1.4.0' ||
+        regionalPack.schemaVersion === '1.5.0') &&
       regionalPack.extentAwareChunks &&
       regionalPack.buildingsEmpirical.duplicateBuildingFeatureIds.count === 0 &&
       regionalPack.buildingsEmpirical.chunkExtentViolations.count === 0 &&
@@ -4147,10 +5069,18 @@ function buildCoverageMatrix(params: {
 
   const isRegionalPackTkt049Verified = Boolean(
     regionalPack &&
-      regionalPack.schemaVersion === '1.4.0' &&
+      (regionalPack.schemaVersion === '1.4.0' || regionalPack.schemaVersion === '1.5.0') &&
       regionalPack.extentAwareChunks &&
       (!regionalTransportCompleteness ||
         regionalTransportCompleteness.reconciliation.reconciledCleanly)
+  );
+
+  const isRegionalPackTkt050Verified = Boolean(
+    regionalPack &&
+      regionalPack.schemaVersion === '1.5.0' &&
+      regionalPack.extentAwareChunks &&
+      (!regionalLandWaterCompleteness ||
+        regionalLandWaterCompleteness.reconciliation.reconciledCleanly)
   );
 
   const hasRegionalBuildingDefects = !isRegionalPackTkt048Verified &&
@@ -4689,12 +5619,16 @@ function buildCoverageMatrix(params: {
           rationale: 'Baked in OSMTILE1 water layer; large multipolygon water bodies across shard borders remain subject to TKT-032 seam validation.',
         },
         regional2d: {
-          state: 'partially_supported',
+          state: isRegionalPackTkt050Verified ? 'supported' : 'partially_supported',
           evidenceBasis: bakedRegionalBasis,
-          rationale: 'Renders major water polygons (>=8,000 m²) and linear river/canal waterways; intentionally omits streams/ditches/drains and small ponds (<8,000 m²).',
+          rationale: isRegionalPackTkt050Verified
+            ? `RVMAP1 v1.5.0 renders all eligible physical water bodies (>=1 m²) and linear surface waterways (rivers, canals, streams, ditches, drains) across progressive tiers (water_overview, water_regional <=28 m/px, chunked water_detail <=14 m/px with <100 m² ponds styled at <=6 m/px), retaining islands >=4 m², preserving intermittent/seasonal tags, and explicitly excluding buried culverts${regionalLandWaterCompleteness ? ` (${regionalLandWaterCompleteness.outputCounts.totalEmittedWaterBodyFeatures.toLocaleString('en-US')} water bodies + ${regionalLandWaterCompleteness.outputCounts.totalEmittedSurfaceWaterwayFeatures.toLocaleString('en-US')} surface waterways)` : ''}.`
+            : 'Renders major water polygons (>=8,000 m²) and linear river/canal waterways; legacy v1.2–v1.4 packs omit streams/ditches/drains and small ponds (<8,000 m²).',
         },
       },
-      lossStage: 'regional2d_small_water_and_ditches / linear_waterway_relations',
+      lossStage: isRegionalPackTkt050Verified
+        ? 'linear_waterway_relations / buried_culvert_surface_exclusion'
+        : 'regional2d_small_water_and_ditches / linear_waterway_relations',
       semanticNavigationRelevance: 'high',
       notes: 'Waterways and ditches are major traversal obstacles in Overijssel/Twente outside bridges and culverts.',
     },
@@ -4717,7 +5651,7 @@ function buildCoverageMatrix(params: {
         indexed: {
           state: idx ? 'supported' : 'unverified',
           evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
-          rationale: 'Indexed in way_rtree and relation_rtree; very large relations (>5,000 members) skipped in Regional 2D.',
+          rationale: 'Indexed in way_rtree and relation_rtree; RVMAP1 v1.5.0 raises relation member ceiling to 50,000.',
         },
         semanticPreservation: {
           state: 'partially_supported',
@@ -4736,12 +5670,16 @@ function buildCoverageMatrix(params: {
           rationale: 'Baked into landuse/parks/foliage layers; cross-shard multipolygon seam parity remains open (TKT-032).',
         },
         regional2d: {
-          state: 'partially_supported',
+          state: isRegionalPackTkt050Verified ? 'supported' : 'partially_supported',
           evidenceBasis: bakedRegionalBasis,
-          rationale: 'Coarse land_water_overview (>=25,000 m² for landuse/forest/built_up/heath_wetland); deliberately omits smaller local parcels and farmland.',
+          rationale: isRegionalPackTkt050Verified
+            ? `RVMAP1 v1.5.0 renders all eligible physical land-use, agricultural, forest, park, grass, garden, pitch, playground, wetland, heath, and paved civic/parking polygons (>=1 m²) across 4 progressive tiers (land_water_overview, land_regional <=28 m/px, chunked land_local <=14 m/px, chunked land_detail <=6 m/px) with deterministic layer ordering, multipolygon outer deduplication, and 0 unexplained omissions${regionalLandWaterCompleteness ? ` (reconciled ${regionalLandWaterCompleteness.reconciliation.actualEmittedCount.toLocaleString('en-US')} total land/water features)` : ''}.`
+            : 'Legacy v1.2–v1.4 packs emit only coarse land_water_overview (>=25,000 m² for landuse/forest/built_up/heath_wetland); smaller parcels and farmland omitted.',
         },
       },
-      lossStage: 'regional2d_overview_min_area / semantic_traversability_unmodeled',
+      lossStage: isRegionalPackTkt050Verified
+        ? 'semantic_traversability_unmodeled'
+        : 'regional2d_overview_min_area / semantic_traversability_unmodeled',
       semanticNavigationRelevance: 'medium',
       notes: 'Important for classifying open traversable terrain, movement cost modifiers, and resource zones.',
     },
@@ -5077,9 +6015,15 @@ function buildCoverageMatrix(params: {
 // ============================================================================
 
 function buildSemanticNavigationAssessment(
-  idx: SqliteIndexInventory | null
+  idx: SqliteIndexInventory | null,
+  regionalPack: BakedRegionalMapAudit | null = null
 ): SemanticNavigationDomainAssessment[] {
   const s = idx?.semanticNavigationCounts ?? null;
+  const packVer = regionalPack?.schemaVersion ?? '1.5.0';
+  const hasV13Buildings = packVer >= '1.3.0';
+  const hasV14Transport = packVer >= '1.4.0';
+  const hasV15LandWater = packVer >= '1.5.0';
+
   return [
     {
       domainId: 'feature_identity_provenance',
@@ -5111,8 +6055,9 @@ function buildSemanticNavigationAssessment(
       regional2dState: 'transformed',
       mappedFacts:
         'Building footprints (closed ways + multipolygon outer/inner rings), building:part=*, height/levels, and entrance=*/door=* point nodes on building perimeters.',
-      processingAssumptions:
-        'Local 3D clamps building height >= 2.5 m (default 12 m / 3.2 m per level when unmapped), rejects self-intersecting rings, renders demolished/proposed buildings as solid, and discards all entrance=*/door=* and building:part=* elements. Regional 2D simplifies footprints (0.6 m / 1.5 m), drops holes < 4 m², and duplicates multipolygon outer ways carrying building=*.',
+      processingAssumptions: hasV13Buildings
+        ? 'Local 3D clamps building height >= 2.5 m (default 12 m / 3.2 m per level when unmapped), rejects self-intersecting rings, renders demolished/proposed buildings as solid, and discards all entrance=*/door=* and building:part=* elements. Regional 2D (v1.3.0+) simplifies footprints topology-safely (0.6 m / 1.5 m), retains courtyard holes >= 4 m², and deduplicates multipolygon outer ways, while omitting entrance/door nodes and building:part=*.'
+        : 'Local 3D clamps building height >= 2.5 m (default 12 m / 3.2 m per level when unmapped), rejects self-intersecting rings, renders demolished/proposed buildings as solid, and discards all entrance=*/door=* and building:part=* elements. Legacy Regional 2D (v1.2.0) simplifies footprints (0.6 m / 1.5 m), drops holes < 4 m², and duplicates multipolygon outer ways carrying building=*.',
       observedCounts: s
         ? {
             logicalBuildingsEstimate: idx!.rawVsLogicalCounts.logicalBuildingsTotalEstimate,
@@ -5135,8 +6080,9 @@ function buildSemanticNavigationAssessment(
       regional2dState: 'discarded',
       mappedFacts:
         'Explicit shared OSM node IDs between intersecting road/path/railway ways, railway=switch, railway=level_crossing, and highway=crossing nodes.',
-      processingAssumptions:
-        'Local 3D RoadNetworkBuilder/RailwayNetworkBuilder use verified _nodeIds where aligned (1e-7 deg tolerance) and fall back to 0.15 m spatial snapping (TopologicalNodeIndex) when node IDs are absent or clipped at tile borders. Clipping introduces synthetic boundary vertices with undefined OSM node IDs. Regional 2D uses a transient DisjointSet for visual continuity only and discards all topology.',
+      processingAssumptions: hasV14Transport
+        ? 'Local 3D RoadNetworkBuilder/RailwayNetworkBuilder use verified _nodeIds where aligned (1e-7 deg tolerance) and fall back to 0.15 m spatial snapping (TopologicalNodeIndex) when node IDs are absent or clipped at tile borders. Clipping introduces synthetic boundary vertices with undefined OSM node IDs. Regional 2D (v1.4.0+) pins shared OSM junction vertices during simplification for visual continuity across all road/path/rail/waterway tiers, but does not emit an authoritative routing graph or node IDs.'
+        : 'Local 3D RoadNetworkBuilder/RailwayNetworkBuilder use verified _nodeIds where aligned (1e-7 deg tolerance) and fall back to 0.15 m spatial snapping (TopologicalNodeIndex) when node IDs are absent or clipped at tile borders. Clipping introduces synthetic boundary vertices with undefined OSM node IDs. Legacy Regional 2D (v1.2.0/v1.3.0) uses a transient DisjointSet for visual continuity only and discards all topology.',
       observedCounts: s
         ? {
             highwayCrossingNodes: s.highwayCrossingNodes,
@@ -5156,8 +6102,9 @@ function buildSemanticNavigationAssessment(
       regional2dState: 'discarded',
       mappedFacts:
         'Explicit access=*, foot=*, bicycle=*, motor_vehicle=*, hgv=*, wheelchair=*, sidewalk=*, cycleway=*, maxspeed=*, maxheight=*, maxweight=* tags.',
-      processingAssumptions:
-        'Local 3D infers vehicular vs non-vehicular purely from highway=* class (isNonVehicularRoadClass) for rendering elevation/width only; access restrictions and modal permissions are NOT parsed into topology edges (only left verbatim inside raw osmTags on rendered features). Regional 2D discards all access tags and minor/pedestrian ways.',
+      processingAssumptions: hasV14Transport
+        ? 'Local 3D infers vehicular vs non-vehicular purely from highway=* class (isNonVehicularRoadClass) for rendering elevation/width only; access restrictions and modal permissions are NOT parsed into topology edges (only left verbatim inside raw osmTags on rendered features). Regional 2D (v1.4.0+) renders eligible residential streets, service roads, tracks, cycleways, footways, paths, and steps across progressive tiers, but strips all routing/access restriction tags.'
+        : 'Local 3D infers vehicular vs non-vehicular purely from highway=* class (isNonVehicularRoadClass) for rendering elevation/width only; access restrictions and modal permissions are NOT parsed into topology edges (only left verbatim inside raw osmTags on rendered features). Legacy Regional 2D discards all access tags and minor/pedestrian ways.',
       observedCounts: s
         ? {
             accessTagged: s.accessTaggedElements,
@@ -5221,11 +6168,12 @@ function buildSemanticNavigationAssessment(
       sourceDataState: 'available',
       indexedState: 'preserved',
       local3dPipelineState: 'preserved',
-      regional2dState: 'discarded',
+      regional2dState: hasV14Transport ? 'transformed' : 'discarded',
       mappedFacts:
         'bridge=*, tunnel=*, layer=*, covered=*, cutting=*, location=underground, culvert=*, incline=*, ele=*, level=*, maxheight=*.',
-      processingAssumptions:
-        'InfrastructurePlacementClassifier.ts provides strong deterministic separation of physical placement vs relative layer, but LocalGeoJsonProvider also applies a heuristic demoting short bridges (<15 m) crossing narrow streams/ditches to at-grade culverts (assumption, not raw OSM fact).',
+      processingAssumptions: hasV14Transport
+        ? 'InfrastructurePlacementClassifier.ts provides strong deterministic separation of physical placement vs relative layer, but LocalGeoJsonProvider also applies a heuristic demoting short bridges (<15 m) crossing narrow streams/ditches to at-grade culverts (assumption, not raw OSM fact). Regional 2D (v1.4.0+) reuses InfrastructurePlacementClassifier to preserve placement and layer values for 2D visual stacking/styling (bridges/tunnels/covered passages/cuttings), without encoding 3D vertical clearances.'
+        : 'InfrastructurePlacementClassifier.ts provides strong deterministic separation of physical placement vs relative layer, but LocalGeoJsonProvider also applies a heuristic demoting short bridges (<15 m) crossing narrow streams/ditches to at-grade culverts (assumption, not raw OSM fact).',
       observedCounts: s
         ? {
             bridgeTaggedWays: s.bridgeTaggedWays,
@@ -5269,8 +6217,9 @@ function buildSemanticNavigationAssessment(
       regional2dState: 'transformed',
       mappedFacts:
         'Explicit pedestrian plazas (highway=pedestrian+area=yes), parks, squares, meadows, farmland, forests, heath, pitches, and private/fenced enclosures.',
-      processingAssumptions:
-        'OSM rarely tags open-area walkability explicitly; traversability must be inferred from landuse/natural/leisure + access=* + enclosing barriers + water/building subtractions. Current Local 3D surface-priority subtraction is purely visual (z-fighting prevention), not semantic walkability.',
+      processingAssumptions: hasV15LandWater
+        ? 'OSM rarely tags open-area walkability explicitly; traversability must be inferred from landuse/natural/leisure + access=* + enclosing barriers + water/building subtractions. Current Local 3D surface-priority subtraction and Regional 2D (v1.5.0) progressive land/water surface rendering are visual representations only, not semantic walkability.'
+        : 'OSM rarely tags open-area walkability explicitly; traversability must be inferred from landuse/natural/leisure + access=* + enclosing barriers + water/building subtractions. Current Local 3D surface-priority subtraction is purely visual (z-fighting prevention), not semantic walkability.',
       observedCounts: idx
         ? {
             landusePrimaryElements: idx.primaryKeyCounts.landuse ?? 0,
@@ -5287,11 +6236,14 @@ function buildSemanticNavigationAssessment(
       sourceDataState: 'available',
       indexedState: 'preserved',
       local3dPipelineState: 'transformed',
-      regional2dState: 'discarded',
+      regional2dState: hasV15LandWater ? 'transformed' : hasV14Transport ? 'transformed' : 'discarded',
       mappedFacts:
         'amenity=parking polygons/nodes, parking=surface|multi-storey|underground, highway=service (service=parking_aisle|driveway|alley|emergency_access).',
-      processingAssumptions:
-        'Local 3D renders surface parking lots with procedural stall markings and renders service roads, but does not link parking polygons to access edges or parse service=* subtypes into structured navigation semantics. Regional 2D omits both.',
+      processingAssumptions: hasV15LandWater
+        ? 'Local 3D renders surface parking lots with procedural stall markings and renders service roads, but does not link parking polygons to access edges or parse service=* subtypes into structured navigation semantics. Regional 2D renders service roads/aisles/driveways (v1.4.0+) and surface parking polygons (v1.5.0+) for cartographic display only, excluding parking_space stalls and non-surface garages and stripping capacity/access tags.'
+        : hasV14Transport
+          ? 'Local 3D renders surface parking lots with procedural stall markings and renders service roads, but does not link parking polygons to access edges or parse service=* subtypes into structured navigation semantics. Regional 2D (v1.4.0) renders service roads/aisles/driveways (transport_local/transport_paths) but omits parking polygons.'
+          : 'Local 3D renders surface parking lots with procedural stall markings and renders service roads, but does not link parking polygons to access edges or parse service=* subtypes into structured navigation semantics. Legacy Regional 2D omits both.',
       observedCounts: s
         ? {
             parkingAreas: s.parkingAreas,
@@ -5337,7 +6289,9 @@ function buildFindingsRegister(params: {
   const logicalBldgs = idx?.rawVsLogicalCounts.logicalBuildingsTotalEstimate ?? null;
   const isTkt048ResolvedInPack = Boolean(
     regionalPack &&
-      (regionalPack.schemaVersion === '1.3.0' || regionalPack.schemaVersion === '1.4.0') &&
+      (regionalPack.schemaVersion === '1.3.0' ||
+        regionalPack.schemaVersion === '1.4.0' ||
+        regionalPack.schemaVersion === '1.5.0') &&
       regionalPack.extentAwareChunks &&
       regionalPack.buildingsEmpirical.duplicateBuildingFeatureIds.count === 0 &&
       regionalPack.buildingsEmpirical.chunkExtentViolations.count === 0 &&
@@ -5879,6 +6833,18 @@ export async function runGeographicCoverageAudit(
         })
       : null;
 
+  // 5d. Source-to-output Regional 2D land & water coverage reconciliation (TKT-050)
+  const regionalLandWaterCompleteness =
+    idxResult.asset.status === 'available' &&
+    regionalMapResult.asset.status === 'available' &&
+    options.indexPath &&
+    options.regionalMapPath
+      ? auditRegionalLandWaterCompleteness(options.indexPath, options.regionalMapPath, {
+          maxRepresentativeIds,
+          onProgress,
+        })
+      : null;
+
   const hasFullOverijsselPbf =
     pbfResult.asset.status === 'available' && pbfResult.asset.matchesCanonicalSnapshot === true;
   const hasFullOverijsselIndex =
@@ -5910,7 +6876,7 @@ export async function runGeographicCoverageAudit(
     'Empirical full-Overijssel rendering coverage (existing Twente packs cover Twente only; full Overijssel has not been baked).'
   );
   unverifiedAreas.push(
-    'Owner visual verification of representative road/path/seam locations on real hardware.'
+    'Owner visual verification of representative land/water/road/seam locations on real hardware.'
   );
 
   const coverageMatrix = buildCoverageMatrix({
@@ -5920,10 +6886,14 @@ export async function runGeographicCoverageAudit(
     regionalPack: regionalMapResult.audit,
     regionalBuildingCompleteness,
     regionalTransportCompleteness,
+    regionalLandWaterCompleteness,
     hasFullCanonicalSource,
   });
 
-  const semanticNavigationAssessment = buildSemanticNavigationAssessment(idxResult.inventory);
+  const semanticNavigationAssessment = buildSemanticNavigationAssessment(
+    idxResult.inventory,
+    regionalMapResult.audit
+  );
 
   const findingsRegister = buildFindingsRegister({
     pbf: pbfResult.inventory,
@@ -5966,6 +6936,7 @@ export async function runGeographicCoverageAudit(
     bakedRegionalMap: regionalMapResult.audit,
     regionalBuildingCompleteness,
     regionalTransportCompleteness,
+    regionalLandWaterCompleteness,
     coverageMatrix,
     semanticNavigationAssessment,
     findingsRegister,
@@ -6154,6 +7125,36 @@ export function formatGeographicCoverageAuditMarkdown(
         .join('; ') || 'none';
     lines.push(
       `- **Representative inspection samples (verified from pack):** residential: ${fmtSamples(t.representativeInspectionSamples.residential)} · pedestrian areas: ${fmtSamples(t.representativeInspectionSamples.pedestrianAreas)} · service/driveways: ${fmtSamples(t.representativeInspectionSamples.serviceAndDriveways)} · tracks: ${fmtSamples(t.representativeInspectionSamples.tracks)} · cycleways/footways: ${fmtSamples(t.representativeInspectionSamples.cyclewaysAndFootways)} · grade-separated: ${fmtSamples(t.representativeInspectionSamples.gradeSeparated)}`
+    );
+    lines.push('');
+  }
+
+  if (report.regionalLandWaterCompleteness) {
+    const lw = report.regionalLandWaterCompleteness;
+    lines.push('### 6d. Source-to-Output Regional Land & Water Coverage Reconciliation (`TKT-050`)');
+    lines.push('');
+    lines.push(
+      `- **Status:** \`reconciledCleanly=${lw.reconciliation.reconciledCleanly}\` (schema=\`${lw.packSchemaVersion}\`, extentAwareChunks=\`${lw.extentAwareChunks}\`)`
+    );
+    lines.push(
+      `- **Emitted land & water features by tier:** \`land_water_overview\`=${fmtNum(lw.outputCounts.emittedByLayer.land_water_overview)}, \`land_regional\`=${fmtNum(lw.outputCounts.emittedByLayer.land_regional)}, \`land_local\`=${fmtNum(lw.outputCounts.emittedByLayer.land_local)} (${lw.chunkDiagnostics.landLocalChunkCount} chunks), \`land_detail\`=${fmtNum(lw.outputCounts.emittedByLayer.land_detail)} (${lw.chunkDiagnostics.landDetailChunkCount} chunks) · \`water_overview\`=${fmtNum(lw.outputCounts.emittedByLayer.water_overview)}, \`water_regional\`=${fmtNum(lw.outputCounts.emittedByLayer.water_regional)}, \`water_detail\`=${fmtNum(lw.outputCounts.emittedByLayer.water_detail)} (${lw.chunkDiagnostics.waterDetailChunkCount} chunks) · total=${fmtNum(lw.outputCounts.totalEmittedLandWaterFeatures)} (${fmtNum(lw.outputCounts.totalEmittedLandFeatures)} land + ${fmtNum(lw.outputCounts.totalEmittedWaterBodyFeatures)} water bodies + ${fmtNum(lw.outputCounts.totalEmittedSurfaceWaterwayFeatures)} surface waterways; ${fmtNum(lw.outputCounts.emittedWays)} ways + ${fmtNum(lw.outputCounts.emittedRelations)} relations; ${fmtNum(lw.outputCounts.emittedMultipolygonsWithHoles)} polygons with ${fmtNum(lw.outputCounts.totalPreservedHoles)} preserved holes/islands; ${fmtNum(lw.outputCounts.emittedIntermittentFeatures)} intermittent/seasonal)`
+    );
+    lines.push(
+      `- **Accounted exclusions:** non-physical lifecycle=${fmtNum(lw.accountedExclusions.nonPhysicalLifecycleOmitted)}, buried culverts=${fmtNum(lw.accountedExclusions.buriedCulvertsOmitted)}, non-surface/stall parking=${fmtNum(lw.accountedExclusions.nonSurfaceOrStallParkingOmitted)}, suppressed outer ways=${fmtNum(lw.accountedExclusions.suppressedLandWaterOuterWays)}, missing node refs=${fmtNum(lw.accountedExclusions.missingNodeRefsOmitted)}, degenerate area/length=${fmtNum(lw.accountedExclusions.degenerateAreaOrLengthOmitted)}, incomplete relations=${fmtNum(lw.accountedExclusions.incompleteLandWaterRelationsOmitted)}, member-limit relations=${fmtNum(lw.accountedExclusions.largeRelationsMemberLimitOmitted)}, unrecoverable topology=${fmtNum(lw.accountedExclusions.invalidSourceTopologyOmitted)} · pack \`smallAreasOmitted\`=${fmtNum(lw.outputCounts.smallAreasOmittedInPackMetadata)}, simplification fallbacks=${fmtNum(lw.outputCounts.simplificationFallbacksInPackMetadata)}`
+    );
+    lines.push(
+      `- **Reconciliation:** expected=${fmtNum(lw.reconciliation.expectedEmittedCount)}, actual emitted=${fmtNum(lw.reconciliation.actualEmittedCount)} · unexplained missing=${fmtNum(lw.reconciliation.unexplainedMissingLandWater.count)}, unexplained extra=${fmtNum(lw.reconciliation.unexplainedExtraLandWater.count)}, duplicate land/water IDs=${fmtNum(lw.reconciliation.duplicateLandWaterFeatureIds.count)}, nominal-border straddlers=${fmtNum(lw.chunkDiagnostics.straddlingNominalChunkBounds.count)}, chunk extent violations=${fmtNum(lw.reconciliation.chunkExtentViolations.count)}`
+    );
+    const fmtLwSamples = (samples: RepresentativeElementSample[]) =>
+      samples
+        .slice(0, 3)
+        .map(
+          (s) =>
+            `\`${s.id}\`${s.lonLat ? ` (${s.lonLat[1].toFixed(5)}°N, ${s.lonLat[0].toFixed(5)}°E)` : ''}${s.summary ? ` [${s.summary}]` : ''}`
+        )
+        .join('; ') || 'none';
+    lines.push(
+      `- **Representative inspection samples (verified from pack):** urban parks/pitches: ${fmtLwSamples(lw.representativeInspectionSamples.urbanParks)} · agricultural: ${fmtLwSamples(lw.representativeInspectionSamples.agricultural)} · forests/wetlands: ${fmtLwSamples(lw.representativeInspectionSamples.forests)} · small ponds: ${fmtLwSamples(lw.representativeInspectionSamples.smallPonds)} · surface waterways: ${fmtLwSamples(lw.representativeInspectionSamples.surfaceWaterways)} · intermittent: ${fmtLwSamples(lw.representativeInspectionSamples.intermittentWater)} · surface parking/civic: ${fmtLwSamples(lw.representativeInspectionSamples.surfaceParkingAndCivic)}`
     );
     lines.push('');
   }

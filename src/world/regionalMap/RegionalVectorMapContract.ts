@@ -23,9 +23,14 @@ import { formatTileId, type GeoBBox, type UtmBox2D } from '../tiling/TileGrid';
  *   visual display simplification remains independent of future authoritative navigation graphs.
  */
 export const RVMAP_FORMAT_ID = 'RVMAP1';
-export const RVMAP_SCHEMA_VERSION = '1.4.0';
-export const RVMAP_BUILDER_VERSION = '1.4.0-tkt049';
-export const RVMAP_SUPPORTED_SCHEMA_VERSIONS = Object.freeze(['1.2.0', '1.3.0', '1.4.0'] as const);
+export const RVMAP_SCHEMA_VERSION = '1.5.0';
+export const RVMAP_BUILDER_VERSION = '1.5.0-tkt050';
+export const RVMAP_SUPPORTED_SCHEMA_VERSIONS = Object.freeze([
+  '1.2.0',
+  '1.3.0',
+  '1.4.0',
+  '1.5.0',
+] as const);
 export type RegionalVectorSchemaVersion = (typeof RVMAP_SUPPORTED_SCHEMA_VERSIONS)[number];
 
 export function isSupportedRvmapSchemaVersion(
@@ -41,7 +46,8 @@ export function isSupportedRvmapSchemaVersion(
 export const RVMAP_COORDINATE_SCALE = 10;
 
 /**
- * Aligned spatial chunk size (meters) for dense close-zoom layers (`buildings_detail`).
+ * Aligned spatial chunk size (meters) for dense close-zoom layers (`buildings_detail`,
+ * `transport_local`, `transport_paths`, `land_local`, `land_detail`, `water_detail`).
  * Matches the 4 × 1,024 m regional shard footprint used across `RegionalMosaicPlan`.
  */
 export const RVMAP_DEFAULT_CHUNK_SIZE_METERS = 4_096;
@@ -57,6 +63,22 @@ export const RVMAP_MAJOR_BUILDING_MIN_AREA_SQM = 400;
 /** Minimum non-degenerate polygon area (m²) for retaining a physical building footprint. */
 export const RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM = 1.0;
 
+/** Progressive land-surface area thresholds (m²) governing zoom-tier placement (never permanent exclusion). */
+export const RVMAP_LAND_OVERVIEW_MIN_AREA_SQM = 25_000;
+export const RVMAP_LAND_REGIONAL_MIN_AREA_SQM = 2_500;
+export const RVMAP_LAND_LOCAL_MIN_AREA_SQM = 250;
+export const RVMAP_MIN_PHYSICAL_LAND_AREA_SQM = 1.0;
+
+/** Progressive water-body area & linear-waterway length thresholds (m² / m). */
+export const RVMAP_WATER_OVERVIEW_MIN_AREA_SQM = 8_000;
+export const RVMAP_WATER_REGIONAL_MIN_AREA_SQM = 1_000;
+export const RVMAP_WATER_LOCAL_STYLE_MIN_AREA_SQM = 100;
+export const RVMAP_MIN_PHYSICAL_WATER_AREA_SQM = 1.0;
+export const RVMAP_MIN_PHYSICAL_WATERWAY_LENGTH_METERS = 0.5;
+
+/** Minimum non-degenerate multipolygon hole/island area (m²) retained across buildings, land, and water. */
+export const RVMAP_MIN_PHYSICAL_HOLE_AREA_SQM = 4.0;
+
 /** Documented maximum round-trip tolerance (meters) for quantized regional vector anchors. */
 export const RVMAP_QUANTIZED_ANCHOR_TOLERANCE_METERS = 0.15;
 
@@ -66,6 +88,12 @@ export const RVMAP_DESTINATION_ROUNDTRIP_TOLERANCE_METERS = 0.01;
 export type RegionalVectorLayerId =
   | 'extract_boundary'
   | 'land_water_overview'
+  | 'land_regional'
+  | 'land_local'
+  | 'land_detail'
+  | 'water_overview'
+  | 'water_regional'
+  | 'water_detail'
   | 'transport_primary'
   | 'settlements_major'
   | 'transport_secondary'
@@ -118,15 +146,87 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
   },
   {
     id: 'land_water_overview',
-    label: 'Land & Water',
+    label: 'Land Overview (≥ 25,000 m²)',
     tier: 'overview',
     deliveryMode: 'monolithic',
     chunkSizeMeters: null,
     maxResolutionMetersPerPx: null,
     minResolutionMetersPerPx: null,
-    simplifyToleranceMeters: 22,
-    minAreaSqMeters: 25_000,
+    simplifyToleranceMeters: 10.0,
+    minAreaSqMeters: RVMAP_LAND_OVERVIEW_MIN_AREA_SQM,
     minLengthMeters: 0,
+  },
+  {
+    id: 'land_regional',
+    label: 'Regional Land & Parks (≥ 2,500 m²)',
+    tier: 'regional',
+    deliveryMode: 'monolithic',
+    chunkSizeMeters: null,
+    maxResolutionMetersPerPx: 28,
+    minResolutionMetersPerPx: null,
+    simplifyToleranceMeters: 4.0,
+    minAreaSqMeters: RVMAP_LAND_REGIONAL_MIN_AREA_SQM,
+    minLengthMeters: 0,
+  },
+  {
+    id: 'land_local',
+    label: 'Neighbourhood Parks, Parking & Surfaces',
+    tier: 'district',
+    deliveryMode: 'chunked',
+    chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
+    maxResolutionMetersPerPx: 14,
+    minResolutionMetersPerPx: null,
+    simplifyToleranceMeters: 1.5,
+    minAreaSqMeters: RVMAP_LAND_LOCAL_MIN_AREA_SQM,
+    minLengthMeters: 0,
+  },
+  {
+    id: 'land_detail',
+    label: 'Fine Ground Cover (< 250 m²)',
+    tier: 'local',
+    deliveryMode: 'chunked',
+    chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
+    maxResolutionMetersPerPx: 6,
+    minResolutionMetersPerPx: null,
+    simplifyToleranceMeters: 0.8,
+    minAreaSqMeters: RVMAP_MIN_PHYSICAL_LAND_AREA_SQM,
+    minLengthMeters: 0,
+  },
+  {
+    id: 'water_overview',
+    label: 'Major Lakes, Rivers & Canals',
+    tier: 'overview',
+    deliveryMode: 'monolithic',
+    chunkSizeMeters: null,
+    maxResolutionMetersPerPx: null,
+    minResolutionMetersPerPx: null,
+    simplifyToleranceMeters: 5.0,
+    minAreaSqMeters: RVMAP_WATER_OVERVIEW_MIN_AREA_SQM,
+    minLengthMeters: RVMAP_MIN_PHYSICAL_WATERWAY_LENGTH_METERS,
+  },
+  {
+    id: 'water_regional',
+    label: 'Medium Water & Streams',
+    tier: 'regional',
+    deliveryMode: 'monolithic',
+    chunkSizeMeters: null,
+    maxResolutionMetersPerPx: 28,
+    minResolutionMetersPerPx: null,
+    simplifyToleranceMeters: 2.0,
+    minAreaSqMeters: RVMAP_WATER_REGIONAL_MIN_AREA_SQM,
+    minLengthMeters: RVMAP_MIN_PHYSICAL_WATERWAY_LENGTH_METERS,
+  },
+  {
+    id: 'water_detail',
+    label: 'Ponds, Ditches & Drains',
+    tier: 'district',
+    deliveryMode: 'chunked',
+    chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
+    maxResolutionMetersPerPx: 14,
+    minResolutionMetersPerPx: null,
+    simplifyToleranceMeters: 1.0,
+    minAreaSqMeters: RVMAP_MIN_PHYSICAL_WATER_AREA_SQM,
+    minLengthMeters: RVMAP_MIN_PHYSICAL_WATERWAY_LENGTH_METERS,
   },
   {
     id: 'transport_primary',
@@ -293,6 +393,10 @@ export function computeGeneralizationPolicyHash(): string {
     transportLoopSafeSimplification: true,
     transportConnectedComponentContinuity: true,
     pinnedJunctionVertices: true,
+    completePhysicalLandWaterRepresentation: true,
+    buriedCulvertSurfaceSuppression: true,
+    landWaterTopologyValidatedSimplification: true,
+    minPhysicalHoleAreaSqm: RVMAP_MIN_PHYSICAL_HOLE_AREA_SQM,
     specs: REGIONAL_VECTOR_LAYER_SPECS,
   });
   let h1 = 0x811c9dc5;
@@ -431,6 +535,22 @@ export interface RegionalVectorOmittedCounts {
   degenerateHighwaysOmitted?: number;
   /** Count of transport polylines/loops that required progressive simplification fallback to avoid collapsing valid geometry (v1.4.0+). */
   highwaySimplificationFallbacks?: number;
+  /** Explicit count of non-physical lifecycle land/water features omitted (`proposed`, `abandoned`, `disused`, `demolished`, `razed`, `removed`, `destroyed`, `no`) (v1.5.0+). */
+  nonPhysicalLandWaterOmitted?: number;
+  /** Explicit count of underground/buried culvert or tunnelled waterways excluded from exposed surface water layers (v1.5.0+). */
+  buriedCulvertsOmitted?: number;
+  /** Explicit count of non-surface parking structures (multi-storey/underground/rooftop) and micro individual parking stalls (`amenity=parking_space`) omitted from surface parking (v1.5.0+). */
+  nonSurfaceOrStallParkingOmitted?: number;
+  /** Explicit count of degenerate land/water polygons (`< 1.0 m²` or `< 4` nodes) and waterways (`<= 0.5 m` or `< 2` nodes) omitted (v1.5.0+). */
+  degenerateLandWaterOmitted?: number;
+  /** Count of land/water polygons or waterways that required progressive simplification fallback to preserve valid topology/geometry (v1.5.0+). */
+  landWaterSimplificationFallbacks?: number;
+  /** Count of source land/water polygons rejected due to invalid unrecoverable source topology (v1.5.0+). */
+  landWaterTopologyRejected?: number;
+  /** Explicit count of incomplete land/water multipolygon relations omitted because outer rings could not be assembled (v1.5.0+). */
+  incompleteLandWaterRelationsOmitted?: number;
+  /** Explicit count of multipolygon relations omitted due to exceeding the defensive member-count ceiling (v1.5.0+). */
+  largeRelationsMemberLimitOmitted?: number;
 }
 
 export interface RegionalVectorTileGridAlignment {
@@ -1808,6 +1928,116 @@ export function simplifyBuildingPolygonSafelyUtm(
     }
   }
   return null;
+}
+
+export interface SafeSimplifiedLandWaterPolygonResult {
+  outer: [number, number][];
+  holes: [number, number][][];
+  appliedToleranceMeters: number;
+  fallbackUsed: boolean;
+  droppedMalformedHoles: number;
+}
+
+/**
+ * Topology-safe polygon simplification for land-use, ground-cover, and water-body polygons
+ * (TKT-050). First attempts strict all-holes-preserved progressive fallback via
+ * `simplifyBuildingPolygonSafelyUtm`. If a real-world OSM multipolygon has a valid outer ring
+ * but contains an unrecoverable/overlapping raw source inner ring, preserves the valid outer
+ * ring plus all valid non-overlapping enclosed holes (reporting `droppedMalformedHoles`) rather
+ * than silently dropping an entire lake or forest. Returns `null` if the outer ring itself has
+ * unrecoverable self-intersecting or degenerate geometry.
+ */
+export function simplifyLandWaterPolygonSafelyUtm(
+  rawOuter: readonly [number, number][],
+  rawHoles: readonly (readonly [number, number][])[],
+  toleranceMeters: number,
+  minNetAreaSqMeters: number = RVMAP_MIN_PHYSICAL_LAND_AREA_SQM,
+  minHoleAreaSqMeters: number = RVMAP_MIN_PHYSICAL_HOLE_AREA_SQM
+): SafeSimplifiedLandWaterPolygonResult | null {
+  const strict = simplifyBuildingPolygonSafelyUtm(
+    rawOuter,
+    rawHoles,
+    toleranceMeters,
+    minNetAreaSqMeters,
+    minHoleAreaSqMeters
+  );
+  if (strict) {
+    return {
+      ...strict,
+      droppedMalformedHoles: 0,
+    };
+  }
+  if (rawHoles.length === 0) {
+    return null;
+  }
+
+  // Fallback for valid outer rings paired with at least one malformed/overlapping OSM source inner ring
+  const outerRes = simplifyBuildingRingSafelyUtm(rawOuter, toleranceMeters, minNetAreaSqMeters);
+  if (!outerRes) return null;
+
+  const simpOuter = outerRes.ring;
+  const outerArea = computePolygonAreaSqMeters(simpOuter);
+  const keptHoles: [number, number][][] = [];
+  let keptHoleArea = 0;
+  let droppedMalformedHoles = 0;
+  let fallbackUsed = outerRes.fallbackUsed;
+
+  const hCandidates =
+    outerRes.appliedToleranceMeters > 0
+      ? [
+          outerRes.appliedToleranceMeters,
+          outerRes.appliedToleranceMeters * 0.5,
+          outerRes.appliedToleranceMeters * 0.25,
+          0,
+        ]
+      : [0];
+
+  for (const h of rawHoles) {
+    const ho = stripClosedRingDuplicates(h, 1e-7);
+    if (ho.length < 3) {
+      droppedMalformedHoles += 1;
+      continue;
+    }
+    const cleanedHole: [number, number][] = [...ho, [ho[0][0], ho[0][1]]];
+    let chosen: [number, number][] | null = null;
+    for (const hTol of hCandidates) {
+      const sh = simplifyClosedRingUtm(cleanedHole, hTol);
+      if (!sh) continue;
+      const shArea = computePolygonAreaSqMeters(sh);
+      if (shArea < minHoleAreaSqMeters) continue;
+      if (doesRingSelfIntersectUtm(sh)) continue;
+      if (!isRingEnclosedByOuterUtm(sh, simpOuter)) continue;
+      let overlapsExisting = false;
+      for (const existing of keptHoles) {
+        if (doRingsOverlapOrIntersectUtm(sh, existing)) {
+          overlapsExisting = true;
+          break;
+        }
+      }
+      if (overlapsExisting) continue;
+      if (outerArea - (keptHoleArea + shArea) < minNetAreaSqMeters) continue;
+      chosen = sh;
+      keptHoleArea += shArea;
+      if (hTol < toleranceMeters) fallbackUsed = true;
+      break;
+    }
+    if (chosen) {
+      keptHoles.push(chosen);
+    } else {
+      droppedMalformedHoles += 1;
+    }
+  }
+
+  const finalCheck = validateBuildingPolygonTopologyUtm(simpOuter, keptHoles, minNetAreaSqMeters);
+  if (!finalCheck.valid) return null;
+
+  return {
+    outer: simpOuter,
+    holes: keptHoles,
+    appliedToleranceMeters: outerRes.appliedToleranceMeters,
+    fallbackUsed,
+    droppedMalformedHoles,
+  };
 }
 
 export interface SafeSimplifiedTransportLineResult {

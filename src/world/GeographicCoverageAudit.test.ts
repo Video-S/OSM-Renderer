@@ -745,9 +745,9 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     );
 
     // 6. Empirical baked Regional 2D pack detected chunk-boundary straddler (way 5009)
-    //    AND verified v1.4.0 extent-aware chunk bounds with zero chunk-extent violations
+    //    AND verified v1.5.0 extent-aware chunk bounds with zero chunk-extent violations
     assert.ok(report1.bakedRegionalMap);
-    assert.equal(report1.bakedRegionalMap!.schemaVersion, '1.4.0');
+    assert.equal(report1.bakedRegionalMap!.schemaVersion, '1.5.0');
     assert.equal(report1.bakedRegionalMap!.extentAwareChunks, true);
     assert.equal(
       report1.bakedRegionalMap!.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count,
@@ -761,7 +761,7 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     assert.equal(
       report1.bakedRegionalMap!.buildingsEmpirical.chunkExtentViolations.count,
       0,
-      'v1.4.0 extent-aware chunk bounds must cover every feature geometry with zero violations'
+      'v1.5.0 extent-aware chunk bounds must cover every feature geometry with zero violations'
     );
 
     // 6b. Source-to-output Regional 2D building completeness reconciliation
@@ -787,18 +787,35 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     assert.equal(report1.regionalTransportCompleteness!.reconciliation.unexplainedExtraTransport.count, 0);
     assert.equal(report1.regionalTransportCompleteness!.reconciliation.duplicateTransportFeatureIds.count, 0);
     assert.equal(report1.regionalTransportCompleteness!.reconciliation.chunkExtentViolations.count, 0);
+
+    // 6d. Source-to-output Regional 2D land & water completeness reconciliation (TKT-050)
+    assert.ok(report1.regionalLandWaterCompleteness, 'Regional land & water completeness reconciliation must run when both index and RVMAP1 pack are present');
+    assert.equal(
+      report1.regionalLandWaterCompleteness!.reconciliation.reconciledCleanly,
+      true,
+      `Expected clean source-to-output land/water reconciliation, got missing=${JSON.stringify(report1.regionalLandWaterCompleteness!.reconciliation.unexplainedMissingLandWater.samples)}, extra=${JSON.stringify(report1.regionalLandWaterCompleteness!.reconciliation.unexplainedExtraLandWater.samples)}`
+    );
+    assert.equal(report1.regionalLandWaterCompleteness!.reconciliation.unexplainedMissingLandWater.count, 0);
+    assert.equal(report1.regionalLandWaterCompleteness!.reconciliation.unexplainedExtraLandWater.count, 0);
+    assert.equal(report1.regionalLandWaterCompleteness!.reconciliation.duplicateLandWaterFeatureIds.count, 0);
+    assert.equal(report1.regionalLandWaterCompleteness!.reconciliation.chunkExtentViolations.count, 0);
+
     const md1 = formatGeographicCoverageAuditMarkdown(report1);
     assert.ok(
       md1.includes('### 6c. Source-to-Output Regional Road & Path Coverage Reconciliation'),
       'Markdown report must include Section 6c'
     );
+    assert.ok(
+      md1.includes('### 6d. Source-to-Output Regional Land & Water Coverage Reconciliation'),
+      'Markdown report must include Section 6d'
+    );
 
-    // 6d. Stale F-01..F-04 findings must be reconciled as RESOLVED on clean v1.3.0+/v1.4.0 packs
+    // 6e. Stale F-01..F-04 findings must be reconciled as RESOLVED on clean v1.3.0+/v1.4.0+/v1.5.0 packs
     for (const fid of ['F-01', 'F-02', 'F-03', 'F-04']) {
       const finding = report1.findingsRegister.find((f) => f.id === fid);
       assert.ok(finding, `Expected finding ${fid} in register`);
-      assert.equal(finding.severity, 'low', `${fid} must be downgraded to low when verified resolved on v1.4.0 pack`);
-      assert.ok(finding.title.includes('[RESOLVED'), `${fid} title must explicitly mark resolved status on v1.4.0 pack`);
+      assert.equal(finding.severity, 'low', `${fid} must be downgraded to low when verified resolved on v1.5.0 pack`);
+      assert.ok(finding.title.includes('[RESOLVED'), `${fid} title must explicitly mark resolved status on v1.5.0 pack`);
     }
 
     // 7. Empirical baked Local 3D mosaic decoded sample tiles and inspected featureInfos
@@ -807,8 +824,20 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     assert.ok(report1.bakedLocalMosaic!.sampledFeatureInfosTotal > 0);
     assert.ok(report1.bakedLocalMosaic!.sampledFeaturesWithOsmTags > 0);
 
-    // 8. Semantic & navigation assessment covers all 10 required domains & findings register populated
+    // 8. Semantic & navigation assessment covers all 10 required domains, updated for v1.5.0 (no stale v1.2 claims)
     assert.equal(report1.semanticNavigationAssessment.length, 10);
+    const connectivityRow = report1.semanticNavigationAssessment.find(
+      (r) => r.domainId === 'connectivity_and_junctions'
+    );
+    assert.ok(connectivityRow && connectivityRow.processingAssumptions.includes('v1.4.0+'));
+    const buildingGeomRow = report1.semanticNavigationAssessment.find(
+      (r) => r.domainId === 'building_footprints_and_entrances'
+    );
+    assert.ok(buildingGeomRow && buildingGeomRow.processingAssumptions.includes('v1.3.0+'));
+    const openAreasRow = report1.semanticNavigationAssessment.find(
+      (r) => r.domainId === 'traversable_open_areas'
+    );
+    assert.ok(openAreasRow && openAreasRow.processingAssumptions.includes('v1.5.0'));
     assert.ok(report1.findingsRegister.length >= 10);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

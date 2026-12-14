@@ -24,7 +24,7 @@ export interface RegionalChunkMemoryPolicy {
   maxLoadedFeaturesPerLayer: number;
   /** Adaptive estimated JS memory budget per chunked layer in bytes (protects visible chunks). */
   maxEstimatedBytesPerLayer: number;
-  /** Combined chunk residency cap across all chunked layers (`buildings_detail`, `transport_local`, `transport_paths`). */
+  /** Combined chunk residency cap across all chunked layers (`buildings_detail`, `transport_local`, `transport_paths`, `land_local`, `land_detail`, `water_detail`). */
   maxTotalLoadedChunks: number;
   /** Combined feature residency cap across all chunked layers (strictly protects active viewport chunks). */
   maxTotalLoadedFeatures: number;
@@ -41,11 +41,12 @@ export interface RegionalChunkMemoryPolicy {
 }
 
 /**
- * Production default TKT-043 / TKT-049 memory policy:
+ * Production default TKT-043 / TKT-049 / TKT-050 memory policy:
  * - Adaptive per-layer residency limits (`10` chunks / `45,000` features / `48 MiB` estimated per chunked layer)
- *   plus combined cross-layer limits (`24` chunks / `75,000` features / `72 MiB` estimated across
- *   `buildings_detail`, `transport_local`, and `transport_paths`) so dense urban Twente chunks trigger
- *   prompt LRU eviction while currently visible viewport chunks are strictly protected.
+ *   plus combined cross-layer limits (`42` chunks / `110,000` features / `96 MiB` estimated across
+ *   `buildings_detail`, `transport_local`, `transport_paths`, `land_local`, `land_detail`, and
+ *   `water_detail`) so dense urban Twente chunks trigger prompt LRU eviction while currently
+ *   visible viewport chunks across all active chunked layers are strictly protected.
  * - Releases zoomed-out chunked layers after a `4,000 ms` grace period (cancelled immediately
  *   if the user zooms back in during rapid zoom reversals).
  * - Limits concurrent chunk preparation to `2` pipelines per layer (center-nearest first) to smooth transient peaks.
@@ -56,9 +57,9 @@ export const REGIONAL_DEFAULT_MEMORY_POLICY: Readonly<RegionalChunkMemoryPolicy>
   maxLoadedChunksPerLayer: 10,
   maxLoadedFeaturesPerLayer: 45_000,
   maxEstimatedBytesPerLayer: 48 * 1024 * 1024,
-  maxTotalLoadedChunks: 24,
-  maxTotalLoadedFeatures: 75_000,
-  maxTotalEstimatedBytes: 72 * 1024 * 1024,
+  maxTotalLoadedChunks: 42,
+  maxTotalLoadedFeatures: 110_000,
+  maxTotalEstimatedBytes: 96 * 1024 * 1024,
   inactiveChunkReleaseGraceMs: 4_000,
   maxConcurrentChunkLoads: 2,
   cancelStaleChunkRequests: true,
@@ -176,11 +177,11 @@ export interface RegionalLayerLifecycleHooks<TConverted> {
   maxLoadedFeaturesPerLayer?: number;
   /** Adaptive estimated-memory budget in bytes per chunked layer (always protects visible viewport chunks). Default: 48 MiB. */
   maxEstimatedBytesPerLayer?: number;
-  /** Combined chunk residency cap across all chunked layers (strictly protects visible viewport chunks). Default: 24. */
+  /** Combined chunk residency cap across all chunked layers (strictly protects visible viewport chunks). Default: 42. */
   maxTotalLoadedChunks?: number;
-  /** Combined feature residency cap across all chunked layers (strictly protects visible viewport chunks). Default: 75,000. */
+  /** Combined feature residency cap across all chunked layers (strictly protects visible viewport chunks). Default: 110,000. */
   maxTotalLoadedFeatures?: number;
-  /** Combined estimated JS memory cap across all chunked layers in bytes. Default: 72 MiB. */
+  /** Combined estimated JS memory cap across all chunked layers in bytes. Default: 96 MiB. */
   maxTotalEstimatedBytes?: number;
   /** Grace period (ms) before releasing chunks after zooming beyond `maxResolutionMetersPerPx`. `null` disables. Default: 4,000. */
   inactiveChunkReleaseGraceMs?: number | null;
@@ -1379,7 +1380,8 @@ export class RegionalLayerLifecycleController<TConverted> {
         this.syncChunkEntry(layerId);
       } else if (
         activeAtResolution &&
-        (this.entries[layerId].status === 'idle' || this.entries[layerId].status === 'loading')
+        (this.entries[layerId].status === 'idle' || this.entries[layerId].status === 'loading') &&
+        this.hooks.manifest.layers.some((l) => l.layerId === layerId)
       ) {
         tasks.push(this.loadLayer(layerId, { allowRetry: false }));
       }

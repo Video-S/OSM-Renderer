@@ -90,6 +90,7 @@ import {
   styleOperationalZoneFeature,
   styleSettlementFeature,
   styleTransportFeature,
+  styleWaterFeature,
 } from '../../world/regionalMap/RegionalMapStyles';
 import type { UtmBox2D } from '../../world/tiling/TileGrid';
 import { EPSG_25832_CODE } from '../../world/tiling/RegionalProjection';
@@ -339,7 +340,13 @@ function resolveRuntimeMemoryPolicy(
 
 const STATIC_LAYER_TOGGLES: ReadonlyArray<{ id: RegionalVectorLayerId; label: string }> = [
   { id: 'extract_boundary', label: 'Extract Boundary' },
-  { id: 'land_water_overview', label: 'Land & Water' },
+  { id: 'land_water_overview', label: 'Major Land & Forests (≥ 2.5 ha)' },
+  { id: 'land_regional', label: 'Regional Land & Parks (0.25–2.5 ha)' },
+  { id: 'land_local', label: 'Local Parks, Grass & Parking' },
+  { id: 'land_detail', label: 'Micro Land & Gardens (< 250 m²)' },
+  { id: 'water_overview', label: 'Lakes, Rivers & Canals' },
+  { id: 'water_regional', label: 'Water Bodies & Surface Streams' },
+  { id: 'water_detail', label: 'Ponds, Ditches & Drains' },
   { id: 'transport_primary', label: 'Primary Roads & Rail' },
   { id: 'transport_secondary', label: 'Secondary Roads' },
   { id: 'transport_local', label: 'Local Streets & Service' },
@@ -405,6 +412,12 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
   const [staticVisibility, setStaticVisibility] = useState<Record<RegionalVectorLayerId, boolean>>({
     extract_boundary: true,
     land_water_overview: true,
+    land_regional: true,
+    land_local: true,
+    land_detail: true,
+    water_overview: true,
+    water_regional: true,
+    water_detail: true,
     transport_primary: true,
     settlements_major: true,
     transport_secondary: true,
@@ -764,16 +777,24 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
             value: gradeLayer > 0 ? `+${gradeLayer}` : String(gradeLayer),
           });
         }
+        if (feat.get('intermittent') === 'yes') {
+          attrs.push({
+            label: 'Hydrology',
+            value: 'Intermittent / Seasonal',
+          });
+        }
         if (feat.get('areaSqMeters')) {
+          const sqm = Number(feat.get('areaSqMeters'));
           attrs.push({
             label: 'Area',
-            value: `${(Number(feat.get('areaSqMeters')) / 10_000).toFixed(2)} ha`,
+            value: sqm >= 10_000 ? `${(sqm / 10_000).toFixed(2)} ha` : `${Math.round(sqm)} m²`,
           });
         }
         if (feat.get('lengthMeters')) {
+          const meters = Number(feat.get('lengthMeters'));
           attrs.push({
             label: 'Segment Length',
-            value: `${(Number(feat.get('lengthMeters')) / 1000).toFixed(2)} km`,
+            value: meters >= 1_000 ? `${(meters / 1000).toFixed(2)} km` : `${Math.round(meters)} m`,
           });
         }
         attrs.push({
@@ -908,6 +929,12 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
     const staticSources: Record<RegionalVectorLayerId, VectorSource> = {
       extract_boundary: new VectorSource(),
       land_water_overview: new VectorSource(),
+      land_regional: new VectorSource(),
+      land_local: new VectorSource(),
+      land_detail: new VectorSource(),
+      water_overview: new VectorSource(),
+      water_regional: new VectorSource(),
+      water_detail: new VectorSource(),
       transport_primary: new VectorSource(),
       settlements_major: new VectorSource(),
       transport_secondary: new VectorSource(),
@@ -919,60 +946,106 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
     };
     staticSourcesRef.current = staticSources;
 
-    // Static base layers use VectorImageLayer with imageRatio=1.25 (1.56x pixel area instead of 2.25x)
-    // so interactive drag/zoom blits cached offscreen bitmaps while keeping settled re-renders lean
+    // Deterministic TKT-050 Regional 2D drawing stack:
+    // 1. Broad functional land-use backgrounds & overview ground cover (`land_water_overview`: 4, `land_regional`: 6, `land_local`: 8, `land_detail`: 10)
+    // 2. Water bodies & linear surface waterways (`water_overview`: 13, `water_regional`: 14, `water_detail`: 15)
+    // 3. Transport infrastructure (`transport_paths`: 20, `transport_local`: 22, `transport_secondary`: 24, `transport_primary`: 26)
+    // 4. Physical building footprints (`buildings_major`: 32, `buildings_detail`: 34)
+    // 5. Map annotations & operational overlays (`settlements_minor`: 42, `settlements_major`: 45, overlays: 50–75)
+    // Within each land layer, `styleLandWaterFeature` orders `broad_landuse` < `ground_cover` < `paved_civic` (< legacy `water_body`).
     const extractLayer = new VectorImageLayer({
       source: staticSources.extract_boundary,
       style: styleExtractBoundary,
       imageRatio: 1.25,
-      zIndex: 5,
+      zIndex: 2,
     });
     const landWaterLayer = new VectorImageLayer({
       source: staticSources.land_water_overview,
       style: styleLandWaterFeature,
       imageRatio: 1.25,
+      zIndex: 4,
+    });
+    const landRegionalLayer = new VectorImageLayer({
+      source: staticSources.land_regional,
+      style: styleLandWaterFeature,
+      maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_regional.maxResolutionMetersPerPx ?? undefined,
+      imageRatio: 1.25,
+      zIndex: 6,
+    });
+    const landLocalLayer = new VectorImageLayer({
+      source: staticSources.land_local,
+      style: styleLandWaterFeature,
+      maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_local.maxResolutionMetersPerPx ?? undefined,
+      imageRatio: 1.25,
+      zIndex: 8,
+    });
+    const landDetailLayer = new VectorImageLayer({
+      source: staticSources.land_detail,
+      style: styleLandWaterFeature,
+      maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_detail.maxResolutionMetersPerPx ?? undefined,
+      imageRatio: 1.25,
       zIndex: 10,
     });
-    const buildingsMajorLayer = new VectorImageLayer({
-      source: staticSources.buildings_major,
-      style: styleBuildingFootprintFeature,
-      maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_major.maxResolutionMetersPerPx ?? undefined,
+    const waterOverviewLayer = new VectorImageLayer({
+      source: staticSources.water_overview,
+      style: styleWaterFeature,
       imageRatio: 1.25,
-      zIndex: 18,
+      zIndex: 13,
     });
-    const buildingsDetailLayer = new VectorImageLayer({
-      source: staticSources.buildings_detail,
-      style: styleBuildingFootprintFeature,
-      maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_detail.maxResolutionMetersPerPx ?? undefined,
+    const waterRegionalLayer = new VectorImageLayer({
+      source: staticSources.water_regional,
+      style: styleWaterFeature,
+      maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.water_regional.maxResolutionMetersPerPx ?? undefined,
       imageRatio: 1.25,
-      zIndex: 19,
+      zIndex: 14,
+    });
+    const waterDetailLayer = new VectorImageLayer({
+      source: staticSources.water_detail,
+      style: styleWaterFeature,
+      maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.water_detail.maxResolutionMetersPerPx ?? undefined,
+      imageRatio: 1.25,
+      zIndex: 15,
     });
     const transportPathsLayer = new VectorImageLayer({
       source: staticSources.transport_paths,
       style: styleTransportFeature,
       maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_paths.maxResolutionMetersPerPx ?? undefined,
       imageRatio: 1.25,
-      zIndex: 22,
+      zIndex: 20,
     });
     const transportLocalLayer = new VectorImageLayer({
       source: staticSources.transport_local,
       style: styleTransportFeature,
       maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_local.maxResolutionMetersPerPx ?? undefined,
       imageRatio: 1.25,
-      zIndex: 24,
+      zIndex: 22,
     });
     const transportSecondaryLayer = new VectorImageLayer({
       source: staticSources.transport_secondary,
       style: styleTransportFeature,
       maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_secondary.maxResolutionMetersPerPx ?? undefined,
       imageRatio: 1.25,
-      zIndex: 26,
+      zIndex: 24,
     });
     const transportPrimaryLayer = new VectorImageLayer({
       source: staticSources.transport_primary,
       style: styleTransportFeature,
       imageRatio: 1.25,
-      zIndex: 30,
+      zIndex: 26,
+    });
+    const buildingsMajorLayer = new VectorImageLayer({
+      source: staticSources.buildings_major,
+      style: styleBuildingFootprintFeature,
+      maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_major.maxResolutionMetersPerPx ?? undefined,
+      imageRatio: 1.25,
+      zIndex: 32,
+    });
+    const buildingsDetailLayer = new VectorImageLayer({
+      source: staticSources.buildings_detail,
+      style: styleBuildingFootprintFeature,
+      maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_detail.maxResolutionMetersPerPx ?? undefined,
+      imageRatio: 1.25,
+      zIndex: 34,
     });
     const settlementsMinorLayer = new VectorLayer({
       source: staticSources.settlements_minor,
@@ -994,6 +1067,12 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
     > = {
       extract_boundary: extractLayer,
       land_water_overview: landWaterLayer,
+      land_regional: landRegionalLayer,
+      land_local: landLocalLayer,
+      land_detail: landDetailLayer,
+      water_overview: waterOverviewLayer,
+      water_regional: waterRegionalLayer,
+      water_detail: waterDetailLayer,
       transport_primary: transportPrimaryLayer,
       settlements_major: settlementsMajorLayer,
       transport_secondary: transportSecondaryLayer,
@@ -1025,7 +1104,7 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       source: intelSource,
       style: styleIntelSectorFeature,
       visible: overlayVisibilityRef.current.showIntel,
-      zIndex: 15,
+      zIndex: 17,
     });
     const zonesLayer = new VectorLayer({
       source: zonesSource,
@@ -1064,15 +1143,21 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         pinchRotate: false,
       }),
       layers: [
-        landWaterLayer,
         extractLayer,
+        landWaterLayer,
+        landRegionalLayer,
+        landLocalLayer,
+        landDetailLayer,
+        waterOverviewLayer,
+        waterRegionalLayer,
+        waterDetailLayer,
         intelLayer,
-        buildingsMajorLayer,
-        buildingsDetailLayer,
         transportPathsLayer,
         transportLocalLayer,
         transportSecondaryLayer,
         transportPrimaryLayer,
+        buildingsMajorLayer,
+        buildingsDetailLayer,
         settlementsMinorLayer,
         settlementsMajorLayer,
         zonesLayer,
@@ -1347,13 +1432,16 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         setOverlayState(initialOverlays);
         syncOperationalLayersFromState(initialOverlays);
 
-        // Load overview layers in parallel (all errors captured explicitly per layer; never unhandled)
-        const overviewIds: RegionalVectorLayerId[] = [
+        // Load overview layers in parallel (filtered by manifest availability for v1.2–v1.4 backward compatibility)
+        const manifestLayerIds = new Set(loadedManifest.layers.map((l) => l.layerId));
+        const candidateOverviewIds: RegionalVectorLayerId[] = [
           'extract_boundary',
           'land_water_overview',
+          'water_overview',
           'transport_primary',
           'settlements_major',
         ];
+        const overviewIds = candidateOverviewIds.filter((id) => manifestLayerIds.has(id));
         const outcomes = await Promise.all(overviewIds.map((id) => controller.loadLayer(id)));
         if (disposed || controller.isDisposed()) return;
 

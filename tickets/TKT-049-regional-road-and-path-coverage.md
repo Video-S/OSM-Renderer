@@ -2,7 +2,7 @@
 id: TKT-049
 title: "Regional Road and Path Coverage"
 type: feature
-status: in_progress
+status: closed
 priority: high
 created: 2026-12-14
 updated: 2026-12-14
@@ -51,7 +51,7 @@ This ticket **must not**:
 - [x] **Transport completeness verification (`GeographicCoverageAudit.ts`):**
   - Source-to-output transport identity reconciliation (`auditRegionalTransportCompleteness`, Section `6c`) verifying `0` unexplained missing/extra transport features, `0` duplicate representations, and `0` chunk extent violations while preserving TKT-048 `0` unexplained building omissions.
 - [x] **Regression tests & build gates:** Deterministic tests covering all 14 TKT-049 scenarios plus `v1.2.0`/`v1.3.0` backward compatibility pass alongside `npm run docs:api`, `npm run lint`, and `npm run build`.
-- [ ] **Open owner acceptance gates:** Owner builds `data/osm/regional-vector-map/twente-full-v14-tkt049.rvmap.sqlite` via direct `npx tsx`, runs completeness audit, and visually verifies representative Twente residential, pedestrian, rural track, service road, and grade-separated locations.
+- [x] **Owner acceptance (`2026-12-14`):** Owner built `data/osm/regional-vector-map/twente-full-v14-tkt049.rvmap.sqlite` (`24,403,968` bytes / `23.27 MiB`), verified clean building and transport reconciliation in `tkt049-twente-v14-audit.json` / `.md` (`589,916` total geographic features, `127,466` eligible highways, `454,890` buildings = `17,061` major + `437,829` detail, `0` unexplained missing/extra features, `0` duplicate transport IDs, `0` chunk extent violations, `0` minor-highway and isolated-short-transport policy omissions), and accepted visual quality and perceived performance. No additional hardware benchmark cycle was required (not claimed as measured hardware performance parity).
 
 ## Related files and documentation
 
@@ -70,8 +70,11 @@ This ticket **must not**:
 ## Verification
 
 - **Sandbox (`2026-12-14`):**
-  - `npx tsx --test src/world/RegionalVectorMap.test.ts src/world/GeographicCoverageAudit.test.ts src/world/DualMapNavigationAndLifecycle.test.ts src/world/OverijsselOfflineStore.test.ts src/world/WorkspaceUiAndSearch.test.ts` — **61 passed, 0 failed, 1 skipped** (canonical local Overijssel SQLite/PBF absent in sandbox).
+  - Targeted 5-suite batch (`RegionalVectorMap.test.ts`, `GeographicCoverageAudit.test.ts`, `DualMapNavigationAndLifecycle.test.ts`, `OverijsselOfflineStore.test.ts`, `WorkspaceUiAndSearch.test.ts`): **61 passed, 0 failed, 1 skipped** (canonical local Overijssel SQLite/PBF absent in sandbox).
+  - Full regression suite across all 65 `src/world/*.test.ts` files (`--test-concurrency=1`): **580 passed, 9 failed, 3 skipped** (`592` total) — **0 new regressions**; all `9` failures are the same pre-existing unrelated Local 3D geometry/road-network test failures documented in `TKT-042`–`TKT-044` (and `3` skips are canonical local-disk dataset guards).
   - `npm run docs:api` — **0 errors**, 5 pre-existing warnings.
   - `npm run lint` — **0 errors** (`tsc --noEmit`).
   - `npm run build` — **passed** (`vite build`).
-- **Pending (owner-side):** real-Twente `twente-full-v14-tkt049.rvmap.sqlite` build, `scripts/audit-geographic-coverage.ts` Section `6b`/`6c` reconciliation, and interactive visual QA across representative Twente locations.
+- **Owner empirical verification (`2026-12-14`, accepted):**
+  - Built `data/osm/regional-vector-map/twente-full-v14-tkt049.rvmap.sqlite` (`24,403,968` bytes / `23.27 MiB`) and audited via `tkt049-twente-v14-audit.json` / `.md`: `589,916` total geographic features, `127,466` eligible highway features, `454,890` building features (`17,061` major + `437,829` detail), `0` unexplained missing/extra building and highway features, `0` duplicate transport IDs, `0` chunk extent violations, `0` minor-highway and isolated-short-transport policy omissions.
+  - Visual quality and perceived performance explicitly accepted by owner. No additional hardware benchmark cycle was required (recorded as no benchmark required, not measured hardware performance parity).

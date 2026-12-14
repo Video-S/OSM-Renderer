@@ -1,6 +1,6 @@
 # TKT-049 — Regional Road and Path Coverage
 
-> **Status: `in_progress` (2026-12-14).** Implemented and verified in the Linux x64 sandbox on synthetic OSM fixtures and legacy `v1.2.0`/`v1.3.0` compatibility packs. Real-Twente `RVMAP1` v1.4.0 build (`twente-full-v14-tkt049.rvmap.sqlite`), empirical source-to-output completeness audit, and owner visual QA remain open acceptance gates.
+> **Status: `closed` (2026-12-14 — owner accepted).** Owner built `data/osm/regional-vector-map/twente-full-v14-tkt049.rvmap.sqlite` (`24,403,968` bytes / `23.27 MiB`), verified clean source-to-output building and transport reconciliation in `tkt049-twente-v14-audit.json` / `.md` (`589,916` total features; `127,466` eligible highways; `454,890` buildings = `17,061` major + `437,829` detail; `0` unexplained missing/extra features; `0` duplicate transport IDs; `0` chunk extent violations; `0` minor-highway and isolated-short-transport policy omissions), and accepted visual quality and perceived performance. No additional hardware benchmark cycle was required (no measured hardware performance parity is claimed).
 
 ---
 
@@ -8,7 +8,7 @@
 
 `TKT-048` (Regional Building Correctness) is formally **closed** following owner acceptance of `tkt048-twente-v13-audit.json` / `.md`:
 
-- **`454,890`** expected and emitted building features in Twente (`17,062` major + `437,828` detail).
+- **`454,890`** expected and emitted building features in Twente (`17,061` major + `437,829` detail).
 - **`0`** unexplained missing or extra buildings, **`0`** duplicate multipolygon outer emissions, **`0`** chunk extent violations, **`76`** topology-safe simplification fallbacks, **`0`** topology rejections, unchanged pack file size.
 - **Explicit hardware benchmark waiver:** the owner waived additional hardware benchmark runs for `TKT-048` (recorded explicitly as a waiver, not as measured hardware performance parity).
 - Stale `F-01`–`F-04` defect wording in `GeographicCoverageAudit.ts` has been reconciled so clean `v1.3.0+` / `v1.4.0` packs mark `F-01`–`F-04` as `[RESOLVED in RVMAP1 v1.3.0+/TKT-048]` (`severity: 'low'`) while keeping them active when auditing legacy `v1.2.0` packs.
@@ -99,16 +99,29 @@ In addition to the exact verified OSM way/relation IDs and WGS84 coordinates aut
 
 ---
 
-## 6. Sandbox Verification Summary & Open Acceptance Gates
+## 6. Empirical Acceptance Results & Closure Verification (`2026-12-14`)
+
+### Owner Real-Twente `v1.4.0` Results (`tkt049-twente-v14-audit.json` / `.md`, accepted)
+
+| Metric | Measured v1.4.0 Result |
+| --- | ---: |
+| Pack path | `data/osm/regional-vector-map/twente-full-v14-tkt049.rvmap.sqlite` |
+| Pack size | `24,403,968` bytes (`23.27 MiB`) |
+| Total geographic features | `589,916` |
+| Eligible highway features | `127,466` |
+| Building features | `454,890` (`17,061` major + `437,829` detail) |
+| Unexplained missing or extra building & highway features | `0` |
+| Duplicate transport IDs | `0` |
+| Chunk extent violations | `0` |
+| Minor-highway and isolated-short-transport policy omissions | `0` |
+| Visual quality & perceived performance | **Owner accepted** |
+| Additional hardware benchmark cycle | **Not required by owner** *(not claimed as measured hardware performance parity)* |
 
 ### Verified in Linux x64 Sandbox (`2026-12-14`)
 
-- **Targeted regression & E2E suites:** `npx tsx --test src/world/RegionalVectorMap.test.ts src/world/GeographicCoverageAudit.test.ts src/world/DualMapNavigationAndLifecycle.test.ts src/world/OverijsselOfflineStore.test.ts src/world/WorkspaceUiAndSearch.test.ts` — **61 passed, 0 failed, 1 skipped** (the canonical-file-on-disk test skips when the local Overijssel SQLite/PBF is absent in sandbox). Covers all 14 TKT-049 scenarios plus `v1.2.0` (8-layer, 4-tuple) and `v1.3.0` (8-layer, 8-tuple) backward compatibility and Playwright workspace E2E.
+- **Targeted regression & E2E suites (5 files):** `61` passed, `0` failed, `1` skipped (canonical local Overijssel SQLite/PBF absent in sandbox). Covers all 14 TKT-049 scenarios plus `v1.2.0` (8-layer, 4-tuple) and `v1.3.0` (8-layer, 8-tuple) backward compatibility and Playwright workspace E2E.
+- **Full regression suite (all 65 `src/world/*.test.ts` files, `--test-concurrency=1`):** **`580` passed, `9` failed, `3` skipped (`592` total)** — **`0` new regressions**. All `9` failures are the same pre-existing unrelated Local 3D geometry/road-network test failures previously recorded across `TKT-042`–`TKT-044` (and `3` skips are canonical local-disk dataset guards).
 - **API documentation:** `npm run docs:api` — **0 errors**, 5 pre-existing unrelated TypeDoc warnings.
 - **Type check & build:** `npm run lint` (`0` errors) and `npm run build` (`vite build` succeeded).
 
-### Open Owner Acceptance Gates (Keeping `TKT-049` `in_progress`)
-
-1. Owner builds `data/osm/regional-vector-map/twente-full-v14-tkt049.rvmap.sqlite` from canonical `overijssel-261114-8ae28196.sqlite`.
-2. Owner executes `scripts/audit-geographic-coverage.ts` against `twente-full-v14-tkt049.rvmap.sqlite` and confirms clean source-to-output reconciliation for both buildings (Section `6b`) and transport (Section `6c`) with `0` unexplained omissions, `0` duplicates, and `0` chunk extent violations, plus resolved `F-01`–`F-04` findings.
-3. Owner visually verifies progressive road/path disclosure, closed loops, pedestrian plazas, rural tracks, driveways, grade-separated bridges/tunnels, and smooth panning/zooming on hardware before closing `TKT-049`.
+`TKT-049` is formally **closed**. Remaining regional land-use, ground-cover, water-body, and linear waterway coverage is tracked under `TKT-050`.

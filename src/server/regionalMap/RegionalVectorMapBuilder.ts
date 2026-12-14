@@ -14,9 +14,18 @@ import {
 import {
   RVMAP_BUILDER_VERSION,
   RVMAP_FORMAT_ID,
+  RVMAP_LAND_LOCAL_MIN_AREA_SQM,
+  RVMAP_LAND_OVERVIEW_MIN_AREA_SQM,
+  RVMAP_LAND_REGIONAL_MIN_AREA_SQM,
   RVMAP_MAJOR_BUILDING_MIN_AREA_SQM,
   RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM,
+  RVMAP_MIN_PHYSICAL_HOLE_AREA_SQM,
+  RVMAP_MIN_PHYSICAL_LAND_AREA_SQM,
+  RVMAP_MIN_PHYSICAL_WATERWAY_LENGTH_METERS,
+  RVMAP_MIN_PHYSICAL_WATER_AREA_SQM,
   RVMAP_SCHEMA_VERSION,
+  RVMAP_WATER_OVERVIEW_MIN_AREA_SQM,
+  RVMAP_WATER_REGIONAL_MIN_AREA_SQM,
   REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
   computeGeneralizationPolicyHash,
   computePointsCentroid,
@@ -30,6 +39,7 @@ import {
   simplifyBuildingPolygonSafelyUtm,
   simplifyBuildingRingSafelyUtm,
   simplifyClosedRingUtm,
+  simplifyLandWaterPolygonSafelyUtm,
   simplifyTransportLineSafelyUtm,
   type RegionalVectorFeature,
   type RegionalVectorLayerId,
@@ -56,6 +66,13 @@ const RTREE_PAD_DEG = 1e-4;
 const NODE_BATCH_SIZE = 500;
 const MIN_HIGHWAY_AREA_SQM = 1.0;
 const MIN_HIGHWAY_LENGTH_METERS = 1e-4;
+
+/**
+ * Defensive way-member ceiling for multipolygon relation assembly (raised from 5,000 in TKT-050
+ * so massive forest, farmland, and river multipolygons are never silently dropped). Any relation
+ * exceeding this ceiling is explicitly accounted for in `omittedCounts.largeRelationsMemberLimitOmitted`.
+ */
+export const MAX_MULTIPOLYGON_WAY_MEMBERS = 50_000;
 
 /**
  * Explicit non-physical OSM `highway=*` lifecycle values excluded from physical road/path layers.
@@ -592,6 +609,12 @@ function emptyFeatureMap(): Record<RegionalVectorLayerId, RegionalVectorFeature[
   return {
     extract_boundary: [],
     land_water_overview: [],
+    land_regional: [],
+    land_local: [],
+    land_detail: [],
+    water_overview: [],
+    water_regional: [],
+    water_detail: [],
     transport_primary: [],
     settlements_major: [],
     transport_secondary: [],
@@ -624,6 +647,14 @@ function emptyOmittedCounts(): RegionalVectorOmittedCounts {
     nonLinearHighwayTagsOmitted: 0,
     degenerateHighwaysOmitted: 0,
     highwaySimplificationFallbacks: 0,
+    nonPhysicalLandWaterOmitted: 0,
+    buriedCulvertsOmitted: 0,
+    nonSurfaceOrStallParkingOmitted: 0,
+    degenerateLandWaterOmitted: 0,
+    landWaterSimplificationFallbacks: 0,
+    landWaterTopologyRejected: 0,
+    incompleteLandWaterRelationsOmitted: 0,
+    largeRelationsMemberLimitOmitted: 0,
   };
 }
 
@@ -691,40 +722,732 @@ function utmToLonLatSafe(e: number, n: number): [number, number] {
   return utm32NToGeo(e, n);
 }
 
-function classifyLandOrWaterTags(
-  tags: Record<string, string>
-): { kind: string; rank: number; isLinearWaterway?: boolean } | null {
-  const waterway = tags.waterway;
-  if (waterway === 'river' || waterway === 'canal') {
-    return { kind: waterway, rank: 75, isLinearWaterway: true };
+/**
+ * Non-physical lifecycle values for OSM land/water primary tags excluded from physical
+ * regional land & water surface layers (tracked in `omittedCounts.nonPhysicalLandWaterOmitted`).
+ */
+export const NON_PHYSICAL_LAND_WATER_VALUES = new Set([
+  'proposed',
+  'planned',
+  'abandoned',
+  'disused',
+  'demolished',
+  'razed',
+  'removed',
+  'destroyed',
+  'construction',
+  'no',
+  'none',
+]);
+
+/** Non-surface parking types excluded from outdoor surface parking areas (buildings/subterranean). */
+const NON_SURFACE_PARKING_VALUES = new Set([
+  'multi-storey',
+  'underground',
+  'rooftop',
+  'carports',
+  'sheds',
+  'garages',
+  'boxes',
+]);
+
+/** Point/structure/non-channel `waterway=*` tags that are not linear open surface waterways. */
+const NON_CHANNEL_WATERWAY_VALUES = new Set([
+  'dam',
+  'weir',
+  'lock_gate',
+  'sluice_gate',
+  'waterfall',
+  'rapids',
+  'turning_point',
+  'water_point',
+  'fuel',
+  'milestone',
+  'pressurised',
+  'soakhole',
+  'sanitary_dump_station',
+  'access_point',
+  'boatyard',
+]);
+
+export type ExcludedLandWaterReason =
+  | 'non_physical_lifecycle'
+  | 'buried_culvert'
+  | 'non_surface_or_stall_parking';
+
+export type LandWaterSurfaceGroup =
+  | 'broad_landuse'
+  | 'ground_cover'
+  | 'paved_civic'
+  | 'water_body'
+  | 'waterway_surface';
+
+export type PhysicalLandWaterLayerId =
+  | 'land_water_overview'
+  | 'land_regional'
+  | 'land_local'
+  | 'land_detail'
+  | 'water_overview'
+  | 'water_regional'
+  | 'water_detail';
+
+export type PhysicalLandWaterClassification =
+  | {
+      status: 'valid';
+      domain: 'land' | 'water_body' | 'waterway';
+      surfaceGroup: LandWaterSurfaceGroup;
+      kind: string;
+      rank: number;
+      geometryRole: 'area' | 'line';
+      primaryTag: string;
+      intermittent?: boolean;
+      fixedLayerId?: 'water_overview' | 'water_regional' | 'water_detail';
+    }
+  | {
+      status: 'excluded';
+      reason: ExcludedLandWaterReason;
+      primaryTag: string;
+    }
+  | null;
+
+export interface ClassifyPhysicalLandWaterOptions {
+  isClosedWay?: boolean;
+  isMultipolygon?: boolean;
+}
+
+/**
+ * Assigns a valid land or water polygon to exactly one progressive regional layer strictly by
+ * net geometric area (outer minus holes). Display scale determines visibility, never permanent
+ * exclusion from the baked pack.
+ */
+export function selectLandWaterPolygonLayerId(
+  domain: 'land' | 'water_body',
+  netAreaSqMeters: number
+): PhysicalLandWaterLayerId {
+  if (domain === 'water_body') {
+    if (netAreaSqMeters >= RVMAP_WATER_OVERVIEW_MIN_AREA_SQM) return 'water_overview';
+    if (netAreaSqMeters >= RVMAP_WATER_REGIONAL_MIN_AREA_SQM) return 'water_regional';
+    return 'water_detail';
   }
-  if (waterway === 'stream' && tags.name) {
-    return { kind: 'stream', rank: 48, isLinearWaterway: true };
+  if (netAreaSqMeters >= RVMAP_LAND_OVERVIEW_MIN_AREA_SQM) return 'land_water_overview';
+  if (netAreaSqMeters >= RVMAP_LAND_REGIONAL_MIN_AREA_SQM) return 'land_regional';
+  if (netAreaSqMeters >= RVMAP_LAND_LOCAL_MIN_AREA_SQM) return 'land_local';
+  return 'land_detail';
+}
+
+function recordExcludedLandWaterOmission(
+  omitted: RegionalVectorOmittedCounts,
+  reason: ExcludedLandWaterReason
+): void {
+  if (reason === 'non_physical_lifecycle') {
+    omitted.nonPhysicalLandWaterOmitted = (omitted.nonPhysicalLandWaterOmitted ?? 0) + 1;
+  } else if (reason === 'buried_culvert') {
+    omitted.buriedCulvertsOmitted = (omitted.buriedCulvertsOmitted ?? 0) + 1;
+  } else {
+    omitted.nonSurfaceOrStallParkingOmitted = (omitted.nonSurfaceOrStallParkingOmitted ?? 0) + 1;
+  }
+}
+
+/**
+ * Single authoritative classifier for OSM land-use, physical ground-cover, paved civic/parking,
+ * water-body, and linear surface waterway elements used by BOTH `RegionalVectorMapBuilder` and
+ * `GeographicCoverageAudit` (TKT-050).
+ *
+ * Policy:
+ * - Differentiates broad functional land-use backgrounds (`broad_landuse`), specific physical
+ *   ground-cover surfaces (`ground_cover`), paved civic/parking areas (`paved_civic`), water
+ *   bodies (`water_body`), and linear surface waterways (`waterway_surface`).
+ * - Excludes buried culverts and underground/covered waterways (`tunnel=culvert`, `tunnel=yes`,
+ *   `covered=yes`, `location=underground` via `InfrastructurePlacementClassifier`) from exposed
+ *   surface water layers (`buried_culvert`).
+ * - Preserves `intermittent=yes` / `seasonal=*` water metadata for distinct cartographic styling.
+ * - Excludes non-physical lifecycle tags, non-surface parking structures (multi-storey/underground),
+ *   and individual micro parking stalls (`amenity=parking_space`) with explicit auditable reasons.
+ * - Never suppresses valid multi-tag features (such as fenced parks/playgrounds or ford crossings);
+ *   only avoids duplicating indoor building shells (`building=*` + `amenity=school|parking`) or
+ *   already-emitted pedestrian plaza `highway_area` polygons.
+ */
+export function classifyPhysicalLandOrWater(
+  tags: Record<string, string>,
+  options?: ClassifyPhysicalLandWaterOptions
+): PhysicalLandWaterClassification {
+  const landuse = tags.landuse?.trim().toLowerCase() ?? '';
+  const natural = tags.natural?.trim().toLowerCase() ?? '';
+  const leisure = tags.leisure?.trim().toLowerCase() ?? '';
+  const amenity = tags.amenity?.trim().toLowerCase() ?? '';
+  const waterway = tags.waterway?.trim().toLowerCase() ?? '';
+  const water = tags.water?.trim().toLowerCase() ?? '';
+  const wetland = tags.wetland?.trim().toLowerCase() ?? '';
+  const place = tags.place?.trim().toLowerCase() ?? '';
+  const aeroway = tags.aeroway?.trim().toLowerCase() ?? '';
+  const tourism = tags.tourism?.trim().toLowerCase() ?? '';
+  const military = tags.military?.trim().toLowerCase() ?? '';
+  const indoor = tags.indoor?.trim().toLowerCase() ?? '';
+  const areaTag = tags.area?.trim().toLowerCase() ?? '';
+  const hasAreaGeometry =
+    options?.isMultipolygon === true ||
+    (options?.isClosedWay === true && areaTag !== 'no');
+  const hasBuildingTag = Boolean(
+    tags.building && tags.building.trim().toLowerCase() !== 'no'
+  );
+  const intermittent =
+    tags.intermittent?.trim().toLowerCase() === 'yes' ||
+    Boolean(tags.seasonal && tags.seasonal.trim().toLowerCase() !== 'no');
+
+  // 1. Water bodies (polygons): natural=water, water=*, waterway=riverbank|dock, reservoir/basin/salt_pond, outdoor pool/marina
+  if (waterway === 'riverbank' || waterway === 'dock') {
+    if (hasAreaGeometry) {
+      return {
+        status: 'valid',
+        domain: 'water_body',
+        surfaceGroup: 'water_body',
+        kind: 'water_body',
+        rank: 70,
+        geometryRole: 'area',
+        primaryTag: `waterway=${waterway}`,
+        ...(intermittent ? { intermittent: true } : {}),
+      };
+    }
   }
 
-  const natural = tags.natural;
-  const landuse = tags.landuse;
-  if (natural === 'water' || landuse === 'reservoir' || landuse === 'basin' || tags.water) {
-    return { kind: 'water_body', rank: 70 };
+  if (
+    hasAreaGeometry &&
+    (natural === 'water' ||
+      landuse === 'reservoir' ||
+      landuse === 'basin' ||
+      landuse === 'salt_pond' ||
+      (water && !NON_PHYSICAL_LAND_WATER_VALUES.has(water)) ||
+      (leisure === 'marina' && !hasBuildingTag) ||
+      (leisure === 'swimming_pool' && !hasBuildingTag && indoor !== 'yes'))
+  ) {
+    const isPondLike =
+      water === 'pond' ||
+      water === 'basin' ||
+      water === 'reflecting_pool' ||
+      water === 'fishpond' ||
+      water === 'ditch' ||
+      water === 'stream_pool' ||
+      water === 'wastewater' ||
+      landuse === 'basin' ||
+      landuse === 'salt_pond' ||
+      leisure === 'swimming_pool';
+    const primaryTag =
+      natural === 'water'
+        ? water
+          ? `natural=water;water=${water}`
+          : 'natural=water'
+        : landuse === 'reservoir' || landuse === 'basin' || landuse === 'salt_pond'
+          ? `landuse=${landuse}`
+          : water
+            ? `water=${water}`
+            : `leisure=${leisure}`;
+    return {
+      status: 'valid',
+      domain: 'water_body',
+      surfaceGroup: 'water_body',
+      kind: isPondLike ? 'water_pond' : 'water_body',
+      rank: isPondLike ? 66 : 70,
+      geometryRole: 'area',
+      primaryTag,
+      ...(intermittent ? { intermittent: true } : {}),
+    };
+  }
+
+  // 2. Linear surface waterways (rivers, canals, named & unnamed streams, ditches, drains)
+  if (waterway) {
+    if (NON_PHYSICAL_LAND_WATER_VALUES.has(waterway) || waterway === 'drystream') {
+      return {
+        status: 'excluded',
+        reason: 'non_physical_lifecycle',
+        primaryTag: `waterway=${waterway}`,
+      };
+    }
+    if (!NON_CHANNEL_WATERWAY_VALUES.has(waterway) && waterway !== 'riverbank' && waterway !== 'dock') {
+      const placementInfo = classifyInfrastructurePlacement(tags, { featureDomain: 'waterway' });
+      const rawTunnel = tags.tunnel?.trim().toLowerCase() ?? '';
+      const rawCovered = tags.covered?.trim().toLowerCase() ?? '';
+      const rawLocation = tags.location?.trim().toLowerCase() ?? '';
+      const isBuriedCulvert =
+        placementInfo.placement === 'underground_tunnel' ||
+        placementInfo.placement === 'covered_passage' ||
+        rawTunnel === 'culvert' ||
+        rawTunnel === 'yes' ||
+        rawCovered === 'yes' ||
+        rawLocation === 'underground';
+      if (isBuriedCulvert) {
+        return {
+          status: 'excluded',
+          reason: 'buried_culvert',
+          primaryTag: `waterway=${waterway}`,
+        };
+      }
+      if (waterway === 'river') {
+        return {
+          status: 'valid',
+          domain: 'waterway',
+          surfaceGroup: 'waterway_surface',
+          kind: 'waterway_river',
+          rank: 78,
+          geometryRole: 'line',
+          primaryTag: 'waterway=river',
+          fixedLayerId: 'water_overview',
+          ...(intermittent ? { intermittent: true } : {}),
+        };
+      }
+      if (waterway === 'canal' || waterway === 'fairway') {
+        return {
+          status: 'valid',
+          domain: 'waterway',
+          surfaceGroup: 'waterway_surface',
+          kind: 'waterway_canal',
+          rank: 75,
+          geometryRole: 'line',
+          primaryTag: `waterway=${waterway}`,
+          fixedLayerId: 'water_overview',
+          ...(intermittent ? { intermittent: true } : {}),
+        };
+      }
+      if (waterway === 'stream' || waterway === 'brook') {
+        return {
+          status: 'valid',
+          domain: 'waterway',
+          surfaceGroup: 'waterway_surface',
+          kind: 'waterway_stream',
+          rank: 52,
+          geometryRole: 'line',
+          primaryTag: `waterway=${waterway}`,
+          fixedLayerId: 'water_regional',
+          ...(intermittent ? { intermittent: true } : {}),
+        };
+      }
+      if (waterway === 'ditch') {
+        return {
+          status: 'valid',
+          domain: 'waterway',
+          surfaceGroup: 'waterway_surface',
+          kind: 'waterway_ditch',
+          rank: 34,
+          geometryRole: 'line',
+          primaryTag: 'waterway=ditch',
+          fixedLayerId: 'water_detail',
+          ...(intermittent ? { intermittent: true } : {}),
+        };
+      }
+      if (waterway === 'drain' || waterway === 'tidal_channel' || waterway === 'fish_pass') {
+        return {
+          status: 'valid',
+          domain: 'waterway',
+          surfaceGroup: 'waterway_surface',
+          kind: 'waterway_drain',
+          rank: 32,
+          geometryRole: 'line',
+          primaryTag: `waterway=${waterway}`,
+          fixedLayerId: 'water_detail',
+          ...(intermittent ? { intermittent: true } : {}),
+        };
+      }
+    }
+  }
+
+  // Remaining categories are area surfaces only
+  if (!hasAreaGeometry) {
+    return null;
+  }
+
+  // Non-physical lifecycle tags on primary area keys
+  if (
+    (landuse && NON_PHYSICAL_LAND_WATER_VALUES.has(landuse)) ||
+    (natural && NON_PHYSICAL_LAND_WATER_VALUES.has(natural)) ||
+    (leisure && NON_PHYSICAL_LAND_WATER_VALUES.has(leisure)) ||
+    (water && NON_PHYSICAL_LAND_WATER_VALUES.has(water))
+  ) {
+    const primaryTag = landuse
+      ? `landuse=${landuse}`
+      : natural
+        ? `natural=${natural}`
+        : leisure
+          ? `leisure=${leisure}`
+          : `water=${water}`;
+    return { status: 'excluded', reason: 'non_physical_lifecycle', primaryTag };
+  }
+
+  // 3. Paved civic & outdoor surface parking areas
+  if (amenity === 'parking_space') {
+    return {
+      status: 'excluded',
+      reason: 'non_surface_or_stall_parking',
+      primaryTag: 'amenity=parking_space',
+    };
+  }
+  if (amenity === 'parking' && !hasBuildingTag) {
+    const parkingType = tags.parking?.trim().toLowerCase() ?? '';
+    if (NON_SURFACE_PARKING_VALUES.has(parkingType) || indoor === 'yes') {
+      return {
+        status: 'excluded',
+        reason: 'non_surface_or_stall_parking',
+        primaryTag: `amenity=parking;parking=${parkingType || 'indoor'}`,
+      };
+    }
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'paved_civic',
+      kind: 'parking',
+      rank: 44,
+      geometryRole: 'area',
+      primaryTag: 'amenity=parking',
+    };
+  }
+
+  if (
+    (place === 'square' || amenity === 'marketplace') &&
+    !hasBuildingTag &&
+    !(tags.highway && classifyPhysicalHighway(tags, { isClosedWay: true, isMultipolygon: options?.isMultipolygon })?.status === 'valid')
+  ) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'paved_civic',
+      kind: 'civic_square',
+      rank: 45,
+      geometryRole: 'area',
+      primaryTag: place === 'square' ? 'place=square' : `amenity=${amenity}`,
+    };
+  }
+
+  if (
+    aeroway === 'apron' ||
+    aeroway === 'runway' ||
+    aeroway === 'taxiway' ||
+    aeroway === 'helipad'
+  ) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'paved_civic',
+      kind: 'aeroway_paved',
+      rank: 44,
+      geometryRole: 'area',
+      primaryTag: `aeroway=${aeroway}`,
+    };
+  }
+
+  // 4. Specific physical ground-cover surfaces (rendered above broad land-use backgrounds)
+  if (leisure === 'pitch' || leisure === 'track') {
+    if (!hasBuildingTag && indoor !== 'yes') {
+      return {
+        status: 'valid',
+        domain: 'land',
+        surfaceGroup: 'ground_cover',
+        kind: 'pitch',
+        rank: 43,
+        geometryRole: 'area',
+        primaryTag: `leisure=${leisure}`,
+      };
+    }
+  }
+  if (leisure === 'playground' && !hasBuildingTag && indoor !== 'yes') {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'playground',
+      rank: 43,
+      geometryRole: 'area',
+      primaryTag: 'leisure=playground',
+    };
+  }
+  if ((leisure === 'sports_centre' || leisure === 'stadium') && !hasBuildingTag && indoor !== 'yes') {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'pitch',
+      rank: 42,
+      geometryRole: 'area',
+      primaryTag: `leisure=${leisure}`,
+    };
+  }
+  if (leisure === 'garden' && !hasBuildingTag) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'garden',
+      rank: 41,
+      geometryRole: 'area',
+      primaryTag: 'leisure=garden',
+    };
+  }
+  if (
+    leisure === 'park' ||
+    leisure === 'nature_reserve' ||
+    leisure === 'common' ||
+    leisure === 'dog_park'
+  ) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'park',
+      rank: 40,
+      geometryRole: 'area',
+      primaryTag: `leisure=${leisure}`,
+    };
+  }
+  if (landuse === 'cemetery' || amenity === 'grave_yard') {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'cemetery',
+      rank: 40,
+      geometryRole: 'area',
+      primaryTag: landuse === 'cemetery' ? 'landuse=cemetery' : 'amenity=grave_yard',
+    };
+  }
+  if (landuse === 'allotments') {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'allotments',
+      rank: 39,
+      geometryRole: 'area',
+      primaryTag: 'landuse=allotments',
+    };
+  }
+  if (
+    landuse === 'recreation_ground' ||
+    landuse === 'winter_sports' ||
+    leisure === 'recreation_ground' ||
+    leisure === 'golf_course' ||
+    leisure === 'water_park' ||
+    leisure === 'horse_riding' ||
+    leisure === 'resort'
+  ) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'recreation',
+      rank: 39,
+      geometryRole: 'area',
+      primaryTag: landuse ? `landuse=${landuse}` : `leisure=${leisure}`,
+    };
   }
   if (landuse === 'forest' || natural === 'wood') {
-    return { kind: 'forest', rank: 38 };
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'forest',
+      rank: 38,
+      geometryRole: 'area',
+      primaryTag: landuse === 'forest' ? 'landuse=forest' : 'natural=wood',
+    };
   }
-  if (landuse === 'industrial' || landuse === 'quarry') {
-    return { kind: 'industrial_zone', rank: 56 };
+  if (
+    landuse === 'orchard' ||
+    landuse === 'vineyard' ||
+    landuse === 'plant_nursery' ||
+    landuse === 'greenhouse_horticulture'
+  ) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'orchard',
+      rank: 37,
+      geometryRole: 'area',
+      primaryTag: `landuse=${landuse}`,
+    };
+  }
+  if (
+    natural === 'wetland' ||
+    natural === 'marsh' ||
+    natural === 'reedbed' ||
+    natural === 'bog' ||
+    natural === 'fen' ||
+    natural === 'mud' ||
+    natural === 'shoal' ||
+    Boolean(wetland && wetland !== 'no')
+  ) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'wetland',
+      rank: 36,
+      geometryRole: 'area',
+      primaryTag: natural ? `natural=${natural}` : `wetland=${wetland}`,
+      ...(intermittent ? { intermittent: true } : {}),
+    };
+  }
+  if (natural === 'heath' || natural === 'moor' || natural === 'fell') {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'heath',
+      rank: 35,
+      geometryRole: 'area',
+      primaryTag: `natural=${natural}`,
+    };
+  }
+  if (natural === 'scrub' || natural === 'shrubbery') {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'scrub',
+      rank: 35,
+      geometryRole: 'area',
+      primaryTag: `natural=${natural}`,
+    };
+  }
+  if (landuse === 'grass' || landuse === 'village_green' || landuse === 'flowerbed') {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'grass',
+      rank: 34,
+      geometryRole: 'area',
+      primaryTag: `landuse=${landuse}`,
+    };
+  }
+  if (landuse === 'meadow' || natural === 'grassland') {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'meadow',
+      rank: 33,
+      geometryRole: 'area',
+      primaryTag: landuse === 'meadow' ? 'landuse=meadow' : 'natural=grassland',
+    };
+  }
+  if (
+    natural === 'sand' ||
+    natural === 'beach' ||
+    natural === 'shingle' ||
+    natural === 'scree' ||
+    natural === 'bare_rock'
+  ) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'ground_cover',
+      kind: 'bare_ground',
+      rank: 32,
+      geometryRole: 'area',
+      primaryTag: `natural=${natural}`,
+    };
+  }
+
+  // 5. Broad functional land-use backgrounds (rendered beneath specific ground cover & water)
+  if (
+    landuse === 'farmland' ||
+    landuse === 'farmyard' ||
+    landuse === 'animal_keeping' ||
+    landuse === 'aquaculture'
+  ) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'broad_landuse',
+      kind: 'farmland',
+      rank: 26,
+      geometryRole: 'area',
+      primaryTag: `landuse=${landuse}`,
+    };
+  }
+  if (landuse === 'military' || military === 'training_area' || military === 'barracks' || military === 'airfield' || military === 'danger_area') {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'broad_landuse',
+      kind: 'military_zone',
+      rank: 31,
+      geometryRole: 'area',
+      primaryTag: landuse === 'military' ? 'landuse=military' : `military=${military}`,
+    };
+  }
+  if (
+    landuse === 'industrial' ||
+    landuse === 'port' ||
+    landuse === 'harbour' ||
+    landuse === 'depot'
+  ) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'broad_landuse',
+      kind: 'industrial_zone',
+      rank: 30,
+      geometryRole: 'area',
+      primaryTag: `landuse=${landuse}`,
+    };
   }
   if (landuse === 'commercial' || landuse === 'retail') {
-    return { kind: 'commercial_zone', rank: 50 };
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'broad_landuse',
+      kind: 'commercial_zone',
+      rank: 29,
+      geometryRole: 'area',
+      primaryTag: `landuse=${landuse}`,
+    };
   }
-  if (landuse === 'military') {
-    return { kind: 'military_zone', rank: 60 };
+  if (
+    landuse === 'residential' ||
+    landuse === 'static_caravan' ||
+    landuse === 'garages' ||
+    ((tourism === 'camp_site' || tourism === 'caravan_site') && !hasBuildingTag)
+  ) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'broad_landuse',
+      kind: 'built_up',
+      rank: 28,
+      geometryRole: 'area',
+      primaryTag: landuse ? `landuse=${landuse}` : `tourism=${tourism}`,
+    };
   }
-  if (landuse === 'residential') {
-    return { kind: 'built_up', rank: 42 };
+  if (landuse === 'quarry' || landuse === 'brownfield' || landuse === 'landfill') {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'broad_landuse',
+      kind: 'quarry',
+      rank: 27,
+      geometryRole: 'area',
+      primaryTag: `landuse=${landuse}`,
+    };
   }
-  if (natural === 'heath' || natural === 'wetland') {
-    return { kind: 'heath_wetland', rank: 34 };
+  if (
+    landuse === 'railway' ||
+    landuse === 'religious' ||
+    landuse === 'education' ||
+    landuse === 'civic' ||
+    landuse === 'institutional' ||
+    ((amenity === 'school' || amenity === 'university' || amenity === 'college' || amenity === 'hospital') &&
+      !hasBuildingTag)
+  ) {
+    return {
+      status: 'valid',
+      domain: 'land',
+      surfaceGroup: 'broad_landuse',
+      kind: landuse === 'railway' ? 'railway_land' : 'civic_campus',
+      rank: 28,
+      geometryRole: 'area',
+      primaryTag: landuse ? `landuse=${landuse}` : `amenity=${amenity}`,
+    };
   }
+
   return null;
 }
 
@@ -1252,14 +1975,17 @@ export function buildRegionalVectorMapFromOsmStore(
       id: number;
       tags: Record<string, string>;
       domain: 'land_water' | 'building' | 'highway_area';
+      landWaterDomain?: 'land' | 'water_body';
       layerId?: PhysicalHighwayLayerId;
       kind: string;
       rank: number;
       buildingTag?: string;
       highwayTag?: string;
       serviceTag?: string;
+      intermittent?: boolean;
       inheritedName?: string;
       inheritedAmenity?: string;
+      inheritedTags?: Record<string, string>;
       outerWayIds: number[];
       innerWayIds: number[];
     }
@@ -1289,6 +2015,7 @@ export function buildRegionalVectorMapFromOsmStore(
     const neededRelWayIds = new Set<number>();
     const nonPhysicalBuildingRelOuterWayIds = new Set<number>();
     const excludedHighwayAreaRelOuterWayIds = new Set<number>();
+    const excludedLandWaterRelOuterWayIds = new Set<number>();
 
     const parseRelationWayMembers = (membersJson: string): { outerWayIds: number[]; innerWayIds: number[] } => {
       const members = JSON.parse(membersJson) as Array<{
@@ -1318,7 +2045,10 @@ export function buildRegionalVectorMapFromOsmStore(
 
       const physBldg = classifyPhysicalBuilding(tags);
       const physHighway = !physBldg ? classifyPhysicalHighway(tags, { isMultipolygon: true }) : null;
-      const landWater = !physBldg && !physHighway ? classifyLandOrWaterTags(tags) : null;
+      const landWater =
+        !physBldg && !physHighway
+          ? classifyPhysicalLandOrWater(tags, { isMultipolygon: true })
+          : null;
 
       if (physBldg) {
         const { outerWayIds, innerWayIds } = parseRelationWayMembers(row.members_json);
@@ -1327,7 +2057,15 @@ export function buildRegionalVectorMapFromOsmStore(
           for (const wid of outerWayIds) nonPhysicalBuildingRelOuterWayIds.add(wid);
           continue;
         }
-        if (outerWayIds.length === 0 || outerWayIds.length + innerWayIds.length > 5_000) {
+        const totalWayMembers = outerWayIds.length + innerWayIds.length;
+        if (totalWayMembers > MAX_MULTIPOLYGON_WAY_MEMBERS) {
+          omitted.largeRelationsMemberLimitOmitted =
+            (omitted.largeRelationsMemberLimitOmitted ?? 0) + 1;
+          omitted.incompleteBuildingRelationsOmitted =
+            (omitted.incompleteBuildingRelationsOmitted ?? 0) + 1;
+          continue;
+        }
+        if (outerWayIds.length === 0) {
           omitted.incompleteRelationPartsOmitted += 1;
           omitted.incompleteBuildingRelationsOmitted =
             (omitted.incompleteBuildingRelationsOmitted ?? 0) + 1;
@@ -1355,7 +2093,13 @@ export function buildRegionalVectorMapFromOsmStore(
           for (const wid of outerWayIds) excludedHighwayAreaRelOuterWayIds.add(wid);
           continue;
         }
-        if (outerWayIds.length === 0 || outerWayIds.length + innerWayIds.length > 5_000) {
+        const totalWayMembers = outerWayIds.length + innerWayIds.length;
+        if (totalWayMembers > MAX_MULTIPOLYGON_WAY_MEMBERS) {
+          omitted.largeRelationsMemberLimitOmitted =
+            (omitted.largeRelationsMemberLimitOmitted ?? 0) + 1;
+          continue;
+        }
+        if (outerWayIds.length === 0) {
           omitted.incompleteRelationPartsOmitted += 1;
           continue;
         }
@@ -1376,41 +2120,65 @@ export function buildRegionalVectorMapFromOsmStore(
         continue;
       }
 
-      if (landWater && !landWater.isLinearWaterway) {
+      if (landWater) {
         const { outerWayIds, innerWayIds } = parseRelationWayMembers(row.members_json);
-        if (outerWayIds.length === 0 || outerWayIds.length + innerWayIds.length > 5_000) {
-          omitted.incompleteRelationPartsOmitted += 1;
+        if (landWater.status === 'excluded') {
+          recordExcludedLandWaterOmission(omitted, landWater.reason);
+          for (const wid of outerWayIds) excludedLandWaterRelOuterWayIds.add(wid);
           continue;
         }
-        for (const wid of outerWayIds) neededRelWayIds.add(wid);
-        for (const wid of innerWayIds) neededRelWayIds.add(wid);
-        candidateRelations.push({
-          id: row.id,
-          tags,
-          domain: 'land_water',
-          kind: landWater.kind,
-          rank: landWater.rank,
-          outerWayIds,
-          innerWayIds,
-        });
-        continue;
-      }
-
-      // Old-style OSM building multipolygons may carry `building=*` only on outer ways while the
-      // relation itself has `type=multipolygon` (plus optional metadata like name/addr/amenity).
-      if (!hasConflictingPrimaryNonBuildingRelationTag(tags)) {
-        const { outerWayIds, innerWayIds } = parseRelationWayMembers(row.members_json);
-        if (outerWayIds.length > 0 && outerWayIds.length + innerWayIds.length <= 5_000) {
+        if (landWater.geometryRole === 'area') {
+          const totalWayMembers = outerWayIds.length + innerWayIds.length;
+          if (totalWayMembers > MAX_MULTIPOLYGON_WAY_MEMBERS) {
+            omitted.largeRelationsMemberLimitOmitted =
+              (omitted.largeRelationsMemberLimitOmitted ?? 0) + 1;
+            omitted.incompleteLandWaterRelationsOmitted =
+              (omitted.incompleteLandWaterRelationsOmitted ?? 0) + 1;
+            for (const wid of outerWayIds) excludedLandWaterRelOuterWayIds.add(wid);
+            continue;
+          }
+          if (outerWayIds.length === 0) {
+            omitted.incompleteRelationPartsOmitted += 1;
+            omitted.incompleteLandWaterRelationsOmitted =
+              (omitted.incompleteLandWaterRelationsOmitted ?? 0) + 1;
+            continue;
+          }
           for (const wid of outerWayIds) neededRelWayIds.add(wid);
           for (const wid of innerWayIds) neededRelWayIds.add(wid);
-          pendingUntaggedMultipolygons.push({
+          candidateRelations.push({
             id: row.id,
             tags,
+            domain: 'land_water',
+            landWaterDomain: landWater.domain === 'water_body' ? 'water_body' : 'land',
+            kind: landWater.kind,
+            rank: landWater.rank,
+            intermittent: landWater.intermittent,
             outerWayIds,
             innerWayIds,
           });
           continue;
         }
+      }
+
+      // Old-style OSM multipolygons may carry `building=*` or land/water tags only on outer ways
+      // while the relation itself has `type=multipolygon` (plus optional metadata like name/addr).
+      const { outerWayIds, innerWayIds } = parseRelationWayMembers(row.members_json);
+      const totalWayMembers = outerWayIds.length + innerWayIds.length;
+      if (totalWayMembers > MAX_MULTIPOLYGON_WAY_MEMBERS) {
+        omitted.largeRelationsMemberLimitOmitted =
+          (omitted.largeRelationsMemberLimitOmitted ?? 0) + 1;
+        continue;
+      }
+      if (outerWayIds.length > 0 && !tags.boundary && !tags.route) {
+        for (const wid of outerWayIds) neededRelWayIds.add(wid);
+        for (const wid of innerWayIds) neededRelWayIds.add(wid);
+        pendingUntaggedMultipolygons.push({
+          id: row.id,
+          tags,
+          outerWayIds,
+          innerWayIds,
+        });
+        continue;
       }
 
       omitted.nonPhysicalRelationsOmitted += 1;
@@ -1434,13 +2202,17 @@ export function buildRegionalVectorMapFromOsmStore(
       }
     }
 
-    // Resolve outer-only-tagged building multipolygons
+    // Resolve outer-only-tagged building and land/water multipolygons
     for (const pending of pendingUntaggedMultipolygons) {
       let bestBuilding: { kind: string; rank: number; buildingTag: string } | null = null;
       let sawNonPhysicalBuilding = false;
-      let sawConflictingOuter = false;
+      let sawConflictingOuterForBuilding = hasConflictingPrimaryNonBuildingRelationTag(pending.tags);
       let inheritedName: string | undefined;
       let inheritedAmenity: string | undefined;
+
+      let bestLandWater: Extract<PhysicalLandWaterClassification, { status: 'valid' }> | null = null;
+      let bestLandWaterTags: Record<string, string> | undefined;
+      let excludedLandWaterReason: ExcludedLandWaterReason | null = null;
 
       for (const wid of pending.outerWayIds) {
         const outerTags = relWayTags.get(wid);
@@ -1455,11 +2227,22 @@ export function buildRegionalVectorMapFromOsmStore(
         } else if (outerBldg?.status === 'non_physical') {
           sawNonPhysicalBuilding = true;
         } else if (hasConflictingPrimaryNonBuildingRelationTag(outerTags)) {
-          sawConflictingOuter = true;
+          sawConflictingOuterForBuilding = true;
+        }
+
+        const outerLw = classifyPhysicalLandOrWater(outerTags, { isMultipolygon: true });
+        if (outerLw?.status === 'valid' && outerLw.geometryRole === 'area') {
+          if (!bestLandWater || outerLw.rank > bestLandWater.rank) {
+            bestLandWater = outerLw;
+            bestLandWaterTags = outerTags;
+          }
+          if (!inheritedName && outerTags.name) inheritedName = outerTags.name;
+        } else if (outerLw?.status === 'excluded') {
+          excludedLandWaterReason = outerLw.reason;
         }
       }
 
-      if (bestBuilding && !sawConflictingOuter) {
+      if (bestBuilding && !sawConflictingOuterForBuilding) {
         candidateRelations.push({
           id: pending.id,
           tags: pending.tags,
@@ -1472,27 +2255,46 @@ export function buildRegionalVectorMapFromOsmStore(
           outerWayIds: pending.outerWayIds,
           innerWayIds: pending.innerWayIds,
         });
-      } else if (sawNonPhysicalBuilding && !sawConflictingOuter) {
+      } else if (sawNonPhysicalBuilding && !sawConflictingOuterForBuilding) {
         omitted.nonPhysicalBuildingsOmitted += 1;
         for (const wid of pending.outerWayIds) nonPhysicalBuildingRelOuterWayIds.add(wid);
+      } else if (bestLandWater) {
+        candidateRelations.push({
+          id: pending.id,
+          tags: pending.tags,
+          domain: 'land_water',
+          landWaterDomain: bestLandWater.domain === 'water_body' ? 'water_body' : 'land',
+          kind: bestLandWater.kind,
+          rank: bestLandWater.rank,
+          intermittent: bestLandWater.intermittent,
+          inheritedName,
+          inheritedTags: bestLandWaterTags,
+          outerWayIds: pending.outerWayIds,
+          innerWayIds: pending.innerWayIds,
+        });
+      } else if (excludedLandWaterReason) {
+        recordExcludedLandWaterOmission(omitted, excludedLandWaterReason);
+        for (const wid of pending.outerWayIds) excludedLandWaterRelOuterWayIds.add(wid);
       } else {
         omitted.nonPhysicalRelationsOmitted += 1;
       }
     }
 
-    // 4. Scan ways in bbox & classify multi-tag roles without discarding physical buildings (F-02)
-    //    or eligible physical highways/paths (TKT-049).
+    // 4. Scan ways in bbox & classify multi-tag roles without discarding physical buildings (F-02),
+    //    eligible physical highways/paths (TKT-049), or eligible physical land/water features (TKT-050).
     interface CandidateWay {
       id: number;
       refs: number[];
       tags: Record<string, string>;
       role: 'road' | 'highway_area' | 'rail' | 'water_linear' | 'area' | 'building';
+      landWaterDomain?: 'land' | 'water_body';
       layerId: RegionalVectorLayerId;
       kind: string;
       rank: number;
       buildingTag?: string;
       highwayTag?: string;
       serviceTag?: string;
+      intermittent?: boolean;
     }
 
     const wayRows = db
@@ -1539,7 +2341,8 @@ export function buildRegionalVectorMapFromOsmStore(
       const physBuilding = classifyPhysicalBuilding(tags);
 
       // Skip pure barriers/fences/hedges/walls ONLY when they do not also carry a valid
-      // building/architectural, transport, or land/water classification.
+      // building/architectural, transport, or land/water classification (e.g. fenced parks,
+      // playgrounds, pitches, cemeteries, or parking lots).
       if (
         tags.barrier &&
         !physBuilding &&
@@ -1547,7 +2350,15 @@ export function buildRegionalVectorMapFromOsmStore(
         !tags.railway &&
         !tags.landuse &&
         !tags.natural &&
-        !tags.waterway
+        !tags.waterway &&
+        !tags.water &&
+        !tags.wetland &&
+        !tags.leisure &&
+        !tags.amenity &&
+        !tags.place &&
+        !tags.aeroway &&
+        !tags.tourism &&
+        !tags.military
       ) {
         omitted.incidentalWays += 1;
         continue;
@@ -1677,39 +2488,81 @@ export function buildRegionalVectorMapFromOsmStore(
         recordExcludedHighwayOmission(omitted, excludedHighwayReason);
       }
 
-      if (emittedTransport || handledBuilding || excludedHighwayReason) {
-        continue;
+      // Evaluate physical land & water independently (TKT-050) without duplicating buildings/plazas:
+      // linear waterways and distinct land/water polygons live in disjoint `land_*`/`water_*` layers.
+      let handledLandWater = false;
+      const mayHaveLandWater =
+        Boolean(
+          tags.landuse ||
+            tags.natural ||
+            tags.waterway ||
+            tags.water ||
+            tags.wetland ||
+            tags.leisure ||
+            tags.amenity ||
+            tags.place ||
+            tags.aeroway ||
+            tags.tourism ||
+            tags.military
+        );
+      if (mayHaveLandWater) {
+        const refs = getRefs();
+        const isClosedWay = refs.length >= 4 && refs[0] === refs[refs.length - 1];
+        const landWater = classifyPhysicalLandOrWater(tags, { isClosedWay });
+        if (landWater?.status === 'valid') {
+          if (landWater.geometryRole === 'line' && landWater.fixedLayerId) {
+            if (refs.length >= 2) {
+              registerWayNodes(refs);
+              candidateWays.push({
+                id: row.id,
+                refs,
+                tags,
+                role: 'water_linear',
+                layerId: landWater.fixedLayerId,
+                kind: landWater.kind,
+                rank: landWater.rank,
+                intermittent: landWater.intermittent,
+              });
+              handledLandWater = true;
+            } else {
+              omitted.degenerateLandWaterOmitted = (omitted.degenerateLandWaterOmitted ?? 0) + 1;
+              handledLandWater = true;
+            }
+          } else if (landWater.geometryRole === 'area') {
+            if (!excludedLandWaterRelOuterWayIds.has(row.id)) {
+              if (isClosedWay && tags.area !== 'no') {
+                registerWayNodes(refs);
+                candidateWays.push({
+                  id: row.id,
+                  refs,
+                  tags,
+                  role: 'area',
+                  landWaterDomain: landWater.domain === 'water_body' ? 'water_body' : 'land',
+                  // Final progressive land/water layer is chosen strictly from polygon net area
+                  layerId:
+                    landWater.domain === 'water_body' ? 'water_detail' : 'land_detail',
+                  kind: landWater.kind,
+                  rank: landWater.rank,
+                  intermittent: landWater.intermittent,
+                });
+                handledLandWater = true;
+              } else {
+                omitted.degenerateLandWaterOmitted = (omitted.degenerateLandWaterOmitted ?? 0) + 1;
+                handledLandWater = true;
+              }
+            } else {
+              handledLandWater = true;
+            }
+          }
+        } else if (landWater?.status === 'excluded') {
+          if (!excludedLandWaterRelOuterWayIds.has(row.id)) {
+            recordExcludedLandWaterOmission(omitted, landWater.reason);
+          }
+          handledLandWater = true;
+        }
       }
 
-      const landWater = classifyLandOrWaterTags(tags);
-      if (landWater) {
-        const refs = getRefs();
-        if (landWater.isLinearWaterway) {
-          if (refs.length >= 2) {
-            registerWayNodes(refs);
-            candidateWays.push({
-              id: row.id,
-              refs,
-              tags,
-              role: 'water_linear',
-              layerId:
-                landWater.kind === 'stream' ? 'transport_secondary' : 'transport_primary',
-              kind: `waterway_${landWater.kind}`,
-              rank: landWater.rank,
-            });
-          }
-        } else if (refs.length >= 4 && refs[0] === refs[refs.length - 1] && tags.area !== 'no') {
-          registerWayNodes(refs);
-          candidateWays.push({
-            id: row.id,
-            refs,
-            tags,
-            role: 'area',
-            layerId: 'land_water_overview',
-            kind: landWater.kind,
-            rank: landWater.rank,
-          });
-        }
+      if (emittedTransport || handledBuilding || excludedHighwayReason || handledLandWater) {
         continue;
       }
 
@@ -1761,6 +2614,7 @@ export function buildRegionalVectorMapFromOsmStore(
     //     so adjacent linear streets sharing a plaza boundary are never suppressed).
     const suppressedBuildingOuterWayIds = new Set<number>(nonPhysicalBuildingRelOuterWayIds);
     const suppressedHighwayAreaOuterWayIds = new Set<number>(excludedHighwayAreaRelOuterWayIds);
+    const suppressedLandWaterOuterWayIds = new Set<number>(excludedLandWaterRelOuterWayIds);
     const highwayAreaRelationNodeIds = new Set<number>();
 
     for (const rel of candidateRelations) {
@@ -2084,105 +2938,147 @@ export function buildRegionalVectorMapFromOsmStore(
         continue;
       }
 
-      // Land & water overview multipolygons (preserve partial-border handling with incomplete flag)
-      const landSpec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_water_overview;
-      const minOuterArea = rel.kind === 'water_body' ? 8_000 : landSpec.minAreaSqMeters;
-      const validRawOuters: Array<{ ring: [number, number][]; area: number }> = [];
+      // Land & water multipolygons (TKT-050): outer deduplication, net-area progressive layer
+      // assignment, non-degenerate hole/island retention (>= 4 m²), and topology-safe simplification.
+      for (const wid of rel.outerWayIds) {
+        suppressedLandWaterOuterWayIds.add(wid);
+      }
+
+      const lwDomain: 'land' | 'water_body' = rel.landWaterDomain ?? 'land';
+      const minOuterArea =
+        lwDomain === 'water_body'
+          ? RVMAP_MIN_PHYSICAL_WATER_AREA_SQM
+          : RVMAP_MIN_PHYSICAL_LAND_AREA_SQM;
+
+      if (outerStitched.closed.length === 0) {
+        omitted.incompleteLandWaterRelationsOmitted =
+          (omitted.incompleteLandWaterRelationsOmitted ?? 0) + 1;
+        continue;
+      }
+
+      const validRawOuters: Array<{
+        ring: [number, number][];
+        box: UtmRingBBox;
+        area: number;
+        rawHoles: [number, number][][];
+        rawHoleArea: number;
+      }> = [];
       for (const ring of outerStitched.closed) {
         const area = computePolygonAreaSqMeters(ring);
         if (area < minOuterArea) {
-          omitted.smallAreasOmitted += 1;
+          omitted.degenerateLandWaterOmitted = (omitted.degenerateLandWaterOmitted ?? 0) + 1;
           continue;
         }
-        validRawOuters.push({ ring, area });
-      }
-
-      if (validRawOuters.length === 0) {
-        if (incompleteCount === 0) {
-          omitted.smallAreasOmitted += 1;
-        }
-        continue;
-      }
-
-      const minHoleArea = Math.max(2_500, minOuterArea * 0.15);
-      interface KeptLandOuterPart {
-        rawRing: [number, number][];
-        rawBox: UtmRingBBox;
-        simplifiedOuter: [number, number][];
-        areaSqMeters: number;
-        holes: [number, number][][];
-        holeAreaSqMeters: number;
-      }
-
-      const keptOuters: KeptLandOuterPart[] = [];
-      for (const { ring, area } of validRawOuters) {
-        const simp = simplifyClosedRingUtm(ring, landSpec.simplifyToleranceMeters);
-        if (!simp) continue;
-        keptOuters.push({
-          rawRing: ring,
-          rawBox: computeRingBBoxUtm(ring),
-          simplifiedOuter: ensureRingWindingUtm(simp, 'ccw'),
-          areaSqMeters: area,
-          holes: [],
-          holeAreaSqMeters: 0,
+        validRawOuters.push({
+          ring,
+          box: computeRingBBoxUtm(ring),
+          area,
+          rawHoles: [],
+          rawHoleArea: 0,
         });
       }
 
-      if (keptOuters.length === 0) {
-        omitted.smallAreasOmitted += 1;
+      if (validRawOuters.length === 0) {
         continue;
       }
 
-      keptOuters.sort((a, b) => b.areaSqMeters - a.areaSqMeters);
+      validRawOuters.sort((a, b) => b.area - a.area);
 
-      let totalKeptHoles = 0;
+      // Retain meaningful islands & clearings down to RVMAP_MIN_PHYSICAL_HOLE_AREA_SQM (4 m²)
       for (const innerRing of innerStitched.closed) {
         const holeArea = computePolygonAreaSqMeters(innerRing);
-        if (holeArea < minHoleArea) {
-          omitted.smallHolesOmitted += 1;
-          continue;
-        }
-        const simpHole = simplifyClosedRingUtm(innerRing, landSpec.simplifyToleranceMeters);
-        if (!simpHole) {
+        if (holeArea < RVMAP_MIN_PHYSICAL_HOLE_AREA_SQM) {
           omitted.smallHolesOmitted += 1;
           continue;
         }
         const innerBox = computeRingBBoxUtm(innerRing);
         let bestOwnerIdx = -1;
         let bestOwnerArea = Infinity;
-        for (let oi = 0; oi < keptOuters.length; oi++) {
-          const outerPart = keptOuters[oi];
+        for (let oi = 0; oi < validRawOuters.length; oi++) {
+          const outerPart = validRawOuters[oi];
           if (
-            outerPart.areaSqMeters > holeArea &&
-            outerPart.areaSqMeters < bestOwnerArea &&
-            isLandRingContainedInOuter(innerRing, innerBox, outerPart.rawRing, outerPart.rawBox)
+            outerPart.area > holeArea &&
+            outerPart.area < bestOwnerArea &&
+            isLandRingContainedInOuter(innerRing, innerBox, outerPart.ring, outerPart.box)
           ) {
-            bestOwnerArea = outerPart.areaSqMeters;
+            bestOwnerArea = outerPart.area;
             bestOwnerIdx = oi;
           }
         }
         if (bestOwnerIdx >= 0) {
-          keptOuters[bestOwnerIdx].holes.push(ensureRingWindingUtm(simpHole, 'cw'));
-          keptOuters[bestOwnerIdx].holeAreaSqMeters += holeArea;
-          totalKeptHoles += 1;
+          validRawOuters[bestOwnerIdx].rawHoles.push(innerRing);
+          validRawOuters[bestOwnerIdx].rawHoleArea += holeArea;
         } else {
           omitted.incompleteRelationPartsOmitted += 1;
         }
       }
 
-      const assembledPolygons: [number, number][][][] = keptOuters.map((part) => [
-        part.simplifiedOuter,
-        ...part.holes,
-      ]);
-      const netAreaSqMeters = keptOuters.reduce(
-        (acc, part) => acc + Math.max(0, part.areaSqMeters - part.holeAreaSqMeters),
+      const rawNetAreaSqMeters = validRawOuters.reduce(
+        (acc, part) => acc + Math.max(0, part.area - part.rawHoleArea),
         0
       );
+      if (rawNetAreaSqMeters < minOuterArea) {
+        omitted.degenerateLandWaterOmitted = (omitted.degenerateLandWaterOmitted ?? 0) + 1;
+        continue;
+      }
 
+      const targetLayerId = selectLandWaterPolygonLayerId(lwDomain, rawNetAreaSqMeters);
+      const landSpec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[targetLayerId];
+
+      const assembledPolygons: [number, number][][][] = [];
+      let totalKeptHoles = 0;
+      let finalNetAreaSqMeters = 0;
+      let primaryOuterRing: [number, number][] | null = null;
+
+      for (const part of validRawOuters) {
+        const simp = simplifyLandWaterPolygonSafelyUtm(
+          part.ring,
+          part.rawHoles,
+          landSpec.simplifyToleranceMeters,
+          minOuterArea,
+          RVMAP_MIN_PHYSICAL_HOLE_AREA_SQM
+        );
+        if (!simp) {
+          omitted.landWaterTopologyRejected = (omitted.landWaterTopologyRejected ?? 0) + 1;
+          continue;
+        }
+        if (simp.fallbackUsed) {
+          omitted.landWaterSimplificationFallbacks =
+            (omitted.landWaterSimplificationFallbacks ?? 0) + 1;
+        }
+        if (simp.droppedMalformedHoles > 0) {
+          omitted.incompleteRelationPartsOmitted += simp.droppedMalformedHoles;
+        }
+        const orientedOuter = ensureRingWindingUtm(simp.outer, 'ccw');
+        const orientedHoles = simp.holes.map((h) => ensureRingWindingUtm(h, 'cw'));
+        if (!primaryOuterRing) primaryOuterRing = orientedOuter;
+        assembledPolygons.push([orientedOuter, ...orientedHoles]);
+        totalKeptHoles += orientedHoles.length;
+        const keptHoleArea = orientedHoles.reduce(
+          (sum, h) => sum + computePolygonAreaSqMeters(h),
+          0
+        );
+        finalNetAreaSqMeters += Math.max(0, part.area - keptHoleArea);
+      }
+
+      if (assembledPolygons.length === 0 || !primaryOuterRing) {
+        continue;
+      }
+
+      const finalLayerId = selectLandWaterPolygonLayerId(lwDomain, finalNetAreaSqMeters);
+      const effectiveName = rel.tags.name ?? rel.inheritedName;
+      const srcTags = rel.inheritedTags ? { ...rel.inheritedTags, ...rel.tags } : rel.tags;
       const compactTags: Record<string, string> = {
-        ...(rel.tags.landuse ? { landuse: rel.tags.landuse } : {}),
-        ...(rel.tags.natural ? { natural: rel.tags.natural } : {}),
-        ...(rel.tags.amenity ? { amenity: rel.tags.amenity } : {}),
+        ...(srcTags.landuse ? { landuse: srcTags.landuse } : {}),
+        ...(srcTags.natural ? { natural: srcTags.natural } : {}),
+        ...(srcTags.leisure ? { leisure: srcTags.leisure } : {}),
+        ...(srcTags.amenity ? { amenity: srcTags.amenity } : {}),
+        ...(srcTags.water ? { water: srcTags.water } : {}),
+        ...(srcTags.waterway ? { waterway: srcTags.waterway } : {}),
+        ...(srcTags.wetland ? { wetland: srcTags.wetland } : {}),
+        ...(srcTags.place ? { place: srcTags.place } : {}),
+        ...(srcTags.aeroway ? { aeroway: srcTags.aeroway } : {}),
+        ...(rel.intermittent ? { intermittent: 'yes' } : {}),
       };
       if (assembledPolygons.length > 1) {
         compactTags.parts = String(assembledPolygons.length);
@@ -2195,25 +3091,25 @@ export function buildRegionalVectorMapFromOsmStore(
       }
 
       const isMulti = assembledPolygons.length > 1;
-      featuresByLayer.land_water_overview.push({
+      featuresByLayer[finalLayerId].push({
         id: formatOsmStableFeatureId('relation', rel.id),
         osmType: 'relation',
         osmId: rel.id,
-        layerId: 'land_water_overview',
+        layerId: finalLayerId,
         kind: rel.kind,
         geomType: isMulti ? 'MultiPolygon' : 'Polygon',
         coords: isMulti ? assembledPolygons : assembledPolygons[0],
-        anchorUtm: computePointsCentroid(keptOuters[0].simplifiedOuter),
-        ...(rel.tags.name ? { name: rel.tags.name } : {}),
+        anchorUtm: computePointsCentroid(primaryOuterRing),
+        ...(effectiveName ? { name: effectiveName } : {}),
         rank: rel.rank,
-        areaSqMeters: netAreaSqMeters,
+        areaSqMeters: finalNetAreaSqMeters,
         tags: compactTags,
       });
     }
 
-    // 6b. Resolve ALL eligible linear transport ways without arbitrary length or isolation
-    //     omission (TKT-049), pinning shared OSM junction nodes across ALL road/rail tiers
-    //     and highway-area boundaries so simplified intersections remain visually connected.
+    // 6b. Resolve ALL eligible linear transport & surface waterway ways without arbitrary
+    //     length or isolation omission (TKT-049 + TKT-050), pinning shared OSM junction nodes
+    //     across all road/rail tiers, highway-area boundaries, and surface waterway confluences.
     interface ResolvedLinearWay {
       cw: CandidateWay;
       pts: [number, number][];
@@ -2238,13 +3134,21 @@ export function buildRegionalVectorMapFromOsmStore(
         if (!pts || pts.length < 2) {
           if (cw.role === 'road') {
             omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+          } else if (cw.role === 'water_linear') {
+            omitted.degenerateLandWaterOmitted = (omitted.degenerateLandWaterOmitted ?? 0) + 1;
           }
           continue;
         }
         const lengthMeters = computePolylineLengthMeters(pts);
-        if (lengthMeters <= MIN_HIGHWAY_LENGTH_METERS) {
+        const minLen =
+          cw.role === 'water_linear'
+            ? RVMAP_MIN_PHYSICAL_WATERWAY_LENGTH_METERS
+            : MIN_HIGHWAY_LENGTH_METERS;
+        if (lengthMeters <= minLen) {
           if (cw.role === 'road') {
             omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+          } else if (cw.role === 'water_linear') {
+            omitted.degenerateLandWaterOmitted = (omitted.degenerateLandWaterOmitted ?? 0) + 1;
           }
           continue;
         }
@@ -2281,19 +3185,26 @@ export function buildRegionalVectorMapFromOsmStore(
           pinnedIndices.add(k);
         }
       }
-      const simpResult = simplifyTransportLineSafelyUtm(
-        pts,
-        spec.simplifyToleranceMeters,
-        pinnedIndices
-      );
-      if (simpResult.fallbackUsed && cw.role === 'road') {
-        omitted.highwaySimplificationFallbacks =
-          (omitted.highwaySimplificationFallbacks ?? 0) + 1;
+      const lineTolerance =
+        cw.role === 'water_linear' && cw.layerId === 'water_overview'
+          ? 3.0
+          : spec.simplifyToleranceMeters;
+      const simpResult = simplifyTransportLineSafelyUtm(pts, lineTolerance, pinnedIndices);
+      if (simpResult?.fallbackUsed) {
+        if (cw.role === 'road') {
+          omitted.highwaySimplificationFallbacks =
+            (omitted.highwaySimplificationFallbacks ?? 0) + 1;
+        } else if (cw.role === 'water_linear') {
+          omitted.landWaterSimplificationFallbacks =
+            (omitted.landWaterSimplificationFallbacks ?? 0) + 1;
+        }
       }
-      const simplified = simpResult.points;
+      const simplified = simpResult?.points ?? [];
       if (simplified.length < 2) {
         if (cw.role === 'road') {
           omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+        } else if (cw.role === 'water_linear') {
+          omitted.degenerateLandWaterOmitted = (omitted.degenerateLandWaterOmitted ?? 0) + 1;
         }
         continue;
       }
@@ -2303,6 +3214,7 @@ export function buildRegionalVectorMapFromOsmStore(
       if (cw.serviceTag) compactTags.service = cw.serviceTag;
       if (cw.tags.railway) compactTags.railway = cw.tags.railway;
       if (cw.tags.waterway) compactTags.waterway = cw.tags.waterway;
+      if (cw.intermittent) compactTags.intermittent = 'yes';
       if (cw.tags.junction && LOOP_JUNCTION_VALUES.has(cw.tags.junction.trim().toLowerCase())) {
         compactTags.junction = cw.tags.junction.trim().toLowerCase();
       }
@@ -2328,7 +3240,7 @@ export function buildRegionalVectorMapFromOsmStore(
       });
     }
 
-    // 6c. Generalize and emit closed areas, pedestrian/service plazas, and physical buildings
+    // 6c. Generalize and emit closed land/water areas, pedestrian/service plazas, and physical buildings
     for (const cw of areaAndBuildingWays) {
       if (cw.role === 'building' && suppressedBuildingOuterWayIds.has(cw.id)) {
         // Outer way already represented by (or governed by) a building multipolygon relation.
@@ -2338,12 +3250,19 @@ export function buildRegionalVectorMapFromOsmStore(
         // Outer way already represented by a highway-area multipolygon relation.
         continue;
       }
+      if (cw.role === 'area' && suppressedLandWaterOuterWayIds.has(cw.id)) {
+        // Outer way already represented by (or governed by) a land/water multipolygon relation.
+        continue;
+      }
 
       const pts = resolveRefsToUtm(cw.refs);
       if (!pts || pts.length < 4) {
         if (cw.role === 'building') omitted.degenerateBuildingsOmitted += 1;
         if (cw.role === 'highway_area') {
           omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+        }
+        if (cw.role === 'area') {
+          omitted.degenerateLandWaterOmitted = (omitted.degenerateLandWaterOmitted ?? 0) + 1;
         }
         continue;
       }
@@ -2390,21 +3309,49 @@ export function buildRegionalVectorMapFromOsmStore(
           tags: compactTags,
         });
       } else if (cw.role === 'area') {
-        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_water_overview;
+        const lwDomain: 'land' | 'water_body' = cw.landWaterDomain ?? 'land';
+        const minArea =
+          lwDomain === 'water_body'
+            ? RVMAP_MIN_PHYSICAL_WATER_AREA_SQM
+            : RVMAP_MIN_PHYSICAL_LAND_AREA_SQM;
         const area = computePolygonAreaSqMeters(pts);
-        const minArea = cw.kind === 'water_body' ? 8_000 : spec.minAreaSqMeters;
         if (area < minArea) {
-          omitted.smallAreasOmitted += 1;
+          omitted.degenerateLandWaterOmitted = (omitted.degenerateLandWaterOmitted ?? 0) + 1;
           continue;
         }
-        const simplifiedRing = simplifyClosedRingUtm(pts, spec.simplifyToleranceMeters);
-        if (!simplifiedRing) continue;
-        const orientedOuter = ensureRingWindingUtm(simplifiedRing, 'ccw');
-        featuresByLayer.land_water_overview.push({
+        const targetLayerId = selectLandWaterPolygonLayerId(lwDomain, area);
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[targetLayerId];
+        const simpResult = simplifyBuildingRingSafelyUtm(
+          pts,
+          spec.simplifyToleranceMeters,
+          minArea
+        );
+        if (!simpResult) {
+          omitted.landWaterTopologyRejected = (omitted.landWaterTopologyRejected ?? 0) + 1;
+          continue;
+        }
+        if (simpResult.fallbackUsed) {
+          omitted.landWaterSimplificationFallbacks =
+            (omitted.landWaterSimplificationFallbacks ?? 0) + 1;
+        }
+        const orientedOuter = ensureRingWindingUtm(simpResult.ring, 'ccw');
+        const compactTags: Record<string, string> = {
+          ...(cw.tags.landuse ? { landuse: cw.tags.landuse } : {}),
+          ...(cw.tags.natural ? { natural: cw.tags.natural } : {}),
+          ...(cw.tags.leisure ? { leisure: cw.tags.leisure } : {}),
+          ...(cw.tags.amenity ? { amenity: cw.tags.amenity } : {}),
+          ...(cw.tags.water ? { water: cw.tags.water } : {}),
+          ...(cw.tags.waterway ? { waterway: cw.tags.waterway } : {}),
+          ...(cw.tags.wetland ? { wetland: cw.tags.wetland } : {}),
+          ...(cw.tags.place ? { place: cw.tags.place } : {}),
+          ...(cw.tags.aeroway ? { aeroway: cw.tags.aeroway } : {}),
+          ...(cw.intermittent ? { intermittent: 'yes' } : {}),
+        };
+        featuresByLayer[targetLayerId].push({
           id: formatOsmStableFeatureId('way', cw.id),
           osmType: 'way',
           osmId: cw.id,
-          layerId: 'land_water_overview',
+          layerId: targetLayerId,
           kind: cw.kind,
           geomType: 'Polygon',
           coords: [orientedOuter],
@@ -2412,10 +3359,7 @@ export function buildRegionalVectorMapFromOsmStore(
           ...(cw.tags.name ? { name: cw.tags.name } : {}),
           rank: cw.rank,
           areaSqMeters: area,
-          tags: {
-            ...(cw.tags.landuse ? { landuse: cw.tags.landuse } : {}),
-            ...(cw.tags.natural ? { natural: cw.tags.natural } : {}),
-          },
+          tags: compactTags,
         });
       } else if (cw.role === 'building') {
         const area = computePolygonAreaSqMeters(pts);
@@ -2651,9 +3595,10 @@ export function buildSyntheticRegionalVectorMapDataset(
     }
   }
 
-  // Forests & industrial zones across Twente
+  // Forests, agricultural fields, wetlands, industrial zones & overview lakes across Twente
   const landPolygons: Array<{
     id: number;
+    layerId: 'land_water_overview' | 'land_regional' | 'water_overview';
     name: string;
     kind: string;
     lon: number;
@@ -2662,15 +3607,19 @@ export function buildSyntheticRegionalVectorMapDataset(
     h: number;
     rank: number;
   }> = [
-    { id: 2001, name: 'Twickel Forest Estate (Synthetic)', kind: 'forest', lon: 6.71, lat: 52.28, w: 2600, h: 1900, rank: 38 },
-    { id: 2002, name: 'Sallandse Heuvelrug East (Synthetic)', kind: 'forest', lon: 6.48, lat: 52.34, w: 3200, h: 2800, rank: 38 },
-    { id: 2003, name: 'Lonneker Woods (Synthetic)', kind: 'forest', lon: 6.91, lat: 52.26, w: 2100, h: 1600, rank: 38 },
-    { id: 2004, name: 'Buurserzand Heath (Synthetic)', kind: 'heath_wetland', lon: 6.79, lat: 52.14, w: 2300, h: 1500, rank: 34 },
-    { id: 2005, name: 'Twentekanaal Industrial Port (Synthetic)', kind: 'industrial_zone', lon: 6.78, lat: 52.24, w: 1450, h: 750, rank: 56 },
-    { id: 2006, name: 'Havengebied Enschede (Synthetic)', kind: 'industrial_zone', lon: 6.86, lat: 52.21, w: 1550, h: 800, rank: 56 },
-    { id: 2007, name: 'Bedrijvenpark Twente Almelo (Synthetic)', kind: 'industrial_zone', lon: 6.62, lat: 52.33, w: 1700, h: 950, rank: 56 },
-    { id: 2008, name: 'Het Rutbeek Lake (Synthetic)', kind: 'water_body', lon: 6.84, lat: 52.17, w: 1100, h: 650, rank: 70 },
-    { id: 2009, name: 'Het Hulsbeek Lake (Synthetic)', kind: 'water_body', lon: 6.88, lat: 52.31, w: 950, h: 600, rank: 70 },
+    { id: 2001, layerId: 'land_water_overview', name: 'Twickel Forest Estate (Synthetic)', kind: 'forest', lon: 6.71, lat: 52.28, w: 2600, h: 1900, rank: 38 },
+    { id: 2002, layerId: 'land_water_overview', name: 'Sallandse Heuvelrug East (Synthetic)', kind: 'forest', lon: 6.48, lat: 52.34, w: 3200, h: 2800, rank: 38 },
+    { id: 2003, layerId: 'land_water_overview', name: 'Lonneker Woods (Synthetic)', kind: 'forest', lon: 6.91, lat: 52.26, w: 2100, h: 1600, rank: 38 },
+    { id: 2004, layerId: 'land_water_overview', name: 'Buurserzand Heath (Synthetic)', kind: 'heath', lon: 6.79, lat: 52.14, w: 2300, h: 1500, rank: 35 },
+    { id: 2005, layerId: 'land_water_overview', name: 'Twentekanaal Industrial Port (Synthetic)', kind: 'industrial_zone', lon: 6.78, lat: 52.24, w: 1450, h: 750, rank: 30 },
+    { id: 2006, layerId: 'land_water_overview', name: 'Havengebied Enschede (Synthetic)', kind: 'industrial_zone', lon: 6.86, lat: 52.21, w: 1550, h: 800, rank: 30 },
+    { id: 2007, layerId: 'land_water_overview', name: 'Bedrijvenpark Twente Almelo (Synthetic)', kind: 'industrial_zone', lon: 6.62, lat: 52.33, w: 1700, h: 950, rank: 30 },
+    { id: 2008, layerId: 'water_overview', name: 'Het Rutbeek Lake (Synthetic)', kind: 'water_body', lon: 6.84, lat: 52.17, w: 1100, h: 650, rank: 70 },
+    { id: 2009, layerId: 'water_overview', name: 'Het Hulsbeek Lake (Synthetic)', kind: 'water_body', lon: 6.88, lat: 52.31, w: 950, h: 600, rank: 70 },
+    { id: 2010, layerId: 'land_water_overview', name: 'Twente Farmland Belt (Synthetic)', kind: 'farmland', lon: 6.84, lat: 52.34, w: 1800, h: 1200, rank: 26 },
+    { id: 2011, layerId: 'land_regional', name: 'Volkspark Enschede (Synthetic)', kind: 'park', lon: 6.884, lat: 52.219, w: 140, h: 90, rank: 40 },
+    { id: 2012, layerId: 'land_regional', name: 'Prins Bernhardplantsoen Hengelo (Synthetic)', kind: 'park', lon: 6.798, lat: 52.266, w: 120, h: 80, rank: 40 },
+    { id: 2013, layerId: 'land_regional', name: 'Delden Meadow Parcel (Synthetic)', kind: 'meadow', lon: 6.722, lat: 52.256, w: 160, h: 110, rank: 33 },
   ];
 
   for (const poly of landPolygons) {
@@ -2684,11 +3633,11 @@ export function buildSyntheticRegionalVectorMapDataset(
       continue;
     }
     const ring = makeUtmBoxRing(center[0], center[1], poly.w, poly.h);
-    featuresByLayer.land_water_overview.push({
+    featuresByLayer[poly.layerId].push({
       id: `osm:synthetic:${poly.id}`,
       osmType: 'synthetic',
       osmId: poly.id,
-      layerId: 'land_water_overview',
+      layerId: poly.layerId,
       kind: poly.kind,
       geomType: 'Polygon',
       coords: [ring],
@@ -2699,10 +3648,10 @@ export function buildSyntheticRegionalVectorMapDataset(
     });
   }
 
-  // Primary corridors: A1, A35, N36, N18, rail mainlines, Twentekanaal
+  // Primary corridors: A1, A35, N36, N18, rail mainlines, Twentekanaal & regional streams
   const corridors: Array<{
     id: number;
-    layerId: 'transport_primary' | 'transport_secondary';
+    layerId: 'transport_primary' | 'transport_secondary' | 'water_overview' | 'water_regional';
     kind: string;
     name: string;
     ref?: string;
@@ -2827,7 +3776,7 @@ export function buildSyntheticRegionalVectorMapDataset(
     },
     {
       id: 3009,
-      layerId: 'transport_primary',
+      layerId: 'water_overview',
       kind: 'waterway_canal',
       name: 'Twentekanaal (Synthetic)',
       rank: 76,
@@ -2841,7 +3790,7 @@ export function buildSyntheticRegionalVectorMapDataset(
     },
     {
       id: 3010,
-      layerId: 'transport_primary',
+      layerId: 'water_overview',
       kind: 'waterway_canal',
       name: 'Twentekanaal Zijtak Almelo (Synthetic)',
       rank: 72,
@@ -2849,6 +3798,18 @@ export function buildSyntheticRegionalVectorMapDataset(
         [6.71, 52.245],
         [6.67, 52.295],
         [6.64, 52.345],
+      ],
+    },
+    {
+      id: 3011,
+      layerId: 'water_regional',
+      kind: 'waterway_stream',
+      name: 'Bornse Beek (Synthetic)',
+      rank: 52,
+      lonLatPts: [
+        [6.76, 52.295],
+        [6.73, 52.312],
+        [6.69, 52.335],
       ],
     },
     // Secondary / tertiary regional connectors
@@ -3231,9 +4192,95 @@ export function buildSyntheticRegionalVectorMapDataset(
       geomType: 'LineString',
       coords: drivewayPts,
       anchorUtm: [baseUtm[0] - 48, baseUtm[1] - 13],
+      name: `${rc.name} Driveway (Synthetic)`,
       rank: 20,
       lengthMeters: computePolylineLengthMeters(drivewayPts),
       tags: { highway: 'service', service: 'driveway' },
+    });
+
+    // Synthetic TKT-050 neighbourhood & detail land/water features (`land_local`, `land_detail`, `water_detail`)
+    const lwBaseId = rc.baseId + 900;
+    const parkRing = makeUtmBoxRing(baseUtm[0] + 155, baseUtm[1] - 105, 20, 14);
+    featuresByLayer.land_local.push({
+      id: `osm:synthetic:${lwBaseId + 1}`,
+      osmType: 'synthetic',
+      osmId: lwBaseId + 1,
+      layerId: 'land_local',
+      kind: 'park',
+      geomType: 'Polygon',
+      coords: [parkRing],
+      anchorUtm: [baseUtm[0] + 155, baseUtm[1] - 105],
+      name: `${rc.name} Neighbourhood Park (Synthetic)`,
+      rank: 34,
+      areaSqMeters: computePolygonAreaSqMeters(parkRing),
+      tags: { leisure: 'park', surfaceGroup: 'ground_cover' },
+    });
+
+    const parkingRing = makeUtmBoxRing(baseUtm[0] - 155, baseUtm[1] - 92, 16, 10);
+    featuresByLayer.land_local.push({
+      id: `osm:synthetic:${lwBaseId + 2}`,
+      osmType: 'synthetic',
+      osmId: lwBaseId + 2,
+      layerId: 'land_local',
+      kind: 'parking',
+      geomType: 'Polygon',
+      coords: [parkingRing],
+      anchorUtm: [baseUtm[0] - 155, baseUtm[1] - 92],
+      name: `${rc.name} Surface Parking (Synthetic)`,
+      rank: 28,
+      areaSqMeters: computePolygonAreaSqMeters(parkingRing),
+      tags: { amenity: 'parking', surfaceGroup: 'paved_civic' },
+    });
+
+    const grassRing = makeUtmBoxRing(baseUtm[0] + 155, baseUtm[1] - 72, 7.5, 5.5);
+    featuresByLayer.land_detail.push({
+      id: `osm:synthetic:${lwBaseId + 3}`,
+      osmType: 'synthetic',
+      osmId: lwBaseId + 3,
+      layerId: 'land_detail',
+      kind: 'grass',
+      geomType: 'Polygon',
+      coords: [grassRing],
+      anchorUtm: [baseUtm[0] + 155, baseUtm[1] - 72],
+      rank: 22,
+      areaSqMeters: computePolygonAreaSqMeters(grassRing),
+      tags: { landuse: 'grass', surfaceGroup: 'ground_cover' },
+    });
+
+    const pondRing = makeUtmBoxRing(baseUtm[0] + 155, baseUtm[1] - 105, 8.5, 6.5);
+    featuresByLayer.water_detail.push({
+      id: `osm:synthetic:${lwBaseId + 4}`,
+      osmType: 'synthetic',
+      osmId: lwBaseId + 4,
+      layerId: 'water_detail',
+      kind: 'water_pond',
+      geomType: 'Polygon',
+      coords: [pondRing],
+      anchorUtm: [baseUtm[0] + 155, baseUtm[1] - 105],
+      name: `${rc.name} Park Pond (Synthetic)`,
+      rank: 36,
+      areaSqMeters: computePolygonAreaSqMeters(pondRing),
+      tags: { natural: 'water', water: 'pond', surfaceGroup: 'water_body' },
+    });
+
+    const ditchPts: [number, number][] = [
+      [baseUtm[0] + 195, baseUtm[1] - 140],
+      [baseUtm[0] + 240, baseUtm[1] - 95],
+      [baseUtm[0] + 275, baseUtm[1] - 60],
+    ];
+    featuresByLayer.water_detail.push({
+      id: `osm:synthetic:${lwBaseId + 5}`,
+      osmType: 'synthetic',
+      osmId: lwBaseId + 5,
+      layerId: 'water_detail',
+      kind: 'waterway_ditch',
+      geomType: 'LineString',
+      coords: ditchPts,
+      anchorUtm: ditchPts[1],
+      name: `${rc.name} Drainage Ditch (Synthetic)`,
+      rank: 20,
+      lengthMeters: computePolylineLengthMeters(ditchPts),
+      tags: { waterway: 'ditch', surfaceGroup: 'waterway_surface' },
     });
   }
 

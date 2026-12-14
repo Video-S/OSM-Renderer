@@ -5,6 +5,7 @@ import RegularShape from 'ol/style/RegularShape.js';
 import Stroke from 'ol/style/Stroke.js';
 import Style from 'ol/style/Style.js';
 import Text from 'ol/style/Text.js';
+import { RVMAP_WATER_LOCAL_STYLE_MIN_AREA_SQM } from './RegionalVectorMapContract';
 
 const SANS_FONT = '"Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
 const MONO_FONT = '"JetBrains Mono", ui-monospace, monospace';
@@ -31,40 +32,129 @@ const EXTRACT_BOUNDARY_STYLE = new Style({
   }),
 });
 
-const LAND_STYLES: Record<string, Style> = {
-  water_body: new Style({
-    fill: new Fill({ color: '#11334d' }),
-    stroke: new Stroke({ color: '#1d567f', width: 1 }),
-  }),
-  forest: new Style({
-    fill: new Fill({ color: '#13271f' }),
-    stroke: new Stroke({ color: '#1d3b2e', width: 0.75 }),
-  }),
-  heath_wetland: new Style({
-    fill: new Fill({ color: '#1b2622' }),
-    stroke: new Stroke({ color: '#2b3b34', width: 0.75 }),
-  }),
-  built_up: new Style({
-    fill: new Fill({ color: '#192231' }),
-    stroke: new Stroke({ color: '#263347', width: 0.75 }),
-  }),
-  industrial_zone: new Style({
-    fill: new Fill({ color: '#242033' }),
-    stroke: new Stroke({ color: '#3f3759', width: 1 }),
-  }),
-  commercial_zone: new Style({
-    fill: new Fill({ color: '#222836' }),
-    stroke: new Stroke({ color: '#374157', width: 0.85 }),
-  }),
-  military_zone: new Style({
-    fill: new Fill({ color: '#2c2023' }),
-    stroke: new Stroke({ color: '#6b3a3e', width: 1, lineDash: [4, 4] }),
-  }),
+/**
+ * Coherent dark-cartographic palette for Regional 2D land-use, physical ground cover,
+ * paved civic/parking areas, and legacy `v1.2–v1.4` water polygons.
+ *
+ * Intra-layer `zIndex` guarantees deterministic drawing order whenever polygons overlap
+ * within a single layer (e.g. a park or pitch inside a residential landuse polygon, or a
+ * surface parking lot inside a commercial zone):
+ *   1–5   Broad functional land-use backgrounds (`farmland`, `built_up`, `industrial_zone`, etc.)
+ *   10–18 Specific physical ground cover (`forest`, `orchard`, `meadow`, `grass`, `heath`, `scrub`,
+ *         `wetland`, `bare_ground`, `park`, `recreation`, `allotments`, `cemetery`, `garden`,
+ *         `pitch`, `playground`)
+ *   20–22 Paved civic/parking surfaces (`parking`, `civic_square`, `aeroway_paved`)
+ *   25    Legacy `water_body` / `water_pond` polygons inside `land_water_overview` (`v1.2–v1.4`)
+ */
+interface LandStyleSpec {
+  fill: string;
+  stroke?: string;
+  strokeWidth?: number;
+  lineDash?: number[];
+  zIndex: number;
+}
+
+const LAND_STYLE_SPECS: Record<string, LandStyleSpec> = {
+  // Broad functional land-use backgrounds (subtle low-contrast tints)
+  farmland: { fill: '#192118', stroke: '#222d20', strokeWidth: 0.65, zIndex: 1 },
+  built_up: { fill: '#17202e', stroke: '#233043', strokeWidth: 0.65, zIndex: 2 },
+  industrial_zone: { fill: '#221e30', stroke: '#3a3252', strokeWidth: 0.85, zIndex: 3 },
+  commercial_zone: { fill: '#202634', stroke: '#353f54', strokeWidth: 0.8, zIndex: 3 },
+  railway_land: { fill: '#1d212b', stroke: '#2d3342', strokeWidth: 0.7, zIndex: 3 },
+  civic_campus: { fill: '#1d2534', stroke: '#2f3d54', strokeWidth: 0.75, zIndex: 4 },
+  quarry: { fill: '#272420', stroke: '#3e3932', strokeWidth: 0.8, zIndex: 4 },
+  military_zone: {
+    fill: '#2a1e22',
+    stroke: '#68383d',
+    strokeWidth: 0.95,
+    lineDash: [4, 4],
+    zIndex: 5,
+  },
+
+  // Specific physical ground-cover surfaces
+  forest: { fill: '#132a1e', stroke: '#1d3e2c', strokeWidth: 0.7, zIndex: 10 },
+  orchard: { fill: '#172f21', stroke: '#244632', strokeWidth: 0.7, zIndex: 11 },
+  meadow: { fill: '#182d1e', stroke: '#233f2b', strokeWidth: 0.65, zIndex: 12 },
+  grass: { fill: '#1b3323', stroke: '#274832', strokeWidth: 0.6, zIndex: 12 },
+  heath: { fill: '#24212c', stroke: '#373244', strokeWidth: 0.7, zIndex: 12 },
+  heath_wetland: { fill: '#1b2622', stroke: '#2b3b34', strokeWidth: 0.75, zIndex: 12 },
+  scrub: { fill: '#1b2c22', stroke: '#294032', strokeWidth: 0.65, zIndex: 12 },
+  wetland: { fill: '#142a2e', stroke: '#234c54', strokeWidth: 0.75, zIndex: 13 },
+  bare_ground: { fill: '#2b2820', stroke: '#403b2f', strokeWidth: 0.7, zIndex: 13 },
+  park: { fill: '#163626', stroke: '#224f38', strokeWidth: 0.75, zIndex: 14 },
+  recreation: { fill: '#193426', stroke: '#264b38', strokeWidth: 0.7, zIndex: 14 },
+  allotments: { fill: '#1c3220', stroke: '#2c4a31', strokeWidth: 0.7, zIndex: 14 },
+  cemetery: { fill: '#182b25', stroke: '#27423a', strokeWidth: 0.7, zIndex: 14 },
+  garden: { fill: '#1d3827', stroke: '#2a4f38', strokeWidth: 0.6, zIndex: 16 },
+  pitch: { fill: '#1c402c', stroke: '#2e6246', strokeWidth: 0.75, zIndex: 18 },
+  playground: { fill: '#25392a', stroke: '#3d5c44', strokeWidth: 0.75, zIndex: 18 },
+
+  // Paved civic / parking surfaces (sit above land-use & ground cover, below roads & buildings)
+  parking: { fill: '#242c3a', stroke: '#39465a', strokeWidth: 0.7, zIndex: 20 },
+  civic_square: { fill: '#283140', stroke: '#414f64', strokeWidth: 0.75, zIndex: 22 },
+  aeroway_paved: { fill: '#27303e', stroke: '#3f4c61', strokeWidth: 0.85, zIndex: 22 },
+
+  // Legacy v1.2–v1.4 water polygons rendered inside `land_water_overview`
+  water_body: { fill: '#113754', stroke: '#24648f', strokeWidth: 1.0, zIndex: 25 },
+  water_pond: { fill: '#113754', stroke: '#24648f', strokeWidth: 0.9, zIndex: 25 },
 };
+
+const LAND_FILL_ONLY_STYLES: Record<string, Style> = {};
+const LAND_STROKED_STYLES: Record<string, Style> = {};
+
+for (const [kind, spec] of Object.entries(LAND_STYLE_SPECS)) {
+  LAND_FILL_ONLY_STYLES[kind] = new Style({
+    fill: new Fill({ color: spec.fill }),
+    zIndex: spec.zIndex,
+  });
+  LAND_STROKED_STYLES[kind] = new Style({
+    fill: new Fill({ color: spec.fill }),
+    ...(spec.stroke
+      ? {
+          stroke: new Stroke({
+            color: spec.stroke,
+            width: spec.strokeWidth ?? 0.7,
+            ...(spec.lineDash ? { lineDash: spec.lineDash } : {}),
+          }),
+        }
+      : {}),
+    zIndex: spec.zIndex,
+  });
+}
 
 const DEFAULT_LAND_STYLE = new Style({
   fill: new Fill({ color: '#1a2332' }),
   stroke: new Stroke({ color: '#2a364a', width: 0.75 }),
+  zIndex: 2,
+});
+
+const DEFAULT_LAND_FILL_ONLY_STYLE = new Style({
+  fill: new Fill({ color: '#1a2332' }),
+  zIndex: 2,
+});
+
+const WATER_BODY_STYLE = new Style({
+  fill: new Fill({ color: '#113754' }),
+  stroke: new Stroke({ color: '#24648f', width: 0.95 }),
+  zIndex: 25,
+});
+
+const WATER_BODY_INTERMITTENT_STYLE = new Style({
+  fill: new Fill({ color: 'rgba(17, 55, 84, 0.54)' }),
+  stroke: new Stroke({ color: '#3b82b0', width: 0.95, lineDash: [5, 4] }),
+  zIndex: 25,
+});
+
+const WATER_POND_STYLE = new Style({
+  fill: new Fill({ color: '#133c5b' }),
+  stroke: new Stroke({ color: '#276a96', width: 0.85 }),
+  zIndex: 26,
+});
+
+const WATER_POND_INTERMITTENT_STYLE = new Style({
+  fill: new Fill({ color: 'rgba(19, 60, 91, 0.52)' }),
+  stroke: new Stroke({ color: '#428ab8', width: 0.85, lineDash: [4, 3] }),
+  zIndex: 26,
 });
 
 /**
@@ -108,6 +198,7 @@ const DEFAULT_BUILDING_FILL_ONLY = BUILDING_FILL_ONLY_STYLES.building_general;
 const DEFAULT_BUILDING_STROKED = BUILDING_STROKED_STYLES.building_general;
 
 // Memoized style caches (zero per-frame style object allocation across steady-state panning)
+const waterStyleCache = new Map<string, Style>();
 const transportStyleCache = new Map<string, Style | Style[]>();
 const settlementStyleCache = new Map<string, Style>();
 const intelStyleCache = new Map<string, Style>();
@@ -116,6 +207,7 @@ const routeStyleCache = new Map<string, Style[]>();
 const unitStyleCache = new Map<string, Style>();
 
 export function clearRegionalStyleCaches(): void {
+  waterStyleCache.clear();
   transportStyleCache.clear();
   settlementStyleCache.clear();
   intelStyleCache.clear();
@@ -128,9 +220,123 @@ export function styleExtractBoundary(): Style {
   return EXTRACT_BOUNDARY_STYLE;
 }
 
-export function styleLandWaterFeature(feature: FeatureLike): Style {
+/**
+ * Coherent dark-cartographic styling for Regional 2D land-use, physical ground cover,
+ * and paved civic/parking polygons (`land_water_overview`, `land_regional`, `land_local`,
+ * `land_detail`). Above `8 m/px`, small local polygons render fill-only to avoid stroke
+ * muddying and save per-polygon Canvas2D stroke overhead.
+ */
+export function styleLandWaterFeature(feature: FeatureLike, resolution = 10): Style {
   const kind = String(feature.get('kind') ?? '');
-  return LAND_STYLES[kind] ?? DEFAULT_LAND_STYLE;
+  if (kind === 'water_body' || kind === 'water_pond') {
+    const isIntermittent = feature.get('intermittent') === 'yes';
+    if (kind === 'water_pond') {
+      return isIntermittent ? WATER_POND_INTERMITTENT_STYLE : WATER_POND_STYLE;
+    }
+    return isIntermittent ? WATER_BODY_INTERMITTENT_STYLE : WATER_BODY_STYLE;
+  }
+  const layerId = String(feature.get('layerId') ?? '');
+  if (
+    resolution > 8 &&
+    (layerId === 'land_local' || layerId === 'land_detail') &&
+    kind !== 'military_zone'
+  ) {
+    return LAND_FILL_ONLY_STYLES[kind] ?? DEFAULT_LAND_FILL_ONLY_STYLE;
+  }
+  return LAND_STROKED_STYLES[kind] ?? DEFAULT_LAND_STYLE;
+}
+
+/**
+ * Coherent dark-cartographic styling for Regional 2D water bodies and linear surface waterways
+ * (`water_overview`, `water_regional`, `water_detail`).
+ * - Tiny ponds (`< 100 m²` in `water_detail`) are hidden above `6 m/px` and revealed at close
+ *   neighbourhood zoom (`<= 6 m/px`) while remaining baked in the pack.
+ * - Intermittent / seasonal water bodies and waterways render with a distinct dashed/translucent
+ *   hydrological treatment.
+ */
+export function styleWaterFeature(
+  feature: FeatureLike,
+  resolution = 10
+): Style | undefined {
+  const kind = String(feature.get('kind') ?? 'water_body');
+  const isIntermittent = feature.get('intermittent') === 'yes';
+
+  if (kind === 'water_body' || kind === 'water_pond') {
+    const areaSqMeters = Number(feature.get('areaSqMeters') ?? 0);
+    if (
+      kind === 'water_pond' &&
+      areaSqMeters > 0 &&
+      areaSqMeters < RVMAP_WATER_LOCAL_STYLE_MIN_AREA_SQM &&
+      resolution > 6
+    ) {
+      return undefined;
+    }
+    if (kind === 'water_pond') {
+      return isIntermittent ? WATER_POND_INTERMITTENT_STYLE : WATER_POND_STYLE;
+    }
+    return isIntermittent ? WATER_BODY_INTERMITTENT_STYLE : WATER_BODY_STYLE;
+  }
+
+  // Linear surface waterways (`waterway_river`, `waterway_canal`, `waterway_stream`, `waterway_ditch`, `waterway_drain`)
+  const zoomBucket =
+    resolution > 45 ? 0 : resolution > 18 ? 1 : resolution > 7 ? 2 : resolution > 2.5 ? 3 : 4;
+  const cacheKey = `${kind}:${zoomBucket}:${isIntermittent ? 1 : 0}`;
+  const cached = waterStyleCache.get(cacheKey);
+  if (cached) return cached;
+
+  const scale =
+    zoomBucket === 0
+      ? 0.85
+      : zoomBucket === 1
+        ? 1.0
+        : zoomBucket === 2
+          ? 1.25
+          : zoomBucket === 3
+            ? 1.5
+            : 1.85;
+
+  let color = '#2877ad';
+  let width = 1.4 * scale;
+  let zIndex = 28;
+  switch (kind) {
+    case 'waterway_river':
+      color = isIntermittent ? '#4390c4' : '#2a7db8';
+      width = 2.3 * scale;
+      zIndex = 29;
+      break;
+    case 'waterway_canal':
+      color = isIntermittent ? '#3f8bbd' : '#2573ac';
+      width = 2.1 * scale;
+      zIndex = 29;
+      break;
+    case 'waterway_stream':
+      color = isIntermittent ? '#4794c6' : '#2d80b8';
+      width = 1.3 * scale;
+      zIndex = 28;
+      break;
+    case 'waterway_ditch':
+      color = isIntermittent ? '#3f84b2' : '#266d9e';
+      width = 0.95 * scale;
+      zIndex = 27;
+      break;
+    case 'waterway_drain':
+      color = isIntermittent ? '#3a7ca8' : '#236491';
+      width = 0.88 * scale;
+      zIndex = 27;
+      break;
+    default:
+      break;
+  }
+
+  const style = new Style({
+    stroke: new Stroke({
+      color,
+      width,
+      ...(isIntermittent ? { lineDash: [5, 4], lineCap: 'butt' as CanvasLineCap } : { lineCap: 'round' as CanvasLineCap }),
+    }),
+    zIndex,
+  });
+  return setBoundedCache(waterStyleCache, cacheKey, style);
 }
 
 export function styleBuildingFootprintFeature(

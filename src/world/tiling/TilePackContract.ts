@@ -348,6 +348,13 @@ export function resolveMaterialSlotKeysFromMesh(
   }
   if (baseName.startsWith('Buildings_')) {
     const bucketKey = baseName.slice('Buildings_'.length);
+    if (bucketKey.includes('|')) {
+      const [base, roof, wall] = bucketKey.split('|');
+      const slots = resolveMaterialSlotKeysFromMesh(layer, 'Buildings_'+base);
+      if (roof) slots[0] = 'building:colour:roof:'+roof;
+      if (wall) slots[1] = 'building:colour:wall:'+wall;
+      return slots;
+    }
     if (bucketKey === 'default') {
       return ['building:roof:default', 'building:wall:default'];
     }

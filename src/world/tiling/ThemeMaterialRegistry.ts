@@ -518,6 +518,12 @@ export class ThemeMaterialRegistry {
       };
     }
 
+    if (slotKey.startsWith('building:colour:')) {
+      const [, , surface, color] = slotKey.split(':');
+      const finish = (t: typeof theme) => getBuildingFinish(t, surface === 'roof' ? 'roof' : 'wall');
+      const mat = new THREE.MeshStandardMaterial({color, ...finish(theme)});
+      return {slotKey, material:mat, applyTheme:t=>{ Object.assign(mat,finish(t)); }};
+    }
     if (slotKey === 'building:wall:default') {
       const mat = new THREE.MeshStandardMaterial({
         color: theme.buildingWallColor,

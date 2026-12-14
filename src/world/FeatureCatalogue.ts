@@ -1,3 +1,4 @@
+import { isPart, exclusion } from './BuildingVolumes';
 import {
   RawGeoJsonProperties,
   RoadClass,
@@ -336,8 +337,12 @@ function classifyGeoJsonFeatureInner(
   // ============================================================================
   // A. BUILDINGS & 3D ARCHITECTURAL STRUCTURES (Polygonal)
   // ============================================================================
+  const part = isPart(props);
+  if ((props.building || part) && exclusion(props)) {
+    return {category:'unsupported',primaryTag:'building:'+exclusion(props),cartoLabel:'Excluded building',isBridge,isTunnel,layer};
+  }
   if (
-    (props.building && props.building !== 'no') ||
+    part || (props.building && props.building !== 'no') ||
     (isPolygon &&
       (props.amenity === 'shelter' ||
         props.aeroway === 'terminal' ||
@@ -368,7 +373,7 @@ function classifyGeoJsonFeatureInner(
       };
     }
 
-    const bVal = props.building && props.building !== 'no' ? String(props.building).toLowerCase() : '';
+    const bVal = part ? String(props['building:part']).toLowerCase() : props.building && props.building !== 'no' ? String(props.building).toLowerCase() : '';
     const amenity = props.amenity ? String(props.amenity).toLowerCase() : '';
     const religion = props.religion ? String(props.religion).toLowerCase() : '';
     const historic = props.historic ? String(props.historic).toLowerCase() : '';
@@ -497,7 +502,7 @@ function classifyGeoJsonFeatureInner(
 
     return {
       category: 'building',
-      primaryTag,
+      primaryTag: part ? 'building:part='+bVal : primaryTag,
       cartoLabel,
       subtype: bVal || (amenity === 'shelter' ? 'roof' : '') || manMade || historic || aeroway || 'yes',
       buildingArchetype: archetype,

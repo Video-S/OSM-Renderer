@@ -578,7 +578,7 @@ export function verifyBakedTilePackAgainstIngested(params: {
     }
   }
 
-  const reference = buildSingleSceneReference(ingested, MAP_THEMES.tactical);
+  const reference = buildSingleSceneReference(ingested, MAP_THEMES.tactical, {clipBuildingMeshes:true});
   peakMemory = mergeProcessMemoryPeak(peakMemory, reference.memoryAfterBuild);
 
   const materialRegistry = new ThemeMaterialRegistry(MAP_THEMES.tactical, 1.0);
@@ -687,7 +687,7 @@ export function verifyBakedTilePackAgainstIngested(params: {
     };
 
     const tVal0 = performance.now();
-    const seamReport = validateTiledSeamContinuity({ reference, tiled: tiledResult });
+    const seamReport = validateTiledSeamContinuity({ reference, tiled: tiledResult, clippedBuildings:true });
     const seamValidationMs = Number((performance.now() - tVal0).toFixed(2));
     if (!seamReport.isValid) {
       failures.push(`SeamValidator failed with ${seamReport.defects.length} defect(s)`);

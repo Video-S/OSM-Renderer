@@ -1,6 +1,6 @@
 # TKT-050 — Regional Land and Water Coverage
 
-> **Status: `in_progress` (2026-12-14 — implemented and verified in Linux x64 sandbox; awaiting owner real-Twente v1.5.0 build, audit, and visual QA).** Do **not** close `TKT-050` until the owner builds `data/osm/regional-vector-map/twente-full-v15-tkt050.rvmap.sqlite`, runs the completeness audit, and accepts visual quality and interactive navigation on real Twente data.
+> **Closed on 2026-12-14.** Owner verification is recorded in section 6.
 
 ---
 
@@ -132,8 +132,29 @@ In addition to the exact verified OSM way/relation IDs and WGS84 coordinates aut
 - **API documentation:** `npm run docs:api` — **`0` errors**, `5` pre-existing unrelated TypeDoc warnings.
 - **Type check & build:** verified via `npm run lint` (`0` errors) and `npm run build` (`vite build` succeeded).
 
-### Open Owner Acceptance Gates (Keeping `TKT-050` `in_progress`)
+### Owner closure on 2026-12-14
 
-1. Owner builds `data/osm/regional-vector-map/twente-full-v15-tkt050.rvmap.sqlite` from canonical `overijssel-261114-8ae28196.sqlite` and records pack size, feature counts, and build time.
-2. Owner executes `scripts/audit-geographic-coverage.ts` producing `tkt050-twente-v15-audit.json` / `.md` confirming clean reconciliation across Sections `6b` (buildings), `6c` (transport), and `6d` (land & water) with `0` unexplained missing/extra features, `0` duplicates, and `0` chunk extent violations.
-3. Owner visually inspects representative Twente urban parks, agricultural areas, forests, water bodies, canals/streams/ditches/culverts, progressive zoom transitions, and interactive pan/zoom responsiveness on hardware.
+The owner accepted visual quality and perceived performance for `twente-full-v15-tkt050.rvmap.sqlite` and reported “It's really good. Performance is also still holding up. I think we might be able to continue.”
+
+| Metric | Verified result |
+|---|---:|
+| Regional schema | RVMAP1 v1.5.0 |
+| Total geographic features | 731,651 |
+| Buildings | 454,890 |
+| Eligible highway features | 127,466 |
+| Eligible land and water features | 147,949 |
+| Land features | 132,304 |
+| Water bodies | 8,214 |
+| Surface waterways | 7,431 |
+| Preserved land/water holes and islands | 5,915 |
+| Land/water simplification fallbacks | 1,175 |
+| Land/water topology rejections | 0 |
+| Unexplained completeness deltas | 0 across all three audited domains |
+| Chunk extent violations | 0 across all three audited domains |
+| Pack size | 32,870,400 bytes |
+| Targeted tests | 66 passed, 0 failed, 1 skipped |
+| Full regression suite | 585 passed, 9 pre-existing failures, 3 skipped |
+| Owner visual quality | Accepted |
+| Owner perceived performance | Accepted |
+
+The owner supplied these figures. The checkout contains no raw owner audit artifacts. No additional hardware cycle was required and measured performance parity has not been established.

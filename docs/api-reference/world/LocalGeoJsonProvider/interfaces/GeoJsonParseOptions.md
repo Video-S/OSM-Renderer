@@ -6,7 +6,7 @@
 
 # Interface: GeoJsonParseOptions
 
-Defined in: world/LocalGeoJsonProvider.ts:893
+Defined in: world/LocalGeoJsonProvider.ts:894
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/LocalGeoJsonProvider.ts:893
 
 > `optional` **coordinateTransformer?**: [`CoordinateTransformer`](../../WorldCoordinates/interfaces/CoordinateTransformer.md)
 
-Defined in: world/LocalGeoJsonProvider.ts:894
+Defined in: world/LocalGeoJsonProvider.ts:895
 
 ***
 
@@ -22,4 +22,4 @@ Defined in: world/LocalGeoJsonProvider.ts:894
 
 > `optional` **disableRegionClipping?**: `boolean`
 
-Defined in: world/LocalGeoJsonProvider.ts:895
+Defined in: world/LocalGeoJsonProvider.ts:896

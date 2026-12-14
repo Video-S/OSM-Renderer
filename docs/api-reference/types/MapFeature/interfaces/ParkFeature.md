@@ -6,7 +6,7 @@
 
 # Interface: ParkFeature
 
-Defined in: types/MapFeature.ts:370
+Defined in: types/MapFeature.ts:376
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:370
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:379
+Defined in: types/MapFeature.ts:385
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:379
 
 > `optional` **has3DFoliage?**: `boolean`
 
-Defined in: types/MapFeature.ts:377
+Defined in: types/MapFeature.ts:383
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:377
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:371
+Defined in: types/MapFeature.ts:377
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:371
 
 > `optional` **leafType?**: `"broadleaved"` \| `"needleleaved"` \| `"mixed"` \| `"leafless"`
 
-Defined in: types/MapFeature.ts:378
+Defined in: types/MapFeature.ts:384
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:378
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:374
+Defined in: types/MapFeature.ts:380
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:374
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:381
+Defined in: types/MapFeature.ts:387
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:381
 
 > **polygon**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:375
+Defined in: types/MapFeature.ts:381
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:375
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:380
+Defined in: types/MapFeature.ts:386
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:380
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:372
+Defined in: types/MapFeature.ts:378
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:372
 
 > **subtype**: `string`
 
-Defined in: types/MapFeature.ts:376
+Defined in: types/MapFeature.ts:382
 
 ***
 
@@ -94,4 +94,4 @@ Defined in: types/MapFeature.ts:376
 
 > **type**: `"park"`
 
-Defined in: types/MapFeature.ts:373
+Defined in: types/MapFeature.ts:379

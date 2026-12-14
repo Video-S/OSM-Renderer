@@ -1,3 +1,4 @@
+import { dimensions, resolveBuildings, isPart } from './BuildingVolumes';
 import * as THREE from 'three';
 import polygonClipping from 'polygon-clipping';
 import {
@@ -1222,7 +1223,7 @@ export class LocalGeoJsonProvider implements MapDataProvider {
 
     const tBoundsAndScanEnd = performance.now();
 
-    const buildings: BuildingFeature[] = [];
+    let buildings: BuildingFeature[] = [];
     const roads: RoadFeature[] = [];
     const topologyRoadParts: UnchainedRoadPart[] = [];
     const railways: RailwayFeature[] = [];
@@ -1747,50 +1748,24 @@ export class LocalGeoJsonProvider implements MapDataProvider {
           continue;
         }
 
-        const rings: [number, number][][][] = [];
-        let wasFeatureClipped = false;
-        for (const rr of validRawRings) {
-          if (shouldClipToRegion) {
-            const clipped = clipPolygonRingsToBox(
-              rr,
-              -clipExtent,
-              -clipExtent,
-              clipExtent,
-              clipExtent
-            );
-            if (clipped.wasClipped) wasFeatureClipped = true;
-            rings.push(...clipped.polygons);
-          } else {
-            rings.push(rr);
-          }
-        }
-
-        if (shouldClipToRegion && rings.length === 0) {
-          recordClipped(id, true);
-          continue;
-        }
-        if (wasFeatureClipped) {
-          recordClipped(id, false);
-        }
-
-        const height = this.parseHeight(props);
-        const minHeight = this.parseMinHeight(props);
-        const levels = this.parseLevels(props);
-
+        const rings = validRawRings;
         let addedAny = false;
         for (let partIdx = 0; partIdx < rings.length; partIdx++) {
           const ring = rings[partIdx];
           if (ring.length > 0 && ring[0].length >= 3 && computeRingArea2D(ring[0]) >= 0.05) {
+            const measurement = dimensions(props, ring[0], this.defaultHeight(props), this.levelHeightMeters);
+            if (!measurement) {
+              lastRejectionReason = 'contradictory_building_interval';
+              continue;
+            }
             buildings.push({
               id: `${id}-${partIdx}`,
               sourceFeatureId: id,
               type: 'building',
               name: props.name,
               footprint: ring,
-              height: Math.max(height, 2.5),
-              minHeight,
-              levels,
-              buildingType: String(props.building || classification.subtype || 'yes'),
+              ...measurement,
+              buildingType: String(isPart(props) ? props['building:part'] : props.building || classification.subtype || 'yes'),
               buildingArchetype: classification.buildingArchetype,
               isRoofOnly: classification.isRoofOnly,
               amenity: props.amenity ? String(props.amenity) : undefined,
@@ -1809,7 +1784,7 @@ export class LocalGeoJsonProvider implements MapDataProvider {
           diagnostics.totalFeaturesParsed++;
           recordCartoSubtype(classification.cartoLabel);
         } else {
-          recordRejected('degenerate_building_ring (< 3 points)', id);
+          recordRejected(lastRejectionReason, id);
         }
         continue;
       }
@@ -2326,6 +2301,16 @@ export class LocalGeoJsonProvider implements MapDataProvider {
       }
     };
 
+    buildings = resolveBuildings(buildings);
+    if (shouldClipToRegion) {
+      buildings = buildings.flatMap(b => {
+        const {polygons, wasClipped} = clipPolygonRingsToBox(b.footprint,-clipExtent,-clipExtent,clipExtent,clipExtent);
+        if (!wasClipped) return [b];
+        recordClipped(b.sourceFeatureId!, !polygons.length);
+        return polygons.map((footprint,i)=>({...b, footprint, id:i ? b.id+'-clip-'+i : b.id,
+          fullFootprint:b.footprint, liveClip:clipExtent}));
+      });
+    }
     for (const b of buildings) {
       for (const ring of b.footprint) {
         for (const pt of ring) updateBounds(pt[0], pt[1]);
@@ -2539,18 +2524,8 @@ export class LocalGeoJsonProvider implements MapDataProvider {
     return result;
   }
 
-  private parseHeight(props: RawGeoJsonProperties): number {
-    if (props.height) {
-      const parsed = parseFloat(String(props.height));
-      if (!isNaN(parsed) && parsed > 0) return parsed;
-    }
-
-    const levels = this.parseLevels(props);
-    if (levels) {
-      return levels * this.levelHeightMeters;
-    }
-
-    const bType = String(props.building || props.man_made || props.historic || props.aeroway || '').toLowerCase();
+  private defaultHeight(props: RawGeoJsonProperties): number {
+    const bType = String((isPart(props) && props['building:part']) || props.building || props.man_made || props.historic || props.aeroway || '').toLowerCase();
     switch (bType) {
       case 'cathedral':
       case 'church':
@@ -2618,28 +2593,6 @@ export class LocalGeoJsonProvider implements MapDataProvider {
       default:
         return this.defaultBuildingHeight;
     }
-  }
-
-  private parseMinHeight(props: RawGeoJsonProperties): number {
-    if (props.min_height) {
-      const parsed = parseFloat(String(props.min_height));
-      if (!isNaN(parsed) && parsed >= 0) return parsed;
-    }
-    if (props['building:min_level']) {
-      const minLevel = parseInt(String(props['building:min_level']), 10);
-      if (!isNaN(minLevel) && minLevel > 0) {
-        return minLevel * this.levelHeightMeters;
-      }
-    }
-    return 0;
-  }
-
-  private parseLevels(props: RawGeoJsonProperties): number | undefined {
-    if (props['building:levels']) {
-      const parsed = parseInt(String(props['building:levels']), 10);
-      if (!isNaN(parsed) && parsed > 0) return parsed;
-    }
-    return undefined;
   }
 
   private getRoadWidth(

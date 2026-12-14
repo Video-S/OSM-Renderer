@@ -6,7 +6,7 @@
 
 # Interface: LanduseFeature
 
-Defined in: types/MapFeature.ts:384
+Defined in: types/MapFeature.ts:390
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:384
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:392
+Defined in: types/MapFeature.ts:398
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:392
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:385
+Defined in: types/MapFeature.ts:391
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:385
 
 > **landuseType**: [`LanduseType`](../type-aliases/LanduseType.md)
 
-Defined in: types/MapFeature.ts:390
+Defined in: types/MapFeature.ts:396
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:390
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:388
+Defined in: types/MapFeature.ts:394
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:388
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:394
+Defined in: types/MapFeature.ts:400
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:394
 
 > **polygon**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:389
+Defined in: types/MapFeature.ts:395
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:389
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:393
+Defined in: types/MapFeature.ts:399
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:393
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:386
+Defined in: types/MapFeature.ts:392
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:386
 
 > `optional` **subtype?**: `string`
 
-Defined in: types/MapFeature.ts:391
+Defined in: types/MapFeature.ts:397
 
 ***
 
@@ -86,4 +86,4 @@ Defined in: types/MapFeature.ts:391
 
 > **type**: `"landuse"`
 
-Defined in: types/MapFeature.ts:387
+Defined in: types/MapFeature.ts:393

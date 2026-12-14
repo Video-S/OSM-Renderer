@@ -6,7 +6,7 @@
 
 # Interface: WaterBodyFeature
 
-Defined in: types/MapFeature.ts:336
+Defined in: types/MapFeature.ts:342
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:336
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:347
+Defined in: types/MapFeature.ts:353
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:347
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:337
+Defined in: types/MapFeature.ts:343
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:337
 
 > `optional` **intermittent?**: `boolean`
 
-Defined in: types/MapFeature.ts:346
+Defined in: types/MapFeature.ts:352
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:346
 
 > `optional` **isBridge?**: `boolean`
 
-Defined in: types/MapFeature.ts:343
+Defined in: types/MapFeature.ts:349
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:343
 
 > `optional` **isTunnel?**: `boolean`
 
-Defined in: types/MapFeature.ts:344
+Defined in: types/MapFeature.ts:350
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:344
 
 > `optional` **layer?**: `number`
 
-Defined in: types/MapFeature.ts:345
+Defined in: types/MapFeature.ts:351
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:345
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:340
+Defined in: types/MapFeature.ts:346
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:340
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:349
+Defined in: types/MapFeature.ts:355
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:349
 
 > **polygon**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:341
+Defined in: types/MapFeature.ts:347
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:341
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:348
+Defined in: types/MapFeature.ts:354
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: types/MapFeature.ts:348
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:338
+Defined in: types/MapFeature.ts:344
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: types/MapFeature.ts:338
 
 > **type**: `"water"`
 
-Defined in: types/MapFeature.ts:339
+Defined in: types/MapFeature.ts:345
 
 ***
 
@@ -110,4 +110,4 @@ Defined in: types/MapFeature.ts:339
 
 > **waterType**: [`WaterBodyType`](../type-aliases/WaterBodyType.md)
 
-Defined in: types/MapFeature.ts:342
+Defined in: types/MapFeature.ts:348

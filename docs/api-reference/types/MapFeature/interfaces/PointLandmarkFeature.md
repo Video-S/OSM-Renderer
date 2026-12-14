@@ -6,7 +6,7 @@
 
 # Interface: PointLandmarkFeature
 
-Defined in: types/MapFeature.ts:418
+Defined in: types/MapFeature.ts:424
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:418
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:427
+Defined in: types/MapFeature.ts:433
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:427
 
 > **height**: `number`
 
-Defined in: types/MapFeature.ts:425
+Defined in: types/MapFeature.ts:431
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:425
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:419
+Defined in: types/MapFeature.ts:425
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:419
 
 > **landmarkType**: [`LandmarkType`](../type-aliases/LandmarkType.md)
 
-Defined in: types/MapFeature.ts:424
+Defined in: types/MapFeature.ts:430
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:424
 
 > `optional` **leafType?**: `"broadleaved"` \| `"needleleaved"` \| `"mixed"` \| `"leafless"`
 
-Defined in: types/MapFeature.ts:426
+Defined in: types/MapFeature.ts:432
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:426
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:422
+Defined in: types/MapFeature.ts:428
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:422
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:429
+Defined in: types/MapFeature.ts:435
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:429
 
 > **position**: \[`number`, `number`\]
 
-Defined in: types/MapFeature.ts:423
+Defined in: types/MapFeature.ts:429
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:423
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:428
+Defined in: types/MapFeature.ts:434
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:428
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:420
+Defined in: types/MapFeature.ts:426
 
 ***
 
@@ -94,4 +94,4 @@ Defined in: types/MapFeature.ts:420
 
 > **type**: `"landmark"`
 
-Defined in: types/MapFeature.ts:421
+Defined in: types/MapFeature.ts:427

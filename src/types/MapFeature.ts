@@ -275,6 +275,12 @@ export interface InspectableFeatureInfo {
 }
 
 export interface BuildingFeature {
+  roofPlan?: ReturnType<typeof import('../world/BuildingVolumes').dimensions>['roofPlan'];
+  parentId?: string;
+  association?: 'relation' | 'contained' | 'orphan' | 'ambiguous';
+  incomplete?: boolean;
+  liveClip?: number;
+  fullFootprint?: [number, number][][];
   id: string;
   sourceFeatureId?: string;
   type: 'building';

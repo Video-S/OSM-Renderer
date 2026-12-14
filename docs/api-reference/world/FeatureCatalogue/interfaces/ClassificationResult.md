@@ -6,7 +6,7 @@
 
 # Interface: ClassificationResult
 
-Defined in: world/FeatureCatalogue.ts:33
+Defined in: world/FeatureCatalogue.ts:34
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/FeatureCatalogue.ts:33
 
 > `optional` **buildingArchetype?**: `"residential"` \| `"commercial"` \| `"industrial"` \| `"civic"` \| `"religious"` \| `"transit"` \| `"historic"`
 
-Defined in: world/FeatureCatalogue.ts:42
+Defined in: world/FeatureCatalogue.ts:43
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/FeatureCatalogue.ts:42
 
 > **cartoLabel**: `string`
 
-Defined in: world/FeatureCatalogue.ts:36
+Defined in: world/FeatureCatalogue.ts:37
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: world/FeatureCatalogue.ts:36
 
 > **category**: [`ClassifiedCategory`](../type-aliases/ClassifiedCategory.md)
 
-Defined in: world/FeatureCatalogue.ts:34
+Defined in: world/FeatureCatalogue.ts:35
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: world/FeatureCatalogue.ts:34
 
 > `optional` **defaultHeight?**: `number`
 
-Defined in: world/FeatureCatalogue.ts:39
+Defined in: world/FeatureCatalogue.ts:40
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: world/FeatureCatalogue.ts:39
 
 > `optional` **defaultWidth?**: `number`
 
-Defined in: world/FeatureCatalogue.ts:38
+Defined in: world/FeatureCatalogue.ts:39
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: world/FeatureCatalogue.ts:38
 
 > `optional` **has3DFoliage?**: `boolean`
 
-Defined in: world/FeatureCatalogue.ts:40
+Defined in: world/FeatureCatalogue.ts:41
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: world/FeatureCatalogue.ts:40
 
 > **isBridge**: `boolean`
 
-Defined in: world/FeatureCatalogue.ts:44
+Defined in: world/FeatureCatalogue.ts:45
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: world/FeatureCatalogue.ts:44
 
 > `optional` **isRoofOnly?**: `boolean`
 
-Defined in: world/FeatureCatalogue.ts:43
+Defined in: world/FeatureCatalogue.ts:44
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: world/FeatureCatalogue.ts:43
 
 > **isTunnel**: `boolean`
 
-Defined in: world/FeatureCatalogue.ts:45
+Defined in: world/FeatureCatalogue.ts:46
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: world/FeatureCatalogue.ts:45
 
 > **layer**: `number`
 
-Defined in: world/FeatureCatalogue.ts:46
+Defined in: world/FeatureCatalogue.ts:47
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: world/FeatureCatalogue.ts:46
 
 > `optional` **leafType?**: `"broadleaved"` \| `"needleleaved"` \| `"mixed"` \| `"leafless"`
 
-Defined in: world/FeatureCatalogue.ts:41
+Defined in: world/FeatureCatalogue.ts:42
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: world/FeatureCatalogue.ts:41
 
 > `optional` **placementClassification?**: [`InfrastructurePlacementClassification`](../../../types/MapFeature/interfaces/InfrastructurePlacementClassification.md)
 
-Defined in: world/FeatureCatalogue.ts:47
+Defined in: world/FeatureCatalogue.ts:48
 
 ***
 
@@ -110,7 +110,7 @@ Defined in: world/FeatureCatalogue.ts:47
 
 > **primaryTag**: `string`
 
-Defined in: world/FeatureCatalogue.ts:35
+Defined in: world/FeatureCatalogue.ts:36
 
 ***
 
@@ -118,4 +118,4 @@ Defined in: world/FeatureCatalogue.ts:35
 
 > `optional` **subtype?**: `string`
 
-Defined in: world/FeatureCatalogue.ts:37
+Defined in: world/FeatureCatalogue.ts:38

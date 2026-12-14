@@ -6,7 +6,7 @@
 
 # Interface: FaceFeatureRange
 
-Defined in: world/GeometryBuilder.ts:218
+Defined in: world/GeometryBuilder.ts:221
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/GeometryBuilder.ts:218
 
 > **endFace**: `number`
 
-Defined in: world/GeometryBuilder.ts:220
+Defined in: world/GeometryBuilder.ts:223
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/GeometryBuilder.ts:220
 
 > **info**: [`InspectableFeatureInfo`](../../../types/MapFeature/interfaces/InspectableFeatureInfo.md)
 
-Defined in: world/GeometryBuilder.ts:221
+Defined in: world/GeometryBuilder.ts:224
 
 ***
 
@@ -30,4 +30,4 @@ Defined in: world/GeometryBuilder.ts:221
 
 > **startFace**: `number`
 
-Defined in: world/GeometryBuilder.ts:219
+Defined in: world/GeometryBuilder.ts:222

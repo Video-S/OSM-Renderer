@@ -8,4 +8,4 @@
 
 > `const` **SUPPORTED\_AERIALWAYS**: `Record`\<`string`, \{ `defaultWidth`: `number`; `label`: `string`; \}\>
 
-Defined in: world/FeatureCatalogue.ts:67
+Defined in: world/FeatureCatalogue.ts:68

@@ -533,21 +533,35 @@ function evalBoundaryEdgeY(edge: SeamBoundaryEdge2D, s: number): number {
   return edge.y0 + t * (edge.y1 - edge.y0);
 }
 
-function extractBuildingStatsFromScene(scene: BuiltSceneGeometry): Map<string, number> {
+function accumulateArea(mesh: THREE.Mesh, start: number, end: number) {
+  const pos = mesh.geometry.getAttribute('position');
+  const index = mesh.geometry.getIndex();
+  const tri = new THREE.Triangle();
+  let area = 0;
+  for (let i=start*3;i<end*3;i+=3) {
+    tri.a.fromBufferAttribute(pos,index?.getX(i) ?? i);
+    tri.b.fromBufferAttribute(pos,index?.getX(i+1) ?? i+1);
+    tri.c.fromBufferAttribute(pos,index?.getX(i+2) ?? i+2);
+    area += tri.getArea();
+  }
+  return area;
+}
+
+function extractBuildingStatsFromScene(scene: BuiltSceneGeometry, area = false): Map<string, number> {
   const trisByBuildingId = new Map<string, number>();
   for (const mesh of collectGroupMeshes(scene.buildingsGroup)) {
     const faceRanges = mesh.userData?.faceRanges as FaceFeatureRange[] | undefined;
     if (faceRanges && faceRanges.length > 0) {
       for (const r of faceRanges) {
         const key = r.info.id;
-        const count = r.endFace - r.startFace;
+        const count = area ? accumulateArea(mesh,r.startFace,r.endFace) : r.endFace - r.startFace;
         trisByBuildingId.set(key, (trisByBuildingId.get(key) ?? 0) + count);
       }
     } else if (mesh.userData?.id) {
       const idx = mesh.geometry.getIndex();
       const pos = mesh.geometry.getAttribute('position');
       const count = idx ? Math.floor(idx.count / 3) : pos ? Math.floor(pos.count / 3) : 0;
-      trisByBuildingId.set(mesh.userData.id, count);
+      trisByBuildingId.set(mesh.userData.id, area ? accumulateArea(mesh,0,count) : count);
     }
   }
   return trisByBuildingId;
@@ -595,6 +609,7 @@ function collectSourceFeatureIdsFromScene(scene: BuiltSceneGeometry): Set<string
  * across all rendered infrastructure, surface cover, buildings, foliage, and OSM provenance.
  */
 export function validateTiledSeamContinuity(params: {
+  clippedBuildings?: boolean;
   reference: SingleSceneReferenceResult;
   tiled: TiledStudyBuildResult;
   areaToleranceM2?: number;
@@ -1010,17 +1025,22 @@ export function validateTiledSeamContinuity(params: {
     });
   }
 
-  // 5. Discrete building 1:1 parity & non-splitting check
-  const refBuildings = extractBuildingStatsFromScene(reference.scene);
+  // Whole-owner studies conserve triangle counts. Clipped bakes conserve 3D surface area.
+  const refBuildings = extractBuildingStatsFromScene(reference.scene,params.clippedBuildings);
   const tiledBuildingsSeen = new Map<string, { tileId: string; tris: number }>();
   const duplicatedAcrossTiles: string[] = [];
   const triangleMismatches: Array<{ sourceFeatureId: string; refTris: number; tiledTris: number }> = [];
   let tiledTotalEmitted = 0;
 
   for (const entry of tiled.tiles) {
-    const bMap = extractBuildingStatsFromScene(entry.scene);
+    const bMap = extractBuildingStatsFromScene(entry.scene,params.clippedBuildings);
     for (const [bid, tris] of bMap.entries()) {
       tiledTotalEmitted++;
+      if (params.clippedBuildings) {
+        const previous = tiledBuildingsSeen.get(bid)?.tris ?? 0;
+        tiledBuildingsSeen.set(bid,{tileId:entry.tile.id,tris:previous+tris});
+        continue;
+      }
       if (tiledBuildingsSeen.has(bid)) {
         duplicatedAcrossTiles.push(bid);
         defects.push({
@@ -1044,6 +1064,16 @@ export function validateTiledSeamContinuity(params: {
     }
   }
 
+  if (params.clippedBuildings) {
+    for (const [id,entry] of tiledBuildingsSeen) {
+      const expected = refBuildings.get(id);
+      if (expected === undefined || !Number.isFinite(entry.tris) ||
+          Math.abs(entry.tris-expected)>Math.max(.01,expected*1e-5)) {
+        defects.push({category:'building_parity_or_split',tileAId:entry.tileId,
+          detail:'Building '+id+' surface area differs: '+entry.tris+' vs '+expected+' m²'});
+      }
+    }
+  }
   const missingFromTiles: string[] = [];
   for (const bid of refBuildings.keys()) {
     if (!tiledBuildingsSeen.has(bid)) {

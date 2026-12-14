@@ -125,6 +125,8 @@ Geofabrik PBF (overijssel-261114.osm.pbf, 114,506,422 B, SHA-256 8ae281964831675
 
 ---
 
+> Update, 2026-12-14. F-06 and F-07 describe the historical Local 3D assets. See the [TKT-051 candidate](./tkt051-local-3d-building-correctness-and-coverage.md) for the new implementation. The parking row reflects accepted TKT-050 coverage.
+
 ## 4. Empirical Geographic Coverage Matrix (Overijssel Source + Twente Baseline Packs)
 
 **Coverage states:** `supported`, `partially_supported`, `unsupported`, `incorrect`, `intentionally_excluded`, `unverified`.
@@ -145,7 +147,7 @@ Geofabrik PBF (overijssel-261114.osm.pbf, 114,506,422 B, SHA-256 8ae281964831675
 | **Building entrances & doors** | `1,937` | `1,937` | `supported` | `supported` | `unsupported` | `unsupported` | `unsupported` | `intentionally_excluded` | `FeatureCatalogue` unrecognized key (`F-08`, `F-09`) |
 | **Waterways & water bodies** | `42,260` | unmeasured | `supported` | `supported` | `partially_supported` | `supported` | `partially_supported` | `partially_supported` | Regional small water & ditches / linear relations |
 | **Land use, parks, forests & natural areas** | `421,436` | unmeasured | `supported` | `supported` | `partially_supported` | `partially_supported` | `partially_supported` | `partially_supported` | Regional overview min-area / semantic traversability unmodeled |
-| **Parking lots, service areas & civic yards** | `65,735` | unmeasured | `supported` | `supported` | `partially_supported` | `partially_supported` | `partially_supported` | `intentionally_excluded` | Semantic lot-to-road connectivity / parking nodes |
+| **Parking lots, service areas & civic yards** | `65,735` | unmeasured | `supported` | `supported` | `partially_supported` | `partially_supported` | `partially_supported` | `partially_supported` (eligible surface parking since v1.5.0) | Semantic lot-to-road connectivity / parking nodes |
 | **Turn restrictions, crossings & traffic control** | `5,832` | `5,832` | `supported` | `supported` | `partially_supported` | `unsupported` | `unsupported` | `intentionally_excluded` | `osmtogeojson` drops `type=restriction` (`F-08`) |
 | **Street furniture, trees, landmarks & POIs** | `83,810` | unmeasured | `supported` | `supported` | `partially_supported` | `partially_supported` | `partially_supported` | `partially_supported` | `FeatureCatalogue` POI filter |
 | **Power, telecom & utility infrastructure** | `10,910` | unmeasured | `supported` | `supported` | `partially_supported` | `unsupported` | `unsupported` | `unsupported` | `FeatureCatalogue` & `RegionalVectorMapBuilder` |
@@ -213,8 +215,8 @@ All 10 World Builder geographic information domains are preserved verbatim in th
 | **F-03** | `high` | `runtime_defect` | `5,029` Overijssel / `1,954` Twente `buildings_detail` chunk-boundary straddlers (candidates) | **Authorized in `TKT-048`** |
 | **F-04** | `medium` | `builder_defect` | `252` holed Twente buildings (`364` holes), `1,470` small holes omitted | **Authorized in `TKT-048`** |
 | **F-05** | `low` | `deliberate_policy` | `437,830 / 454,892` Twente buildings `< 400 m²` (`<= 6 m/px`) | **Preserved unchanged in `TKT-048`** |
-| **F-06** | `medium` | `pipeline_gap` | `537` `building:part` ways + `42` `type=building` relations | Deferred (future ticket) |
-| **F-07** | `medium` | `builder_defect` | `2` non-physical building ways in Overijssel | Deferred (future ticket) |
+| **F-06** | `medium` | `pipeline_gap` | `537` `building:part` ways + `42` `type=building` relations | TKT-051 implementation pending owner verification |
+| **F-07** | `medium` | `builder_defect` | `2` non-physical building ways in Overijssel | TKT-051 implementation pending owner verification |
 | **F-08** | `high` | `pipeline_gap` | `1,833` entrances, `22,344` point barriers, `2,012` turn restrictions, `23,613` access tags | Deferred (World Builder semantic layer) |
 | **F-09** | `medium` | `pipeline_gap` | `654,320 / 735,126` unsupported elements collapsed as `untagged` | Deferred (future ticket) |
 | **F-10** | `medium` | `source_data_deficiency` | `0` unindexed ways, `1` unindexed relation, `1,016` unresolved border members | Deferred (World Builder ingestion policy) |

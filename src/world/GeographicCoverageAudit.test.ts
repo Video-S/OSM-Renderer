@@ -1,3 +1,4 @@
+import { LocalGeoJsonProvider } from "./LocalGeoJsonProvider";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -350,7 +351,7 @@ function buildComprehensiveSyntheticFixture(): {
     ],
   });
 
-  // 6. Non-physical demolished building (excluded by Regional 2D, incorrectly rendered by Local 3D!)
+  // 6. Demolished building excluded from physical geometry.
   const demoRefs = addRect(baseE + 270, baseN, 12, 10);
   ways.push({
     id: 5008,
@@ -506,6 +507,15 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
       onProgress: () => {},
     });
 
+    const source = new OverijsselOsmStore(sqlitePath);
+    try {
+      const small = source.queryRegion({centerLon:fixture.centerLonLat[0],centerLat:fixture.centerLonLat[1],radiusMeters:20});
+      const volumes = new LocalGeoJsonProvider().parseGeoJson(small.geojson).buildings;
+      const part = volumes.find(b=>b.sourceFeatureId==="way/5007");
+      assert.equal(part?.parentId,"way/5001");
+      assert.equal(part.osmTags._partRelations,"relation/6003");
+      assert.ok(!volumes.some(b=>b.sourceFeatureId==="way/5001"));
+    } finally {source.close()}
     // Build a real Regional 2D RVMAP1 pack from our synthetic SQLite store to empirically confirm
     // the RegionalVectorMapBuilder behaviors documented in our audit!
     const customConfig = {
@@ -718,7 +728,7 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     assert.ok(pl.coveredPassageCount >= 1, 'Covered passage counted via InfrastructurePlacementClassifier');
     assert.ok(pl.unknownOrConflictingCount >= 1, 'Conflicting bridge+tunnel counted via InfrastructurePlacementClassifier');
 
-    // FeatureCatalogue blind spot caught (entrance, building:part, seamark:type, advertising, etc.)
+    // FeatureCatalogue blind spot caught (entrance, seamark:type, advertising, etc.)
     assert.ok(
       idx.local3dCatalogueSimulation.unsupportedCollapsedAsUntaggedCount >= 4,
       'Audit catches tagged features collapsed to primaryTag="untagged" by FeatureCatalogue'
@@ -823,6 +833,13 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     assert.equal(report1.bakedLocalMosaic!.totalTiles, 1);
     assert.ok(report1.bakedLocalMosaic!.sampledFeatureInfosTotal > 0);
     assert.ok(report1.bakedLocalMosaic!.sampledFeaturesWithOsmTags > 0);
+    const volumesAudit = report1.bakedLocalMosaic!.buildingVolumes!;
+    assert.equal(volumesAudit.reconciled,true);
+    assert.ok(volumesAudit.fragments>0);
+    assert.equal(volumesAudit.unique.rawBuildingRelations,1);
+    assert.equal(volumesAudit.unique['excluded:absent'],1);
+    assert.equal(volumesAudit.counts.missingPartFragments??0,0);
+    assert.equal(volumesAudit.counts.missingOutlineFragments??0,0);
 
     // 8. Semantic & navigation assessment covers all 10 required domains, updated for v1.5.0 (no stale v1.2 claims)
     assert.equal(report1.semanticNavigationAssessment.length, 10);

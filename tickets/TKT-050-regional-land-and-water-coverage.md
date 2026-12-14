@@ -2,7 +2,7 @@
 id: TKT-050
 title: "Regional Land and Water Coverage"
 type: feature
-status: in_progress
+status: closed
 priority: high
 created: 2026-12-14
 updated: 2026-12-14
@@ -47,7 +47,7 @@ This ticket **must not**:
 - [x] **Source-to-output land & water completeness audit (`GeographicCoverageAudit.ts`, Section `6d`):**
   - Verifies `0` unexplained missing/extra land/water features, `0` duplicate land/water IDs, `0` chunk extent violations, explicit omission accounting, simplification fallback / topology rejection counts, and representative WGS84 inspection samples while preserving clean building (`6b`) and transport (`6c`) reconciliation.
 - [x] **Automated verification:** Deterministic regression tests covering all 14 TKT-050 scenarios plus legacy `v1.2.0`/`v1.3.0`/`v1.4.0` compatibility, full 65-file regression suite (`0` new regressions), `npm run docs:api`, `npm run lint`, and `npm run build`.
-- [ ] **Open owner acceptance gates:** Owner builds `data/osm/regional-vector-map/twente-full-v15-tkt050.rvmap.sqlite` via direct `npx tsx`, runs completeness audit (`tkt050-twente-v15-audit.json` / `.md`), and visually verifies representative Twente urban parks, agricultural areas, forests, water bodies, canals/streams/ditches/culverts, and smooth navigation on hardware.
+- [x] Owner confirmed the Twente v1.5.0 bake, completeness, visual quality and perceived performance on 2026-12-14.
 
 ## Related files and documentation
 
@@ -70,5 +70,4 @@ This ticket **must not**:
   - `npm run docs:api`: **`0` errors**, `5` pre-existing unrelated TypeDoc warnings.
   - `npm run lint`: **`0` errors**.
   - `npm run build`: succeeded.
-- **Unverified in sandbox / open owner acceptance gates:**
-  - Real-dataset Twente v1.5.0 pack build (`twente-full-v15-tkt050.rvmap.sqlite`), empirical `tkt050-twente-v15-audit.json` / `.md` run, and interactive hardware visual QA. Ticket remains **`in_progress`**.
+- Owner evidence and closure metrics appear in the [verification report](../docs/reports/tkt050-regional-land-and-water-coverage.md).

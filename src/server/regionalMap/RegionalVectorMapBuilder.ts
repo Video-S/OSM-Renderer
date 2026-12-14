@@ -1,3 +1,4 @@
+import { absentBuildings } from '../../world/BuildingLifecycle';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -553,15 +554,7 @@ function appendGradePlacementTags(
  * `yes`, `house`, `detached`, `terrace`, `apartments`, `shed`, `garage`, etc.)
  * is included unconditionally.
  */
-const NON_PHYSICAL_BUILDING_VALUES = new Set([
-  'no',
-  'demolished',
-  'razed',
-  'removed',
-  'destroyed',
-  'proposed',
-  'planned',
-]);
+const NON_PHYSICAL_BUILDING_VALUES = absentBuildings;
 
 const ARCHITECTURAL_MAN_MADE_BUILDINGS = new Set([
   'storage_tank',

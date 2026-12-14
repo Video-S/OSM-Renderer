@@ -470,3 +470,52 @@ test(
     }
   }
 );
+
+test('TKT-051 independent shard origins preserve pitched part identity, height, area and material', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'tkt051-'));
+  const anchor = createAlignedStudyGrid({name:'anchor',centerLonLat:[6.7935,52.2625],cols:2,rows:2,tileSizeMeters:1024});
+  const polygon = (id:string,size:number,tags:Record<string,string>) => ({
+    type:'Feature',id,properties:tags,geometry:{type:'Polygon',coordinates:[
+      [[-size,20],[size,20],[size,40],[-size,40],[-size,20]].map(([x,z])=>anchor.projection.toGeo(x,z))
+    ]}
+  });
+  const input = {type:'FeatureCollection',features:[
+    polygon('way/1',40,{building:'yes'}),
+    polygon('way/2',20,{'building:part':'yes',height:'12',min_height:'6','roof:shape':'gabled','roof:height':'3','roof:colour':'red'})
+  ]};
+  let area = 0;
+  try {
+    for (const x of [-512,512]) {
+      const grid = createAlignedStudyGrid({name:'shard',centerLonLat:anchor.projection.toGeo(x,512),cols:1,rows:1,tileSizeMeters:1024});
+      const ingested = ingestCanonicalStudyGeoJson(input,grid);
+      const outPath = path.join(tmp,x+'.sqlite');
+      const snapshotId='synthetic-051',sourceSha256='a'.repeat(64);
+      try {
+        bakeStudyRegionTilesToSqlite({ingested,outPath,snapshotId,sourceSha256,includeBvh:true,theme:MAP_THEMES.tactical});
+        const pack = new TilePackSqliteStore(outPath,{allowCustomSnapshot:true,expectedSnapshotId:snapshotId,expectedSourceSha256:sourceSha256});
+        try {
+          const tile = pack.getTileDecoded(0,grid.minTx,grid.minTy)!;
+          const infos = tile.featureInfos.filter(f=>f.category==='Building');
+          assert.deepEqual(infos.map(f=>f.sourceFeatureId),['way/2']);
+          assert.equal(infos[0].osmTags['_3d:parent'],'way/1');
+          assert.equal(infos[0].osmTags['_3d:roof'],'gabled');
+          const meshes = tile.meshes.filter(m=>m.layer==='buildings');
+          assert.equal(meshes.length,1);
+          const m=meshes[0];
+          assert.equal(m.materialSlotKeys[0],'building:colour:roof:red');
+          assert.ok(m.faceRanges.every(r=>tile.featureInfos[r.infoIdx].sourceFeatureId==='way/2'));
+          const y=m.positions.filter((_,i)=>i%3===1);
+          assert.equal(Math.max(...y),12);
+          assert.equal(Math.min(...y),6);
+          for(let i=0;i<(m.indices?.length??m.positions.length/3);i+=3){
+            const [a,b,c]=[0,1,2].map(j=>3*(m.indices?.[i+j]??(i+j)));
+            const p=m.positions;
+            const projected=(p[b+2]-p[a+2])*(p[c]-p[a])-(p[b]-p[a])*(p[c+2]-p[a+2]);
+            area+=Math.max(0,projected/2);
+          }
+        } finally {pack.close()}
+      } finally {disposeIngestedStudyRegionPlans(ingested)}
+    }
+    assert.ok(Math.abs(area-800)<.1,'projected roof area '+area);
+  } finally {fs.rmSync(tmp,{recursive:true,force:true})}
+});

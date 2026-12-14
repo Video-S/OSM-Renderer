@@ -1,3 +1,4 @@
+import { LocalBuildingAudit } from './LocalBuildingAudit';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -324,6 +325,7 @@ export interface BakedLocalMosaicAudit {
   totalVertices: number;
   totalCompressedBytes: number;
   totalRawBytes: number;
+  buildingVolumes?: ReturnType<LocalBuildingAudit['report']>;
   sampledTilesDecoded: number;
   sampledFeatureInfosTotal: number;
   sampledFeaturesByCategory: Record<string, number>;
@@ -2124,7 +2126,7 @@ function computePbfVsIndexDiscrepancies(
   const queryBBoxLimitations = [
     'OverijsselOsmStore.queryBBox() does not expand members of COLLECTION_ONLY_RELATION_TYPES (route, superroute, route_master, network, public_transport, tmc, tmc:area) except route=ferry, and skips boundary=administrative expansion.',
     'OverijsselOsmStore.queryBBox() caps member expansion at <= 500 for restriction/enforcement/site/bridge/tunnel/waterway/railway/associatedStreet and <= 150 for unknown relation types, with max nesting depth < 2.',
-    'osmtogeojson() drops non-geometry relations (type=restriction turn restrictions, type=building 3D relations, type=associatedStreet, type=enforcement) and suppresses incomplete multipolygons whose rings cannot be closed.',
+    'osmtogeojson() drops non-geometry relations (type=restriction turn restrictions, type=building containers after role transfer, type=associatedStreet, type=enforcement) and suppresses incomplete multipolygons whose rings cannot be closed.',
   ];
 
   if (!pbf || !idx) {
@@ -2226,6 +2228,7 @@ function auditLocalBakedMosaic(
   mosaicPath: string,
   options: {
     allowCustomSnapshot: boolean;
+    indexPath?: string;
     maxSampleTiles: number;
     onProgress: (msg: string) => void;
   }
@@ -2331,6 +2334,7 @@ function auditLocalBakedMosaic(
       .filter((_, idx) => idx % sampleStep === 0)
       .slice(0, options.maxSampleTiles);
 
+    const volumes = new LocalBuildingAudit();
     const sampledFeaturesByCategory: Record<string, number> = {};
     const sampledTagKeyCounts = new Map<string, number>();
     let sampledFeatureInfosTotal = 0;
@@ -2356,6 +2360,7 @@ function auditLocalBakedMosaic(
         for (const ref of refs) {
           const decoded = store.getTileDecoded(ref.lod, ref.tx, ref.ty);
           if (!decoded) continue;
+          volumes.observe(decoded);
           for (const fi of decoded.featureInfos) {
             sampledFeatureInfosTotal += 1;
             sampledFeaturesByCategory[fi.category] =
@@ -2384,7 +2389,11 @@ function auditLocalBakedMosaic(
     const isSubregionTwente =
       matchesCanonical && raw.config.cols * raw.config.rows <= 2500;
 
+    const reconcile = Boolean((matchesCanonical || options.allowCustomSnapshot) && options.indexPath && fs.existsSync(options.indexPath)
+      && selectedSampleRefs.length === nonEmptyTileRefs.length);
+    if (reconcile) volumes.reconcile(raw,options.indexPath);
     const audit: BakedLocalMosaicAudit = {
+      buildingVolumes: volumes.report(reconcile),
       mosaicPath: resolved,
       snapshotId: raw.snapshotId,
       sourceSha256: raw.sourceSha256,
@@ -5128,13 +5137,13 @@ function buildCoverageMatrix(params: {
           state: 'partially_supported',
           evidenceBasis: 'implementation_and_tests',
           rationale:
-            'Extrudes closed Polygon/MultiPolygon buildings with holes, height, min_height, levels, and roof-only archetypes. Known defect: accepts building=demolished|razed|proposed|planned as physical 3D buildings; ignores roof:shape pitched roofs.',
+            'Extrudes closed Polygon/MultiPolygon buildings with holes, height, min_height, levels, and roof-only archetypes. TKT-051 adds lifecycle filtering and pitched forms.',
         },
         local3dBaked: {
           state: localMosaic ? 'partially_supported' : 'unverified',
           evidenceBasis: bakedLocalBasis,
           rationale: localMosaic
-            ? `Uses same GeometryBuilder path baked into OSMTILE1 (${sampledLocal3dBuildingCount} sampled building featureInfos); inherits non-physical tag inclusion and ignores building:part.`
+            ? `Uses same GeometryBuilder path baked into OSMTILE1 (${sampledLocal3dBuildingCount} sampled building featureInfos); check buildingVolumes for TKT-051 provenance.`
             : 'No baked Local 3D mosaic supplied; shares live GeometryBuilder behavior plus tile-boundary clipping.',
         },
         regional2d: {
@@ -5176,22 +5185,22 @@ function buildCoverageMatrix(params: {
         indexed: {
           state: idx ? 'supported' : 'unverified',
           evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
-          rationale: 'Stored in ways/relations tables; type=building relations are dropped by osmtogeojson during OverijsselOsmStore.queryBBox().',
+          rationale: 'Stored in ways/relations tables; building roles are transferred before osmtogeojson.',
         },
         semanticPreservation: {
-          state: 'unsupported',
+          state: 'partially_supported',
           evidenceBasis: 'implementation_and_tests',
-          rationale: 'Dropped before LocalGeoJsonProvider (relations) and ignored by FeatureCatalogue (building:part ways collapsed into "untagged").',
+          rationale: 'TKT-051 retains outline, relation and part IDs on resolved members.',
         },
         local3dLive: {
-          state: 'unsupported',
+          state: 'partially_supported',
           evidenceBasis: 'implementation_and_tests',
-          rationale: 'FeatureCatalogue.ts has no match for building:part=*; collapsed to unsupported ("untagged").',
+          rationale: 'Local 3D groups eligible parts by explicit role or polygon containment.',
         },
         local3dBaked: {
-          state: 'unsupported',
+          state: 'partially_supported',
           evidenceBasis: bakedLocalBasis,
-          rationale: 'Excluded during bake via FeatureCatalogue.',
+          rationale: 'TKT-051 candidates clip completed volumes. Historical packs require rebaking.',
         },
         regional2d: {
           state: 'unsupported',
@@ -5199,7 +5208,7 @@ function buildCoverageMatrix(params: {
           rationale: 'RegionalVectorMapBuilder ignores building:part=* (incidentalWays) and rejects type=building relations (only type=multipolygon accepted).',
         },
       },
-      lossStage: 'osmtogeojson_and_feature_classification',
+      lossStage: 'ambiguous_or_incomplete_membership',
       semanticNavigationRelevance: 'medium',
       notes: 'Important when complex structures have overhang/passage clearances or no standalone building=* outline.',
     },
@@ -5228,17 +5237,15 @@ function buildCoverageMatrix(params: {
         semanticPreservation: {
           state: 'partially_supported',
           evidenceBasis: 'implementation_and_tests',
-          rationale: 'Distinguished by RegionalVectorMapBuilder (NON_PHYSICAL_BUILDING_VALUES) but NOT by FeatureCatalogue.',
+          rationale: 'Local 3D additionally excludes construction and underground-only volumes.',
         },
         local3dLive: {
-          state: 'incorrect',
-          evidenceBasis: 'implementation_and_tests',
-          rationale: 'FeatureCatalogue.ts line 340 checks only `props.building && props.building !== "no"`, extruding demolished/razed/proposed/planned buildings as solid 3D structures.',
+          state: 'intentionally_excluded', evidenceBasis: 'implementation_and_tests',
+          rationale: 'Lifecycle filter applied before volume generation.',
         },
         local3dBaked: {
-          state: localMosaic ? 'incorrect' : 'unverified',
-          evidenceBasis: bakedLocalBasis,
-          rationale: 'Inherits FeatureCatalogue defect when baking OSMTILE1 packs.',
+          state: 'unverified', evidenceBasis: bakedLocalBasis,
+          rationale: 'Requires candidate rebake and source comparison.',
         },
         regional2d: {
           state: 'intentionally_excluded',
@@ -5246,7 +5253,7 @@ function buildCoverageMatrix(params: {
           rationale: 'Explicitly excluded via NON_PHYSICAL_BUILDING_VALUES and counted in omittedCounts.nonPhysicalBuildingsOmitted.',
         },
       },
-      lossStage: 'local3d_feature_catalogue_missing_lifecycle_filter',
+      lossStage: 'historical_local3d_packs',
       semanticNavigationRelevance: 'high',
       notes: 'Demolished/proposed buildings rendered as solid obstacles corrupt both visual truth and future walkable/footprint semantics.',
     },
@@ -5718,9 +5725,9 @@ function buildCoverageMatrix(params: {
           rationale: 'Baked as landuse + road meshes in OSMTILE1.',
         },
         regional2d: {
-          state: 'intentionally_excluded',
+          state: isRegionalPackTkt050Verified ? 'partially_supported' : 'unverified',
           evidenceBasis: bakedRegionalBasis,
-          rationale: 'Service ways and parking lots are excluded as sub-regional detail.',
+          rationale: 'RVMAP1 v1.5 includes eligible surface parking polygons. Individual stalls and routing semantics remain excluded.',
         },
       },
       lossStage: 'semantic_lot_to_road_connectivity / parking_nodes',
@@ -6056,8 +6063,8 @@ function buildSemanticNavigationAssessment(
       mappedFacts:
         'Building footprints (closed ways + multipolygon outer/inner rings), building:part=*, height/levels, and entrance=*/door=* point nodes on building perimeters.',
       processingAssumptions: hasV13Buildings
-        ? 'Local 3D clamps building height >= 2.5 m (default 12 m / 3.2 m per level when unmapped), rejects self-intersecting rings, renders demolished/proposed buildings as solid, and discards all entrance=*/door=* and building:part=* elements. Regional 2D (v1.3.0+) simplifies footprints topology-safely (0.6 m / 1.5 m), retains courtyard holes >= 4 m², and deduplicates multipolygon outer ways, while omitting entrance/door nodes and building:part=*.'
-        : 'Local 3D clamps building height >= 2.5 m (default 12 m / 3.2 m per level when unmapped), rejects self-intersecting rings, renders demolished/proposed buildings as solid, and discards all entrance=*/door=* and building:part=* elements. Legacy Regional 2D (v1.2.0) simplifies footprints (0.6 m / 1.5 m), drops holes < 4 m², and duplicates multipolygon outer ways carrying building=*.',
+        ? 'TKT-051 interprets building parts and vertical intervals. Entrance nodes remain separate work. Regional 2D (v1.3.0+) simplifies footprints topology-safely (0.6 m / 1.5 m), retains courtyard holes >= 4 m², and deduplicates multipolygon outer ways, while omitting entrance/door nodes and building:part=*.'
+        : 'TKT-051 interprets building parts and vertical intervals. Entrance nodes remain separate work. Legacy Regional 2D (v1.2.0) simplifies footprints (0.6 m / 1.5 m), drops holes < 4 m², and duplicates multipolygon outer ways carrying building=*.',
       observedCounts: s
         ? {
             logicalBuildingsEstimate: idx!.rawVsLogicalCounts.logicalBuildingsTotalEstimate,
@@ -6524,7 +6531,7 @@ function buildFindingsRegister(params: {
     },
     {
       id: 'F-06',
-      title: 'building:part=* and type=building relations are unsupported across both Local 3D and Regional 2D',
+      title: 'Building parts and relations require Local 3D candidate verification',
       severity: 'medium',
       category: 'pipeline_gap',
       scopeType: 'feature_specific',
@@ -6544,20 +6551,20 @@ function buildFindingsRegister(params: {
         ...(bldg?.typeBuildingRelations.samples.slice(0, 2) ?? []),
       ],
       evidence:
-        'Neither FeatureCatalogue.ts nor RegionalVectorMapBuilder.ts handles `building:part=*` or `type=building` relations, and `osmtogeojson` drops `type=building` relations. Moreover, `building:part` is absent from `FeatureCatalogue.candidateKeys`, so Local 3D diagnostics silently lump it under "untagged".',
+        'TKT-051 preserves roles through conversion. Regional coverage is outline-based.',
       impact: {
-        local3d: 'Complex multi-part landmarks (churches, stations, campuses) lose vertical step-backs or appear missing if mapped solely as building:part.',
+        local3d: 'Incomplete or ambiguous groups need review.',
         regional2d: 'Missing parts where no enclosing building=* outline exists.',
         semantic: 'Loses 3D vertical volume breakdown and overhang clearances.',
         navigation: 'Low unless parts define covered passage clearances.',
       },
       recommendedSuccessorScope:
-        'Decide explicit policy for building:part (semantic model vs optional 3D extrusion) and remove candidateKeys blind spot.',
+        'Check candidate orphan counts and parent suppression.',
       remainingUncertainty: 'How many Overijssel building:part ways lack a parent building=* outline.',
     },
     {
       id: 'F-07',
-      title: 'Local 3D renders non-physical lifecycle buildings (demolished, razed, proposed, planned) as solid 3D buildings',
+      title: 'Historical Local 3D packs may contain non-physical buildings',
       severity: 'medium',
       category: 'builder_defect',
       scopeType: 'feature_specific',
@@ -6577,7 +6584,7 @@ function buildFindingsRegister(params: {
         ...(bldg?.nonPhysicalBuildingRelations.samples.slice(0, 2) ?? []),
       ],
       evidence:
-        'RegionalVectorMapBuilder excludes NON_PHYSICAL_BUILDING_VALUES (`no`, `demolished`, `razed`, `removed`, `destroyed`, `proposed`, `planned`), whereas FeatureCatalogue.ts checks only `props.building !== "no"`, causing Local 3D and Regional 2D to disagree on physical existence.',
+        'TKT-051 filters absent buildings before volume preparation. Legacy assets predate this change.',
       impact: {
         local3d: 'Ghost/demolished buildings extruded as solid obstacles.',
         regional2d: 'Correctly excluded.',
@@ -6585,7 +6592,7 @@ function buildFindingsRegister(params: {
         navigation: 'Blocks walkable space on demolished/proposed lots.',
       },
       recommendedSuccessorScope:
-        'Unify physical building lifecycle predicate between FeatureCatalogue and RegionalVectorMapBuilder.',
+        'Verify lifecycle exclusions on new candidate assets.',
       remainingUncertainty: 'Prevalence of building=ruins/construction policy preference.',
     },
     {
@@ -6638,7 +6645,7 @@ function buildFindingsRegister(params: {
       },
       representativeSamples: [],
       evidence:
-        'Unsupported features whose primary key is not in the 19-entry hardcoded `candidateKeys` array (e.g., `entrance`, `building:part`, `public_transport`, `addr:housenumber`, `route`, `restriction`, `sport`, `craft`, `healthcare`, `telecom`, `pipeline`, `traffic_sign`) are reported as `primaryTag: "untagged"` in `MapFeatureDiagnostics.skippedUnsupported`.',
+        'Unsupported features whose primary key is not in the 19-entry hardcoded `candidateKeys` array (e.g., `entrance`, `public_transport`, `addr:housenumber`, `route`, `restriction`, `sport`, `craft`, `healthcare`, `telecom`, `pipeline`, `traffic_sign`) are reported as `primaryTag: "untagged"` in `MapFeatureDiagnostics.skippedUnsupported`.',
       impact: {
         local3d: 'Masks genuine unsupported feature categories in live/baked diagnostics.',
         regional2d: 'None.',
@@ -6790,6 +6797,7 @@ export async function runGeographicCoverageAudit(
   const localMosaicResult = options.localMosaicPath
     ? auditLocalBakedMosaic(options.localMosaicPath, {
         allowCustomSnapshot: Boolean(options.allowCustomSnapshot),
+        indexPath: options.indexPath,
         maxSampleTiles: localMosaicMaxSampleTiles,
         onProgress,
       })
@@ -7059,6 +7067,14 @@ export function formatGeographicCoverageAuditMarkdown(
     lines.push(
       `- **Sampled decoded tiles:** ${m.sampledTilesDecoded} (${fmtNum(m.sampledFeatureInfosTotal)} featureInfos; with osmTags=${fmtNum(m.sampledFeaturesWithOsmTags)}, placementClassification=${fmtNum(m.sampledFeaturesWithPlacementClassification)})`
     );
+    if (m.buildingVolumes) {
+      const v = m.buildingVolumes;
+      lines.push('', '### Local 3D buildings', '',
+        `Decoded ${v.fragments} volume fragments. Source comparison ${v.reconciled ? 'ran for the full mosaic' : 'was unavailable or sampled'}.`,
+        '', '| Metric | Count |', '|---|---:|');
+      for (const [k,n] of Object.entries({...v.counts,...v.unique})) lines.push(`| ${k} | ${n} |`);
+      lines.push('', 'Query counts include surrounding context. See JSON samples for source IDs and missing tile fragments.', '');
+    }
     lines.push(`- **Scope caveat:** ${m.coverageNote}`);
     lines.push('');
   }

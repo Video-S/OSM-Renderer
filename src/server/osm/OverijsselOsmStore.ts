@@ -44,6 +44,7 @@ export interface OverijsselStoreOpenOptions {
 }
 
 export interface OverijsselBBoxQuery {
+  auditBuildingSource?: (id:string,tags:Record<string,string>)=>void;
   minLon: number;
   minLat: number;
   maxLon: number;
@@ -483,6 +484,28 @@ export class OverijsselOsmStore {
       padMaxLat,
       padMinLat
     ) as unknown as StoredWayRow[];
+    // A crossing outline can have all its parts outside this query. Follow
+    // the actual source envelopes, independent of the tile collar. Only add
+    // building candidates, leaving unrelated infrastructure outside the window.
+    const windows: number[][] = [];
+    for (const [table, index] of [['ways','way_rtree'],['relations','relation_rtree']]) {
+      const crossing = this.db.prepare(`SELECT r.* FROM ${index} r JOIN ${table} t ON t.id=r.id
+        WHERE r.min_lon<=? AND r.max_lon>=? AND r.min_lat<=? AND r.max_lat>=?
+        AND (r.max_lon>? OR r.min_lon<? OR r.max_lat>? OR r.min_lat<?)
+        AND t.tags_json LIKE '%"building%'`);
+      const box = [padMaxLon,padMinLon,padMaxLat,padMinLat];
+      for (const row of crossing.iterate(...box,...box)) {
+        windows.push([row.max_lon,row.min_lon,row.max_lat,row.min_lat].map(Number));
+      }
+    }
+    const seenWays = new Set(wayRows.map(w=>w.id));
+    for (const box of windows) {
+      for (const w of this.stmtWaysInBBox.all(...box) as unknown as StoredWayRow[]) {
+        if (seenWays.has(w.id) || !w.tags_json?.includes('"building')) continue;
+        seenWays.add(w.id);
+        wayRows.push(w);
+      }
+    }
     for (const row of wayRows) {
       const refs = JSON.parse(row.refs_json) as number[];
       const tags = row.tags_json ? (JSON.parse(row.tags_json) as Record<string, string>) : undefined;
@@ -502,6 +525,14 @@ export class OverijsselOsmStore {
       tags: Record<string, string> | null;
     }> = [];
 
+    const seenRels = new Set(relRows.map(r=>r.id));
+    for (const box of windows) {
+      for (const r of this.stmtRelsInBBox.all(...box) as unknown as StoredRelationRow[]) {
+        if (seenRels.has(r.id) || !r.tags_json?.includes('"building')) continue;
+        seenRels.add(r.id);
+        relRows.push(r);
+      }
+    }
     for (const row of relRows) {
       const members = JSON.parse(row.members_json) as StoredRelationMember[];
       const tags = row.tags_json ? (JSON.parse(row.tags_json) as Record<string, string>) : null;
@@ -518,7 +549,7 @@ export class OverijsselOsmStore {
     for (let depth = 0; depth < 2 && frontier.length > 0; depth++) {
       const missingRelIds: number[] = [];
       for (const rel of frontier) {
-        for (const m of rel.members) {
+        for (const m of rel.members ?? []) {
           if (m.type === 'way' && !waysMap.has(m.ref)) {
             missingWayIds.add(m.ref);
           } else if (m.type === 'node' && !nodesMap.has(m.ref)) {
@@ -623,7 +654,14 @@ export class OverijsselOsmStore {
     };
 
     const tConvert0 = performance.now();
-    const geojson: any = osmtogeojson(overpassPayload);
+    if (query.auditBuildingSource) {
+      for (const e of elements) {
+        if (e.type !== 'node' && (e.tags?.building || e.tags?.['building:part'] || e.tags?.type==='building')) {
+          query.auditBuildingSource(e.type+'/'+e.id,e.tags);
+        }
+      }
+    }
+    const geojson = convertBuildingMembers(overpassPayload);
     const osmtogeojsonMs = performance.now() - tConvert0;
 
     const tEnrich0 = performance.now();
@@ -663,4 +701,48 @@ export class OverijsselOsmStore {
       snapshotMetadata: this.metadata,
     };
   }
+}
+
+
+/** Preserve member roles on complete ways and assembled multipolygons. */
+export function convertBuildingMembers(overpassPayload: {elements: any[]}) {
+    const relations = overpassPayload.elements.filter(e=>e.type==='relation');
+    const lookup = new Map<string,any>();
+    if (relations.some(r=>r.tags?.type==='building')) {
+      for (const e of overpassPayload.elements) if(e.type!=='node') lookup.set(e.type+'/'+e.id,e);
+    }
+    // osmtogeojson does not emit type=building as a polygon. Transfer
+    // roles before conversion so even otherwise untagged members survive.
+    for (const rel of relations) {
+      if (rel.tags?.type !== 'building') continue;
+      for (const m of rel.members ?? []) {
+        if (m.role !== 'outline' && m.role !== 'part') continue;
+        const obj = lookup.get(m.type+'/'+m.ref);
+        if (!obj) continue;
+        const tags = obj.tags ??= {};
+        const key = m.role === 'part' ? '_partRelations' : '_outlineRelations';
+        tags[key] = [...new Set([...(tags[key]?.split(',') ?? []), 'relation/'+rel.id])].sort().join(',');
+        if (m.role === 'part') tags['building:part'] ??= tags.building ?? 'yes';
+        else tags.building ??= rel.tags.building ?? 'yes';
+      }
+    }
+    const geojson: any = osmtogeojson(overpassPayload);
+    // A separately tagged outer can be emitted twice. Suppress only its
+    // duplicate building semantics when the assembled geometry survived.
+    const assembled = new Set(geojson.features.map((f:any)=>f.id));
+    const outlines = new Set<string>();
+    for (const r of relations) {
+      if (r.tags?.type !== 'multipolygon' || !(r.tags.building || r.tags['building:part'])
+          || !assembled.has('relation/'+r.id)) continue;
+      for (const m of r.members ?? []) {
+        if (m.type==='way' && (!m.role || m.role==='outer')) outlines.add('way/'+m.ref);
+      }
+    }
+    for (const f of geojson.features) {
+      if (outlines.has(f.id) && !f.properties._partRelations) {
+        delete f.properties.building;
+        delete f.properties['building:part'];
+      }
+    }
+    return geojson;
 }

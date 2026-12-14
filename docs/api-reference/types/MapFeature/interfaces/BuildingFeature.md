@@ -14,7 +14,15 @@ Defined in: types/MapFeature.ts:277
 
 > `optional` **amenity?**: `string`
 
-Defined in: types/MapFeature.ts:289
+Defined in: types/MapFeature.ts:295
+
+***
+
+### association?
+
+> `optional` **association?**: `"relation"` \| `"contained"` \| `"orphan"` \| `"ambiguous"`
+
+Defined in: types/MapFeature.ts:280
 
 ***
 
@@ -22,7 +30,7 @@ Defined in: types/MapFeature.ts:289
 
 > `optional` **buildingArchetype?**: `"residential"` \| `"commercial"` \| `"industrial"` \| `"civic"` \| `"religious"` \| `"transit"` \| `"historic"`
 
-Defined in: types/MapFeature.ts:287
+Defined in: types/MapFeature.ts:293
 
 ***
 
@@ -30,7 +38,7 @@ Defined in: types/MapFeature.ts:287
 
 > **buildingType**: `string`
 
-Defined in: types/MapFeature.ts:286
+Defined in: types/MapFeature.ts:292
 
 ***
 
@@ -38,7 +46,7 @@ Defined in: types/MapFeature.ts:286
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:290
+Defined in: types/MapFeature.ts:296
 
 ***
 
@@ -46,7 +54,15 @@ Defined in: types/MapFeature.ts:290
 
 > **footprint**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:282
+Defined in: types/MapFeature.ts:288
+
+***
+
+### fullFootprint?
+
+> `optional` **fullFootprint?**: \[`number`, `number`\][][]
+
+Defined in: types/MapFeature.ts:283
 
 ***
 
@@ -54,7 +70,7 @@ Defined in: types/MapFeature.ts:282
 
 > **height**: `number`
 
-Defined in: types/MapFeature.ts:283
+Defined in: types/MapFeature.ts:289
 
 ***
 
@@ -62,7 +78,15 @@ Defined in: types/MapFeature.ts:283
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:278
+Defined in: types/MapFeature.ts:284
+
+***
+
+### incomplete?
+
+> `optional` **incomplete?**: `boolean`
+
+Defined in: types/MapFeature.ts:281
 
 ***
 
@@ -70,7 +94,7 @@ Defined in: types/MapFeature.ts:278
 
 > `optional` **isRoofOnly?**: `boolean`
 
-Defined in: types/MapFeature.ts:288
+Defined in: types/MapFeature.ts:294
 
 ***
 
@@ -78,7 +102,15 @@ Defined in: types/MapFeature.ts:288
 
 > `optional` **levels?**: `number`
 
-Defined in: types/MapFeature.ts:285
+Defined in: types/MapFeature.ts:291
+
+***
+
+### liveClip?
+
+> `optional` **liveClip?**: `number`
+
+Defined in: types/MapFeature.ts:282
 
 ***
 
@@ -86,7 +118,7 @@ Defined in: types/MapFeature.ts:285
 
 > **minHeight**: `number`
 
-Defined in: types/MapFeature.ts:284
+Defined in: types/MapFeature.ts:290
 
 ***
 
@@ -94,7 +126,7 @@ Defined in: types/MapFeature.ts:284
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:281
+Defined in: types/MapFeature.ts:287
 
 ***
 
@@ -102,7 +134,15 @@ Defined in: types/MapFeature.ts:281
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:292
+Defined in: types/MapFeature.ts:298
+
+***
+
+### parentId?
+
+> `optional` **parentId?**: `string`
+
+Defined in: types/MapFeature.ts:279
 
 ***
 
@@ -110,7 +150,63 @@ Defined in: types/MapFeature.ts:292
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:291
+Defined in: types/MapFeature.ts:297
+
+***
+
+### roofPlan?
+
+> `optional` **roofPlan?**: `object`
+
+Defined in: types/MapFeature.ts:278
+
+#### baseSource
+
+> **baseSource**: `string`
+
+#### c
+
+> **c**: `number`
+
+#### far
+
+> **far**: `number`
+
+#### heightSource
+
+> **heightSource**: `string`
+
+#### left
+
+> **left**: `number`
+
+#### near
+
+> **near**: `number`
+
+#### requested
+
+> **requested**: `string`
+
+#### right
+
+> **right**: `number`
+
+#### roof
+
+> **roof**: `number`
+
+#### roofSource
+
+> **roofSource**: `string`
+
+#### s
+
+> **s**: `number`
+
+#### shape
+
+> **shape**: `string`
 
 ***
 
@@ -118,7 +214,7 @@ Defined in: types/MapFeature.ts:291
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:279
+Defined in: types/MapFeature.ts:285
 
 ***
 
@@ -126,4 +222,4 @@ Defined in: types/MapFeature.ts:279
 
 > **type**: `"building"`
 
-Defined in: types/MapFeature.ts:280
+Defined in: types/MapFeature.ts:286

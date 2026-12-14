@@ -1,3 +1,5 @@
+import { pitchRoof, sharedWalls, omitSharedWalls } from './BuildingRoof';
+import { buildingColor } from './BuildingVolumes';
 import * as THREE from 'three';
 import { getBuildingFinish, getLandmarkWallColor } from '../styles/mapThemes';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -192,6 +194,7 @@ export interface GeometryBuilderOptions {
   infrastructureRenderOptions?: Partial<InfrastructureRenderOptions>;
   infrastructureRenderPreview?: InfrastructureRenderPreviewResult | null;
   /** Optional XZ tile bounds for regional tiling; clips continuous geometry at boundaries and assigns discrete features by half-open centroid ownership. */
+  clipBuildingMeshes?: boolean;
   tileClipBounds?: WorldBox2D;
   /** Optional procedural tree cap override (default 2200 for production single-scene builds). */
   maxSceneTrees?: number;
@@ -1755,15 +1758,10 @@ function generateOpenAirRoofWithPillars(
   shape: THREE.Shape,
   outerRing: [number, number][],
   effectiveHeight: number,
-  explicitMinHeight: number,
   bevelEnabled: boolean
 ): THREE.BufferGeometry {
-  const slabThickness = Math.min(Math.max(effectiveHeight * 0.15, 0.45), 0.85);
-  const clearanceY =
-    explicitMinHeight > 0
-      ? explicitMinHeight
-      : Math.max(2.8, effectiveHeight - slabThickness);
-
+  const slabThickness = Math.min(effectiveHeight * 0.15, 0.85);
+  const clearanceY = effectiveHeight - slabThickness;
   const roofSlab = new THREE.ExtrudeGeometry(shape, {
     depth: slabThickness,
     bevelEnabled,
@@ -2141,6 +2139,7 @@ export class GeometryBuilder {
     initialCameraZoom: number;
     infrastructureRenderOptions: InfrastructureRenderOptions;
     infrastructureRenderPreview: InfrastructureRenderPreviewResult | null | undefined;
+    clipBuildingMeshes: boolean;
     tileClipBounds: WorldBox2D | undefined;
     maxSceneTrees: number;
     precomputedGlobalPlans: GeometryBuilderOptions['precomputedGlobalPlans'];
@@ -2156,6 +2155,7 @@ export class GeometryBuilder {
         options.infrastructureRenderOptions
       ),
       infrastructureRenderPreview: options.infrastructureRenderPreview,
+      clipBuildingMeshes: options.clipBuildingMeshes ?? false,
       tileClipBounds: options.tileClipBounds,
       maxSceneTrees: options.maxSceneTrees ?? 2200,
       precomputedGlobalPlans: options.precomputedGlobalPlans,
@@ -4639,19 +4639,32 @@ export class GeometryBuilder {
       }
     >();
 
+    const finishes = new Map<string, THREE.MeshStandardMaterial>();
+    const tint = (mat: THREE.MeshStandardMaterial, color?: string) => {
+      if (!color) return mat;
+      const key = mat.uuid + color;
+      if (!finishes.has(key)) {
+        const copy = mat.clone();
+        copy.color.set(color);
+        finishes.set(key, resourceManager.registerMaterial(copy));
+      }
+      return finishes.get(key)!;
+    };
+    const internalWalls = sharedWalls(data.buildings);
     for (const bldg of data.buildings) {
       try {
-        if (tileClipBounds) {
+        if (bldg.fullFootprint && bldg.id.startsWith(bldg.sourceFeatureId+'-') && bldg.id.slice(bldg.sourceFeatureId.length+1).includes('-clip-')) continue;
+        if (tileClipBounds && !this.options.clipBuildingMeshes) {
           const centroid = getRingsBBoxCentroid(bldg.footprint);
           if (!centroid || !pointInHalfOpenBox(centroid[0], centroid[1], tileClipBounds)) {
             continue;
           }
         }
-        const shape = createShapeFromRings(bldg.footprint);
+        const shape = createShapeFromRings(bldg.fullFootprint ?? bldg.footprint);
         if (!shape) continue;
 
         const effectiveHeight =
-          Math.max(bldg.height, 2.5) * this.options.buildingHeightMultiplier;
+          bldg.height * this.options.buildingHeightMultiplier;
         const explicitMinH = (bldg.minHeight || 0) * this.options.buildingHeightMultiplier;
 
         const isRoofStructure = Boolean(
@@ -4663,35 +4676,28 @@ export class GeometryBuilder {
             bldg.buildingType === 'shelter'
         );
 
-        let geom: THREE.BufferGeometry;
-        if (isRoofStructure) {
-          geom = resourceManager.registerGeometry(
-            generateOpenAirRoofWithPillars(
-              shape,
-              bldg.footprint[0],
-              effectiveHeight,
-              explicitMinH,
-              this.options.bevelEnabled
-            )
-          );
-        } else {
-          const extrudeSettings: THREE.ExtrudeGeometryOptions = {
-            depth: Math.max(effectiveHeight - explicitMinH, 1.5),
-            bevelEnabled: this.options.bevelEnabled,
-            bevelSegments: 1,
-            steps: 1,
-            bevelSize: 0.1,
-            bevelThickness: 0.1,
-          };
-
-          geom = resourceManager.registerGeometry(
-            new THREE.ExtrudeGeometry(shape, extrudeSettings)
-          );
-          geom.rotateX(-Math.PI / 2);
-          if (explicitMinH > 0) {
-            geom.translate(0, explicitMinH, 0);
-          }
-        }
+        const tags = bldg.osmTags ?? {};
+        const scale = this.options.buildingHeightMultiplier;
+        const plan = bldg.roofPlan;
+        const supports = isRoofStructure && !explicitMinH && !tags['building:part'] && !plan?.roof;
+        const base = isRoofStructure && !explicitMinH
+          ? Math.max(0, effectiveHeight - (plan?.roof ?? 0)*scale - Math.min(0.85, effectiveHeight*0.15))
+          : explicitMinH;
+        if (effectiveHeight <= base) continue;
+        const shell = supports
+          ? generateOpenAirRoofWithPillars(shape, (bldg.fullFootprint ?? bldg.footprint)[0], effectiveHeight, false)
+          : new THREE.ExtrudeGeometry(shape, {depth: effectiveHeight-base, bevelEnabled:false})
+              .rotateX(-Math.PI/2).translate(0,base,0);
+        const hidden = internalWalls.get(bldg.id);
+        if (hidden) omitSharedWalls(shell,hidden);
+        const pitched = pitchRoof(shell, plan, effectiveHeight, scale);
+        const extent = bldg.liveClip;
+        const box = extent ? {minX:-extent,maxX:extent,minZ:-extent,maxZ:extent}
+          : this.options.clipBuildingMeshes ? tileClipBounds : undefined;
+        const geom = box ? clipBufferGeometryToBoxXZ(pitched, box) : pitched;
+        if (box) pitched.dispose();
+        if (!geom) continue;
+        resourceManager.registerGeometry(geom);
 
         const arch = bldg.buildingArchetype;
         const archMat = arch ? archetypeMaterials.get(arch) : undefined;
@@ -4703,7 +4709,7 @@ export class GeometryBuilder {
             bldg.buildingType === 'train_station'
         );
 
-        const bucketKey = archMat
+        let bucketKey = archMat
           ? `arch_${arch}`
           : isLandmark
             ? 'landmark'
@@ -4713,7 +4719,17 @@ export class GeometryBuilder {
           ? [archMat.roof, archMat.wall]
           : [roofMat, isLandmark ? landmarkWallMat : wallMat];
 
+        const roofColor = buildingColor(tags,'roof');
+        const wallColor = buildingColor(tags,'building');
+        if (roofColor || wallColor) {
+          materials[0] = tint(materials[0],roofColor);
+          materials[1] = tint(materials[1],wallColor);
+          bucketKey += '|'+(roofColor||'')+'|'+(wallColor||'');
+        }
+        const membership = [tags._partRelations,tags._outlineRelations].filter(Boolean).join(',').split(',').filter(Boolean);
         const buildingInfo: InspectableFeatureInfo = {
+          sourceFeatureIds: membership.length || bldg.parentId
+            ? [...new Set([bldg.sourceFeatureId || bldg.id, bldg.parentId, ...membership].filter(Boolean))] : undefined,
           id: bldg.id,
           sourceFeatureId: bldg.sourceFeatureId || bldg.id,
           name: bldg.name || bldg.cartoLabel || 'Building',
@@ -4723,10 +4739,17 @@ export class GeometryBuilder {
           subtype: bldg.buildingType,
           type: bldg.buildingType,
           amenity: bldg.amenity,
-          height: Number(effectiveHeight.toFixed(1)),
+          height: effectiveHeight,
           heightFormatted: `${effectiveHeight.toFixed(1)}m`,
-          levels: bldg.levels || Math.round(effectiveHeight / 3.2),
-          osmTags: sanitizeOsmTags(bldg.osmTags),
+          levels: bldg.levels,
+          osmTags: {
+            ...sanitizeOsmTags(bldg.osmTags),
+            ...(plan ? {'_3d:height':plan.heightSource,'_3d:base':plan.baseSource,
+              '_3d:roof':pitched===shell?'flat':plan.shape,'_3d:rise':pitched===shell?'none':plan.roofSource} : {}),
+            ...(bldg.association ? {'_3d:association':bldg.association} : {}),
+            ...(bldg.parentId ? {'_3d:parent':bldg.parentId} : {}),
+            ...(bldg.incomplete ? {'_3d:incomplete':true} : {}),
+          },
         };
 
         if (!buildingsByBucket.has(bucketKey)) {

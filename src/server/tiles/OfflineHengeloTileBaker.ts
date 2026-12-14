@@ -313,6 +313,7 @@ export function bakeStudyRegionTilesToSqlite(options: BakeStudyRegionOptions): T
           infrastructureRenderOptions: ingested.infrastructureRenderOptions,
           infrastructureRenderPreview: preview,
           tileClipBounds: tile.localBounds,
+          clipBuildingMeshes: true,
           maxSceneTrees: maxSceneTreesPerTile,
           precomputedGlobalPlans: ingested.precomputedGlobalPlans,
         });

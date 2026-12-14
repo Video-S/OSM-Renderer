@@ -577,6 +577,7 @@ export function buildSingleSceneReference(
   ingested: IngestedStudyRegion,
   theme: MapStyleTheme,
   options?: {
+    clipBuildingMeshes?: boolean;
     maxSceneTrees?: number;
     initialCameraZoom?: number;
   }
@@ -600,6 +601,7 @@ export function buildSingleSceneReference(
     infrastructureRenderOptions: ingested.infrastructureRenderOptions,
     infrastructureRenderPreview: preview,
     tileClipBounds: ingested.grid.studyLocalBounds,
+    clipBuildingMeshes: options?.clipBuildingMeshes,
     maxSceneTrees: options?.maxSceneTrees ?? 100000,
     precomputedGlobalPlans: ingested.precomputedGlobalPlans,
   });

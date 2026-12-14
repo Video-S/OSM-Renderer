@@ -23,8 +23,19 @@ import { formatTileId, type GeoBBox, type UtmBox2D } from '../tiling/TileGrid';
  *   visual display simplification remains independent of future authoritative navigation graphs.
  */
 export const RVMAP_FORMAT_ID = 'RVMAP1';
-export const RVMAP_SCHEMA_VERSION = '1.2.0';
-export const RVMAP_BUILDER_VERSION = '1.2.0-tkt043';
+export const RVMAP_SCHEMA_VERSION = '1.3.0';
+export const RVMAP_BUILDER_VERSION = '1.3.0-tkt048';
+export const RVMAP_SUPPORTED_SCHEMA_VERSIONS = Object.freeze(['1.2.0', '1.3.0'] as const);
+export type RegionalVectorSchemaVersion = (typeof RVMAP_SUPPORTED_SCHEMA_VERSIONS)[number];
+
+export function isSupportedRvmapSchemaVersion(
+  version: unknown
+): version is RegionalVectorSchemaVersion {
+  return (
+    typeof version === 'string' &&
+    (RVMAP_SUPPORTED_SCHEMA_VERSIONS as readonly string[]).includes(version)
+  );
+}
 
 /** Decimeter quantization factor (10 units per meter -> <= 0.1 m quantization error). */
 export const RVMAP_COORDINATE_SCALE = 10;
@@ -245,7 +256,12 @@ export function computeGeneralizationPolicyHash(): string {
     majorBuildingMinAreaSqm: RVMAP_MAJOR_BUILDING_MIN_AREA_SQM,
     minPhysicalBuildingAreaSqm: RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM,
     chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
+    extentAwareChunkBounds: true,
     multipolygonHolesAndDisconnectedOuters: true,
+    buildingMultipolygonDeduplicationAndOuterInheritance: true,
+    buildingNetAreaTieringAndTolerance: true,
+    buildingTopologyValidatedSimplification: true,
+    multiTagPhysicalBuildingPreservation: true,
     transportConnectedComponentContinuity: true,
     pinnedJunctionVertices: true,
     specs: REGIONAL_VECTOR_LAYER_SPECS,
@@ -322,7 +338,7 @@ export interface RegionalVectorChunkDescriptor {
 
 export interface EncodedRegionalVectorLayerPayload {
   format: typeof RVMAP_FORMAT_ID;
-  schemaVersion: typeof RVMAP_SCHEMA_VERSION;
+  schemaVersion: RegionalVectorSchemaVersion;
   layerId: RegionalVectorLayerId;
   tier: RegionalVectorDetailTier;
   nonAuthoritativeDisplayGeometry: true;
@@ -368,6 +384,12 @@ export interface RegionalVectorOmittedCounts {
   smallHolesOmitted: number;
   incompleteRelationPartsOmitted: number;
   nonPhysicalRelationsOmitted: number;
+  /** Explicit count of incomplete building multipolygon relations omitted rather than emitting misleading solid footprints (v1.3.0+). */
+  incompleteBuildingRelationsOmitted?: number;
+  /** Count of building rings/polygons that required progressive simplification fallback to preserve valid topology (v1.3.0+). */
+  buildingSimplificationFallbacks?: number;
+  /** Count of source building polygons rejected due to invalid unrecoverable source topology (v1.3.0+). */
+  buildingTopologyRejected?: number;
 }
 
 export interface RegionalVectorTileGridAlignment {
@@ -382,7 +404,7 @@ export interface RegionalVectorTileGridAlignment {
 
 export interface RegionalVectorMapMetadata {
   format: typeof RVMAP_FORMAT_ID;
-  schemaVersion: typeof RVMAP_SCHEMA_VERSION;
+  schemaVersion: RegionalVectorSchemaVersion;
   regionId: string;
   regionName: string;
   snapshotId: string;
@@ -410,8 +432,122 @@ export interface RegionalVectorMapMetadata {
   omittedCounts: RegionalVectorOmittedCounts;
 }
 
-/** Compact tuple describing an available chunk in the manifest: `[cx, cy, featureCount, compressedBytes]`. */
-export type RegionalVectorChunkIndexTuple = [number, number, number, number];
+/**
+ * Compact tuple describing an available chunk in the manifest:
+ * - Legacy v1.2.0: `[cx, cy, featureCount, compressedBytes]`
+ * - Extent-aware v1.3.0: `[cx, cy, featureCount, compressedBytes, minEasting, minNorthing, maxEasting, maxNorthing]`
+ *   where the trailing 4 integers are conservative UTM EPSG:25832 bounds enclosing every geometry vertex
+ *   in the chunk (so buildings straddling nominal chunk edges remain discoverable from any intersecting viewport).
+ */
+export type RegionalVectorChunkIndexTuple =
+  | readonly [number, number, number, number]
+  | readonly [number, number, number, number, number, number, number, number];
+
+export interface ParsedRegionalChunkIndexEntry {
+  cx: number;
+  cy: number;
+  featureCount: number;
+  compressedBytes: number;
+  bounds: UtmBox2D;
+  hasActualBounds: boolean;
+}
+
+export function parseRegionalChunkIndexTuple(
+  tuple: RegionalVectorChunkIndexTuple,
+  chunkSizeMeters: number = RVMAP_DEFAULT_CHUNK_SIZE_METERS
+): ParsedRegionalChunkIndexEntry {
+  const [cx, cy, featureCount, compressedBytes] = tuple;
+  if (
+    tuple.length >= 8 &&
+    Number.isFinite(tuple[4]) &&
+    Number.isFinite(tuple[5]) &&
+    Number.isFinite(tuple[6]) &&
+    Number.isFinite(tuple[7]) &&
+    tuple[6] >= tuple[4] &&
+    tuple[7] >= tuple[5]
+  ) {
+    return {
+      cx,
+      cy,
+      featureCount,
+      compressedBytes,
+      bounds: {
+        minEasting: tuple[4],
+        minNorthing: tuple[5],
+        maxEasting: tuple[6],
+        maxNorthing: tuple[7],
+      },
+      hasActualBounds: true,
+    };
+  }
+  return {
+    cx,
+    cy,
+    featureCount,
+    compressedBytes,
+    bounds: {
+      minEasting: cx * chunkSizeMeters,
+      minNorthing: cy * chunkSizeMeters,
+      maxEasting: (cx + 1) * chunkSizeMeters,
+      maxNorthing: (cy + 1) * chunkSizeMeters,
+    },
+    hasActualBounds: false,
+  };
+}
+
+/**
+ * Computes conservative integer-meter UTM EPSG:25832 bounds enclosing all geometry coordinates
+ * of the supplied features, padded outward by `RVMAP_QUANTIZED_ANCHOR_TOLERANCE_METERS` so
+ * decimeter quantization rounding can never place a decoded vertex outside the stored chunk bounds.
+ */
+export function computeRegionalFeaturesUtmBounds(
+  features: readonly RegionalVectorFeature[]
+): UtmBox2D | null {
+  let minE = Infinity;
+  let minN = Infinity;
+  let maxE = -Infinity;
+  let maxN = -Infinity;
+
+  const visitPt = (pt: readonly [number, number]) => {
+    const e = pt[0];
+    const n = pt[1];
+    if (e < minE) minE = e;
+    if (e > maxE) maxE = e;
+    if (n < minN) minN = n;
+    if (n > maxN) maxN = n;
+  };
+
+  for (const f of features) {
+    visitPt(f.anchorUtm);
+    if (f.geomType === 'Point') {
+      visitPt(f.coords as [number, number]);
+    } else if (f.geomType === 'LineString') {
+      for (const pt of f.coords as [number, number][]) visitPt(pt);
+    } else if (f.geomType === 'Polygon') {
+      for (const ring of f.coords as [number, number][][]) {
+        for (const pt of ring) visitPt(pt);
+      }
+    } else {
+      for (const poly of f.coords as [number, number][][][]) {
+        for (const ring of poly) {
+          for (const pt of ring) visitPt(pt);
+        }
+      }
+    }
+  }
+
+  if (!Number.isFinite(minE) || !Number.isFinite(minN)) {
+    return null;
+  }
+
+  const pad = RVMAP_QUANTIZED_ANCHOR_TOLERANCE_METERS;
+  return {
+    minEasting: Math.floor(minE - pad),
+    minNorthing: Math.floor(minN - pad),
+    maxEasting: Math.ceil(maxE + pad),
+    maxNorthing: Math.ceil(maxN + pad),
+  };
+}
 
 export interface RegionalVectorLayerManifestEntry {
   layerId: RegionalVectorLayerId;
@@ -431,7 +567,7 @@ export interface RegionalVectorLayerManifestEntry {
   url: string | null;
   /** URL template with `{cx}` and `{cy}` placeholders when `deliveryMode === 'chunked'`. */
   chunkUrlTemplate: string | null;
-  /** Non-empty spatial chunks available for streaming (`[cx, cy, featureCount, compressedBytes]`). */
+  /** Non-empty spatial chunks available for streaming (`[cx, cy, featureCount, compressedBytes, minE?, minN?, maxE?, maxN?]`). */
   availableChunks?: RegionalVectorChunkIndexTuple[];
 }
 
@@ -648,7 +784,7 @@ export function decodeRegionalLayerPayload(
   if (
     !payload ||
     payload.format !== RVMAP_FORMAT_ID ||
-    payload.schemaVersion !== RVMAP_SCHEMA_VERSION ||
+    !isSupportedRvmapSchemaVersion(payload.schemaVersion) ||
     !Array.isArray(payload.features)
   ) {
     throw new Error(
@@ -809,9 +945,9 @@ export function validateRegionalVectorMapMetadata(
   if (meta.format !== RVMAP_FORMAT_ID) {
     errors.push(`Unsupported format "${String(meta.format)}" (expected "${RVMAP_FORMAT_ID}").`);
   }
-  if (meta.schemaVersion !== RVMAP_SCHEMA_VERSION) {
+  if (!isSupportedRvmapSchemaVersion(meta.schemaVersion)) {
     errors.push(
-      `Unsupported schemaVersion "${String(meta.schemaVersion)}" (expected "${RVMAP_SCHEMA_VERSION}").`
+      `Unsupported schemaVersion "${String(meta.schemaVersion)}" (supported: ${RVMAP_SUPPORTED_SCHEMA_VERSIONS.join(', ')}).`
     );
   }
   if (meta.projectionId !== EPSG_25832_CODE) {
@@ -1070,3 +1206,566 @@ export function simplifyClosedRingUtm(
   }
   return combined;
 }
+
+// ============================================================================
+// Pure 2D UTM Polygon Topology Validation & Topology-Safe Simplification (TKT-048)
+// ============================================================================
+
+export interface UtmRingBBox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+export function computeRingBBoxUtm(ring: readonly [number, number][]): UtmRingBBox {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const [x, y] = ring[i];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+/**
+ * Strips consecutive duplicate vertices and returns open ring vertices (`[v0, ..., v_{m-1}]`),
+ * without the closing duplicate endpoint.
+ */
+function stripClosedRingDuplicates(ring: readonly [number, number][], eps = 1e-7): [number, number][] {
+  const open: [number, number][] = [];
+  for (let i = 0; i < ring.length; i++) {
+    const pt = ring[i];
+    if (open.length > 0) {
+      const prev = open[open.length - 1];
+      if (Math.abs(pt[0] - prev[0]) <= eps && Math.abs(pt[1] - prev[1]) <= eps) {
+        continue;
+      }
+    }
+    open.push([pt[0], pt[1]]);
+  }
+  while (
+    open.length > 1 &&
+    Math.abs(open[0][0] - open[open.length - 1][0]) <= eps &&
+    Math.abs(open[0][1] - open[open.length - 1][1]) <= eps
+  ) {
+    open.pop();
+  }
+  return open;
+}
+
+export function isPointOnSegmentUtm(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  eps = 1e-5
+): boolean {
+  if (
+    px < Math.min(ax, bx) - eps ||
+    px > Math.max(ax, bx) + eps ||
+    py < Math.min(ay, by) - eps ||
+    py > Math.max(ay, by) + eps
+  ) {
+    return false;
+  }
+  return pointToSegmentDistSq(px, py, ax, ay, bx, by) <= eps * eps;
+}
+
+export function isPointOnRingBoundaryUtm(
+  point: readonly [number, number],
+  ring: readonly [number, number][],
+  eps = 1e-5
+): boolean {
+  const open = stripClosedRingDuplicates(ring);
+  const m = open.length;
+  if (m < 2) return false;
+  const [px, py] = point;
+  for (let i = 0; i < m; i++) {
+    const a = open[i];
+    const b = open[(i + 1) % m];
+    if (isPointOnSegmentUtm(px, py, a[0], a[1], b[0], b[1], eps)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isPointInOrOnRingUtm(
+  point: readonly [number, number],
+  ring: readonly [number, number][],
+  eps = 1e-5
+): boolean {
+  return isPointOnRingBoundaryUtm(point, ring, eps) || isPointInRingUtm(point, ring);
+}
+
+function cross2d(ax: number, ay: number, bx: number, by: number, cx: number, cy: number): number {
+  return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
+function segmentOverlapLengthCollinear(
+  a1: readonly [number, number],
+  a2: readonly [number, number],
+  b1: readonly [number, number],
+  b2: readonly [number, number]
+): number {
+  const dx = a2[0] - a1[0];
+  const dy = a2[1] - a1[1];
+  const useX = Math.abs(dx) >= Math.abs(dy);
+  const aMin = Math.min(useX ? a1[0] : a1[1], useX ? a2[0] : a2[1]);
+  const aMax = Math.max(useX ? a1[0] : a1[1], useX ? a2[0] : a2[1]);
+  const bMin = Math.min(useX ? b1[0] : b1[1], useX ? b2[0] : b2[1]);
+  const bMax = Math.max(useX ? b1[0] : b1[1], useX ? b2[0] : b2[1]);
+  const overlapAxis = Math.min(aMax, bMax) - Math.max(aMin, bMin);
+  if (overlapAxis <= 0) return 0;
+  const segLen = Math.hypot(dx, dy);
+  const axisSpan = Math.abs(useX ? dx : dy);
+  return axisSpan > 1e-12 ? (overlapAxis * segLen) / axisSpan : 0;
+}
+
+/**
+ * Tests whether two 2D segments properly cross or overlap collinearly along a positive-length sub-segment.
+ * Single-point vertex touching is NOT considered a proper crossing (valid for hole-vertex-touches-outer).
+ */
+export function doSegmentsProperlyCrossOrOverlapUtm(
+  a1: readonly [number, number],
+  a2: readonly [number, number],
+  b1: readonly [number, number],
+  b2: readonly [number, number],
+  eps = 1e-6
+): boolean {
+  if (
+    Math.max(a1[0], a2[0]) < Math.min(b1[0], b2[0]) - eps ||
+    Math.max(b1[0], b2[0]) < Math.min(a1[0], a2[0]) - eps ||
+    Math.max(a1[1], a2[1]) < Math.min(b1[1], b2[1]) - eps ||
+    Math.max(b1[1], b2[1]) < Math.min(a1[1], a2[1]) - eps
+  ) {
+    return false;
+  }
+
+  const lenA = Math.hypot(a2[0] - a1[0], a2[1] - a1[1]);
+  const lenB = Math.hypot(b2[0] - b1[0], b2[1] - b1[1]);
+  if (lenA <= eps || lenB <= eps) return false;
+
+  const epsA = eps * lenA;
+  const epsB = eps * lenB;
+
+  const d1 = cross2d(b1[0], b1[1], b2[0], b2[1], a1[0], a1[1]);
+  const d2 = cross2d(b1[0], b1[1], b2[0], b2[1], a2[0], a2[1]);
+  const d3 = cross2d(a1[0], a1[1], a2[0], a2[1], b1[0], b1[1]);
+  const d4 = cross2d(a1[0], a1[1], a2[0], a2[1], b2[0], b2[1]);
+
+  if (
+    ((d1 > epsB && d2 < -epsB) || (d1 < -epsB && d2 > epsB)) &&
+    ((d3 > epsA && d4 < -epsA) || (d3 < -epsA && d4 > epsA))
+  ) {
+    return true;
+  }
+
+  // Collinear positive-length overlap (excludes single-point touching)
+  if (
+    Math.abs(d1) <= epsB &&
+    Math.abs(d2) <= epsB &&
+    Math.abs(d3) <= epsA &&
+    Math.abs(d4) <= epsA
+  ) {
+    return segmentOverlapLengthCollinear(a1, a2, b1, b2) > 1e-4;
+  }
+
+  return false;
+}
+
+/**
+ * Checks whether a closed polygon ring has any self-intersections, self-touches (pinches/figure-8s),
+ * or collinear fold-back spikes.
+ */
+export function doesRingSelfIntersectUtm(
+  ring: readonly [number, number][],
+  eps = 1e-5
+): boolean {
+  const open = stripClosedRingDuplicates(ring, 1e-7);
+  const m = open.length;
+  if (m < 3) return true;
+
+  // Check duplicate non-consecutive vertices (figure-8 pinch at a vertex)
+  for (let i = 0; i < m; i++) {
+    const a1 = open[i];
+    const a2 = open[(i + 1) % m];
+    const aMinX = Math.min(a1[0], a2[0]) - eps;
+    const aMaxX = Math.max(a1[0], a2[0]) + eps;
+    const aMinY = Math.min(a1[1], a2[1]) - eps;
+    const aMaxY = Math.max(a1[1], a2[1]) + eps;
+
+    for (let j = i + 1; j < m; j++) {
+      const b1 = open[j];
+      const b2 = open[(j + 1) % m];
+
+      const isAdjacent = j === i + 1 || (i === 0 && j === m - 1);
+      if (isAdjacent) {
+        // Adjacent edges share exactly one endpoint; fail only if they fold back collinearly
+        const shared = j === i + 1 ? a2 : a1;
+        const otherA = j === i + 1 ? a1 : a2;
+        const otherB = j === i + 1 ? b2 : b1;
+        const vx = otherA[0] - shared[0];
+        const vy = otherA[1] - shared[1];
+        const wx = otherB[0] - shared[0];
+        const wy = otherB[1] - shared[1];
+        const vLen = Math.hypot(vx, vy);
+        const wLen = Math.hypot(wx, wy);
+        if (vLen <= eps || wLen <= eps) return true;
+        const cross = Math.abs(vx * wy - vy * wx);
+        const dot = vx * wx + vy * wy;
+        if (cross <= eps * Math.max(vLen, wLen) && dot > 0) {
+          return true;
+        }
+        continue;
+      }
+
+      if (
+        Math.max(b1[0], b2[0]) < aMinX ||
+        Math.min(b1[0], b2[0]) > aMaxX ||
+        Math.max(b1[1], b2[1]) < aMinY ||
+        Math.min(b1[1], b2[1]) > aMaxY
+      ) {
+        continue;
+      }
+
+      if (doSegmentsProperlyCrossOrOverlapUtm(a1, a2, b1, b2, 1e-6)) {
+        return true;
+      }
+      // For a single simple ring, a non-adjacent vertex touching an edge is a self-intersection
+      if (
+        isPointOnSegmentUtm(a1[0], a1[1], b1[0], b1[1], b2[0], b2[1], eps) ||
+        isPointOnSegmentUtm(a2[0], a2[1], b1[0], b1[1], b2[0], b2[1], eps) ||
+        isPointOnSegmentUtm(b1[0], b1[1], a1[0], a1[1], a2[0], a2[1], eps) ||
+        isPointOnSegmentUtm(b2[0], b2[1], a1[0], a1[1], a2[0], a2[1], eps)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Tests whether any edge of `ringA` properly crosses or collinearly overlaps any edge of `ringB`.
+ */
+export function doRingsEdgesProperlyCrossUtm(
+  ringA: readonly [number, number][],
+  ringB: readonly [number, number][]
+): boolean {
+  const openA = stripClosedRingDuplicates(ringA, 1e-7);
+  const openB = stripClosedRingDuplicates(ringB, 1e-7);
+  if (openA.length < 3 || openB.length < 3) return false;
+  const boxA = computeRingBBoxUtm(openA);
+  const boxB = computeRingBBoxUtm(openB);
+  if (
+    boxA.maxX < boxB.minX - 1e-5 ||
+    boxB.maxX < boxA.minX - 1e-5 ||
+    boxA.maxY < boxB.minY - 1e-5 ||
+    boxB.maxY < boxA.minY - 1e-5
+  ) {
+    return false;
+  }
+
+  for (let i = 0; i < openA.length; i++) {
+    const a1 = openA[i];
+    const a2 = openA[(i + 1) % openA.length];
+    const aMinX = Math.min(a1[0], a2[0]) - 1e-5;
+    const aMaxX = Math.max(a1[0], a2[0]) + 1e-5;
+    const aMinY = Math.min(a1[1], a2[1]) - 1e-5;
+    const aMaxY = Math.max(a1[1], a2[1]) + 1e-5;
+    for (let j = 0; j < openB.length; j++) {
+      const b1 = openB[j];
+      const b2 = openB[(j + 1) % openB.length];
+      if (
+        Math.max(b1[0], b2[0]) < aMinX ||
+        Math.min(b1[0], b2[0]) > aMaxX ||
+        Math.max(b1[1], b2[1]) < aMinY ||
+        Math.min(b1[1], b2[1]) > aMaxY
+      ) {
+        continue;
+      }
+      if (doSegmentsProperlyCrossOrOverlapUtm(a1, a2, b1, b2, 1e-6)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Full-ring enclosure check: returns true iff `innerRing` lies completely inside (or touching at
+ * discrete boundary vertices of) `outerRing`, with zero edge crossings, zero collinear edge
+ * overlap, strictly smaller area, and at least one strictly interior point.
+ */
+export function isRingEnclosedByOuterUtm(
+  innerRing: readonly [number, number][],
+  outerRing: readonly [number, number][],
+  eps = 1e-4
+): boolean {
+  const openInner = stripClosedRingDuplicates(innerRing, 1e-7);
+  const openOuter = stripClosedRingDuplicates(outerRing, 1e-7);
+  if (openInner.length < 3 || openOuter.length < 3) return false;
+
+  const innerArea = computePolygonAreaSqMeters(openInner);
+  const outerArea = computePolygonAreaSqMeters(openOuter);
+  if (innerArea <= 0 || outerArea <= innerArea) return false;
+
+  const innerBox = computeRingBBoxUtm(openInner);
+  const outerBox = computeRingBBoxUtm(openOuter);
+  if (
+    innerBox.minX < outerBox.minX - eps ||
+    innerBox.maxX > outerBox.maxX + eps ||
+    innerBox.minY < outerBox.minY - eps ||
+    innerBox.maxY > outerBox.maxY + eps
+  ) {
+    return false;
+  }
+
+  let hasStrictlyInteriorPoint = false;
+  for (let i = 0; i < openInner.length; i++) {
+    const v = openInner[i];
+    const onB = isPointOnRingBoundaryUtm(v, openOuter, eps);
+    if (!onB) {
+      if (!isPointInRingUtm(v, openOuter)) return false;
+      hasStrictlyInteriorPoint = true;
+    }
+
+    const next = openInner[(i + 1) % openInner.length];
+    const mid: [number, number] = [(v[0] + next[0]) * 0.5, (v[1] + next[1]) * 0.5];
+    const midOnB = isPointOnRingBoundaryUtm(mid, openOuter, eps);
+    if (!midOnB) {
+      if (!isPointInRingUtm(mid, openOuter)) return false;
+      hasStrictlyInteriorPoint = true;
+    }
+  }
+
+  if (!hasStrictlyInteriorPoint) return false;
+  if (doRingsEdgesProperlyCrossUtm(openInner, openOuter)) return false;
+  return true;
+}
+
+/**
+ * Returns true if two rings overlap in area or have intersecting interiors (used to reject
+ * overlapping/nested holes within the same outer polygon).
+ */
+export function doRingsOverlapOrIntersectUtm(
+  ringA: readonly [number, number][],
+  ringB: readonly [number, number][],
+  eps = 1e-4
+): boolean {
+  const openA = stripClosedRingDuplicates(ringA, 1e-7);
+  const openB = stripClosedRingDuplicates(ringB, 1e-7);
+  if (openA.length < 3 || openB.length < 3) return false;
+
+  const boxA = computeRingBBoxUtm(openA);
+  const boxB = computeRingBBoxUtm(openB);
+  if (
+    boxA.maxX < boxB.minX - eps ||
+    boxB.maxX < boxA.minX - eps ||
+    boxA.maxY < boxB.minY - eps ||
+    boxB.maxY < boxA.minY - eps
+  ) {
+    return false;
+  }
+
+  if (doRingsEdgesProperlyCrossUtm(openA, openB)) return true;
+
+  // Check if any vertex or edge midpoint of A is strictly inside B, or vice versa
+  for (let i = 0; i < openA.length; i++) {
+    const v = openA[i];
+    if (!isPointOnRingBoundaryUtm(v, openB, eps) && isPointInRingUtm(v, openB)) return true;
+    const next = openA[(i + 1) % openA.length];
+    const mid: [number, number] = [(v[0] + next[0]) * 0.5, (v[1] + next[1]) * 0.5];
+    if (!isPointOnRingBoundaryUtm(mid, openB, eps) && isPointInRingUtm(mid, openB)) return true;
+  }
+  for (let i = 0; i < openB.length; i++) {
+    const v = openB[i];
+    if (!isPointOnRingBoundaryUtm(v, openA, eps) && isPointInRingUtm(v, openA)) return true;
+    const next = openB[(i + 1) % openB.length];
+    const mid: [number, number] = [(v[0] + next[0]) * 0.5, (v[1] + next[1]) * 0.5];
+    if (!isPointOnRingBoundaryUtm(mid, openA, eps) && isPointInRingUtm(mid, openA)) return true;
+  }
+  return false;
+}
+
+export interface BuildingPolygonTopologyValidation {
+  valid: boolean;
+  reason?:
+    | 'degenerate_outer'
+    | 'outer_self_intersects'
+    | 'degenerate_hole'
+    | 'hole_self_intersects'
+    | 'hole_escapes_outer'
+    | 'holes_overlap'
+    | 'net_area_too_small';
+}
+
+/**
+ * Validates 2D OGC-style polygon topology for a building footprint (`outerRing` + `holes`).
+ */
+export function validateBuildingPolygonTopologyUtm(
+  outerRing: readonly [number, number][],
+  holes: readonly (readonly [number, number][])[] = [],
+  minNetAreaSqMeters: number = RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM
+): BuildingPolygonTopologyValidation {
+  if (outerRing.length < 4) return { valid: false, reason: 'degenerate_outer' };
+  const outerArea = computePolygonAreaSqMeters(outerRing);
+  if (outerArea < minNetAreaSqMeters) return { valid: false, reason: 'degenerate_outer' };
+  if (doesRingSelfIntersectUtm(outerRing)) return { valid: false, reason: 'outer_self_intersects' };
+
+  let totalHoleArea = 0;
+  for (let i = 0; i < holes.length; i++) {
+    const h = holes[i];
+    if (h.length < 4) return { valid: false, reason: 'degenerate_hole' };
+    const hArea = computePolygonAreaSqMeters(h);
+    if (hArea <= 0) return { valid: false, reason: 'degenerate_hole' };
+    if (doesRingSelfIntersectUtm(h)) return { valid: false, reason: 'hole_self_intersects' };
+    if (!isRingEnclosedByOuterUtm(h, outerRing)) return { valid: false, reason: 'hole_escapes_outer' };
+    totalHoleArea += hArea;
+  }
+
+  for (let i = 0; i < holes.length; i++) {
+    for (let j = i + 1; j < holes.length; j++) {
+      if (doRingsOverlapOrIntersectUtm(holes[i], holes[j])) {
+        return { valid: false, reason: 'holes_overlap' };
+      }
+    }
+  }
+
+  if (outerArea - totalHoleArea < minNetAreaSqMeters) {
+    return { valid: false, reason: 'net_area_too_small' };
+  }
+
+  return { valid: true };
+}
+
+export interface SafeSimplifiedRingResult {
+  ring: [number, number][];
+  appliedToleranceMeters: number;
+  fallbackUsed: boolean;
+}
+
+/**
+ * Simplifies a single closed building ring with progressive tolerance fallback
+ * (`tol -> 0.5*tol -> 0.25*tol -> 0`) so Douglas-Peucker simplification never introduces
+ * self-intersections or discards a valid source building ring.
+ */
+export function simplifyBuildingRingSafelyUtm(
+  ring: readonly [number, number][],
+  toleranceMeters: number,
+  minAreaSqMeters: number = RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM
+): SafeSimplifiedRingResult | null {
+  const open = stripClosedRingDuplicates(ring, 1e-7);
+  if (open.length < 3) return null;
+  const cleaned: [number, number][] = [...open, [open[0][0], open[0][1]]];
+
+  const candidates =
+    toleranceMeters > 0
+      ? [toleranceMeters, toleranceMeters * 0.5, toleranceMeters * 0.25, 0]
+      : [0];
+
+  for (const tol of candidates) {
+    const simp = simplifyClosedRingUtm(cleaned, tol);
+    if (!simp) continue;
+    if (computePolygonAreaSqMeters(simp) < minAreaSqMeters) continue;
+    if (doesRingSelfIntersectUtm(simp)) continue;
+    return {
+      ring: simp,
+      appliedToleranceMeters: tol,
+      fallbackUsed: tol < toleranceMeters,
+    };
+  }
+  return null;
+}
+
+export interface SafeSimplifiedBuildingPolygonResult {
+  outer: [number, number][];
+  holes: [number, number][][];
+  appliedToleranceMeters: number;
+  fallbackUsed: boolean;
+}
+
+/**
+ * Simplifies a building polygon (outer ring + enclosed courtyard holes) with progressive
+ * tolerance fallback (`tol -> 0.5*tol -> 0.25*tol -> 0`) validated against full 2D polygon
+ * topology (`validateBuildingPolygonTopologyUtm`). Guarantees that valid source footprints
+ * with holes never suffer simplification-induced self-intersections, hole escapes, or hole overlaps.
+ */
+export function simplifyBuildingPolygonSafelyUtm(
+  rawOuter: readonly [number, number][],
+  rawHoles: readonly (readonly [number, number][])[],
+  toleranceMeters: number,
+  minNetAreaSqMeters: number = RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM,
+  minHoleAreaSqMeters: number = 4.0
+): SafeSimplifiedBuildingPolygonResult | null {
+  const outerOpen = stripClosedRingDuplicates(rawOuter, 1e-7);
+  if (outerOpen.length < 3) return null;
+  const cleanedOuter: [number, number][] = [...outerOpen, [outerOpen[0][0], outerOpen[0][1]]];
+  const cleanedHoles: [number, number][][] = [];
+  for (const h of rawHoles) {
+    const ho = stripClosedRingDuplicates(h, 1e-7);
+    if (ho.length < 3) continue;
+    cleanedHoles.push([...ho, [ho[0][0], ho[0][1]]]);
+  }
+
+  const candidates =
+    toleranceMeters > 0
+      ? [toleranceMeters, toleranceMeters * 0.5, toleranceMeters * 0.25, 0]
+      : [0];
+
+  for (const tol of candidates) {
+    const simpOuter = simplifyClosedRingUtm(cleanedOuter, tol);
+    if (!simpOuter) continue;
+    if (doesRingSelfIntersectUtm(simpOuter)) continue;
+
+    let holeFallback = false;
+    const simpHoles: [number, number][][] = [];
+    let holesOk = true;
+    for (const h of cleanedHoles) {
+      const hCandidates = tol > 0 ? [tol, tol * 0.5, tol * 0.25, 0] : [0];
+      let chosenHole: [number, number][] | null = null;
+      for (const hTol of hCandidates) {
+        const sh = simplifyClosedRingUtm(h, hTol);
+        if (!sh) continue;
+        if (computePolygonAreaSqMeters(sh) < minHoleAreaSqMeters) continue;
+        if (doesRingSelfIntersectUtm(sh)) continue;
+        if (!isRingEnclosedByOuterUtm(sh, simpOuter)) continue;
+        chosenHole = sh;
+        if (hTol < toleranceMeters) holeFallback = true;
+        break;
+      }
+      if (!chosenHole) {
+        holesOk = false;
+        break;
+      }
+      simpHoles.push(chosenHole);
+    }
+
+    if (!holesOk) continue;
+
+    const validation = validateBuildingPolygonTopologyUtm(
+      simpOuter,
+      simpHoles,
+      minNetAreaSqMeters
+    );
+    if (validation.valid) {
+      return {
+        outer: simpOuter,
+        holes: simpHoles,
+        appliedToleranceMeters: tol,
+        fallbackUsed: tol < toleranceMeters || holeFallback,
+      };
+    }
+  }
+  return null;
+}
+

@@ -19,17 +19,22 @@ import {
   RVMAP_DEFAULT_CHUNK_SIZE_METERS,
   RVMAP_DESTINATION_ROUNDTRIP_TOLERANCE_METERS,
   RVMAP_QUANTIZED_ANCHOR_TOLERANCE_METERS,
+  RVMAP_SCHEMA_VERSION,
   computeGeneralizationPolicyHash,
   computePolygonAreaSqMeters,
   computeRingSignedAreaSqMeters,
   decodeRegionalLayerPayload,
   encodeRegionalLayerPayload,
   formatRegionalChunkKey,
+  parseRegionalChunkIndexTuple,
+  simplifyBuildingPolygonSafelyUtm,
+  simplifyBuildingRingSafelyUtm,
   simplifyClosedRingUtm,
   simplifyPolylineUtm,
   studyLocalToRegionalDestination,
   utmToRegionalChunkCoord,
   utmToRegionalDestination,
+  validateBuildingPolygonTopologyUtm,
   validateRegionalVectorMapMetadata,
   wgs84ToRegionalDestination,
   type RegionalVectorFeature,
@@ -85,6 +90,9 @@ import {
 import { isPointInOverijssel } from '../server/osm/overijsselBoundary';
 import { parseBuildRegionalVectorMapCli } from '../../scripts/build-regional-vector-map';
 import { parseRegionalVectorMapBenchmarkCli } from '../../benchmarks/regionalVectorMapRunner';
+import { auditRegionalBuildingCompleteness } from '../server/osm/GeographicCoverageAudit';
+import { deflateSync } from 'node:zlib';
+import crypto from 'node:crypto';
 
 /**
  * Helper: creates a minimal canonical-schema Overijssel SQLite spatial store containing
@@ -2572,4 +2580,966 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
     assert.equal(baseCli.compareBaseline, false);
   });
 });
+
+describe('TKT-048 Regional Building Correctness', () => {
+  function createUtmFixtureStore(dbPath: string) {
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE nodes (id INTEGER PRIMARY KEY, lon REAL NOT NULL, lat REAL NOT NULL, tags_json TEXT);
+      CREATE VIRTUAL TABLE tagged_node_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+      CREATE TABLE ways (id INTEGER PRIMARY KEY, refs_json TEXT NOT NULL, tags_json TEXT);
+      CREATE VIRTUAL TABLE way_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+      CREATE TABLE relations (id INTEGER PRIMARY KEY, members_json TEXT NOT NULL, tags_json TEXT);
+      CREATE VIRTUAL TABLE relation_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+    `);
+
+    const insMeta = db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
+    for (const [k, v] of [
+      ['schema_version', OVERIJSSEL_INDEX_SCHEMA_VERSION],
+      ['snapshot_id', OVERIJSSEL_SNAPSHOT_ID],
+      ['snapshot_mode', 'canonical'],
+      ['source_file', 'overijssel-261114.osm.pbf'],
+      ['source_sha256', OVERIJSSEL_PBF_EXPECTED_SHA256],
+      ['osm_timestamp_iso', OVERIJSSEL_OSM_TIMESTAMP_ISO],
+      ['attribution', OVERIJSSEL_ATTRIBUTION],
+      ['node_count', '0'],
+      ['tagged_node_count', '0'],
+      ['way_count', '0'],
+      ['relation_count', '0'],
+      ['bbox_min_lon', '6.65'],
+      ['bbox_max_lon', '7.05'],
+      ['bbox_min_lat', '52.15'],
+      ['bbox_max_lat', '52.38'],
+    ] as const) {
+      insMeta.run(k, v);
+    }
+
+    const insNode = db.prepare('INSERT INTO nodes (id, lon, lat, tags_json) VALUES (?, ?, ?, ?)');
+    const insWay = db.prepare('INSERT INTO ways (id, refs_json, tags_json) VALUES (?, ?, ?)');
+    const insWayRt = db.prepare(
+      'INSERT INTO way_rtree (id, min_lon, max_lon, min_lat, max_lat) VALUES (?, ?, ?, ?, ?)'
+    );
+    const insRel = db.prepare('INSERT INTO relations (id, members_json, tags_json) VALUES (?, ?, ?)');
+    const insRelRt = db.prepare(
+      'INSERT INTO relation_rtree (id, min_lon, max_lon, min_lat, max_lat) VALUES (?, ?, ?, ?, ?)'
+    );
+
+    let nextNodeId = 10_000;
+    const nodeByCoordKey = new Map<string, number>();
+
+    const getOrCreateNode = (e: number, n: number): { id: number; lon: number; lat: number } => {
+      const key = `${e.toFixed(3)},${n.toFixed(3)}`;
+      const [lon, lat] = utm32NToGeo(e, n);
+      let id = nodeByCoordKey.get(key);
+      if (id === undefined) {
+        id = nextNodeId++;
+        nodeByCoordKey.set(key, id);
+        insNode.run(id, lon, lat, null);
+      }
+      return { id, lon, lat };
+    };
+
+    const addWayUtm = (
+      wayId: number,
+      pts: [number, number][],
+      tags: Record<string, string> = {}
+    ) => {
+      const refs: number[] = [];
+      let minLon = Infinity;
+      let maxLon = -Infinity;
+      let minLat = Infinity;
+      let maxLat = -Infinity;
+      for (const [e, n] of pts) {
+        const node = getOrCreateNode(e, n);
+        refs.push(node.id);
+        if (node.lon < minLon) minLon = node.lon;
+        if (node.lon > maxLon) maxLon = node.lon;
+        if (node.lat < minLat) minLat = node.lat;
+        if (node.lat > maxLat) maxLat = node.lat;
+      }
+      insWay.run(wayId, JSON.stringify(refs), JSON.stringify(tags));
+      insWayRt.run(wayId, minLon, maxLon, minLat, maxLat);
+      return { minLon, maxLon, minLat, maxLat };
+    };
+
+    const addRelation = (
+      relId: number,
+      members: Array<{ type: 'way' | 'node' | 'relation'; ref: number; role: string }>,
+      tags: Record<string, string>,
+      utmBbox: [number, number, number, number]
+    ) => {
+      const [minLon, minLat] = utm32NToGeo(utmBbox[0], utmBbox[1]);
+      const [maxLon, maxLat] = utm32NToGeo(utmBbox[2], utmBbox[3]);
+      insRel.run(relId, JSON.stringify(members), JSON.stringify(tags));
+      insRelRt.run(relId, minLon, maxLon, minLat, maxLat);
+    };
+
+    const finalize = () => {
+      const nc = (db.prepare('SELECT COUNT(*) AS c FROM nodes').get() as { c: number }).c;
+      const wc = (db.prepare('SELECT COUNT(*) AS c FROM ways').get() as { c: number }).c;
+      const rc = (db.prepare('SELECT COUNT(*) AS c FROM relations').get() as { c: number }).c;
+      const upd = db.prepare('UPDATE metadata SET value = ? WHERE key = ?');
+      upd.run(String(nc), 'node_count');
+      upd.run(String(wc), 'way_count');
+      upd.run(String(rc), 'relation_count');
+      db.close();
+    };
+
+    return { addWayUtm, addRelation, finalize };
+  }
+
+  const rectRing = (e0: number, n0: number, w: number, h: number): [number, number][] => [
+    [e0, n0],
+    [e0 + w, n0],
+    [e0 + w, n0 + h],
+    [e0, n0 + h],
+    [e0, n0],
+  ];
+
+  it('handles F-01 building multipolygons: deduplication, outer-only inheritance, disconnected outers, reversed node-ID stitching, incomplete reporting, and non-suppression of unrelated features', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt048-f01-'));
+    try {
+      const osmPath = path.join(tmpDir, 'osm.sqlite');
+      const packPath = path.join(tmpDir, 'pack.rvmap.sqlite');
+      const fx = createUtmFixtureStore(osmPath);
+
+      const baseE = 349_200;
+      const baseN = 5_792_200;
+
+      // 1. Dual-tagged multipolygon building (outer way + relation both tagged building=office)
+      fx.addWayUtm(101, rectRing(baseE, baseN, 40, 30), { building: 'office', name: 'Office Outer' });
+      fx.addWayUtm(102, rectRing(baseE + 12, baseN + 8, 16, 14), {});
+      fx.addRelation(
+        9001,
+        [
+          { type: 'way', ref: 101, role: 'outer' },
+          { type: 'way', ref: 102, role: 'inner' },
+        ],
+        { type: 'multipolygon', building: 'office', name: 'Dual Tagged HQ' },
+        [baseE - 5, baseN - 5, baseE + 45, baseN + 35]
+      );
+
+      // 2. Outer-only-tagged building multipolygon (relation only has type=multipolygon; outer carries building=commercial)
+      fx.addWayUtm(103, rectRing(baseE + 80, baseN, 36, 28), { building: 'commercial', name: 'Legacy Courtyard Shop' });
+      fx.addWayUtm(104, rectRing(baseE + 90, baseN + 8, 12, 10), {});
+      fx.addRelation(
+        9002,
+        [
+          { type: 'way', ref: 103, role: 'outer' },
+          { type: 'way', ref: 104, role: 'inner' },
+        ],
+        { type: 'multipolygon' },
+        [baseE + 75, baseN - 5, baseE + 120, baseN + 35]
+      );
+
+      // 3. Disconnected outer components + fragmented reversed outer way stitched by OSM node IDs + holes matched strictly to enclosing outer
+      // Outer A (at x+160): split across 3 open ways, middle way REVERSED!
+      fx.addWayUtm(105, [
+        [baseE + 160, baseN],
+        [baseE + 200, baseN],
+      ]);
+      fx.addWayUtm(106, [
+        // Reversed segment: (200, 30) -> (200, 0) instead of (200, 0) -> (200, 30)
+        [baseE + 200, baseN + 30],
+        [baseE + 200, baseN],
+      ]);
+      fx.addWayUtm(107, [
+        [baseE + 200, baseN + 30],
+        [baseE + 160, baseN + 30],
+        [baseE + 160, baseN],
+      ]);
+      // Hole inside Outer A
+      fx.addWayUtm(108, rectRing(baseE + 170, baseN + 8, 14, 12));
+      // Outer B (disconnected at x+230) with its own hole
+      fx.addWayUtm(109, rectRing(baseE + 230, baseN, 30, 30));
+      fx.addWayUtm(110, rectRing(baseE + 238, baseN + 8, 10, 10));
+      fx.addRelation(
+        9003,
+        [
+          { type: 'way', ref: 105, role: 'outer' },
+          { type: 'way', ref: 106, role: 'outer' },
+          { type: 'way', ref: 107, role: 'outer' },
+          { type: 'way', ref: 108, role: 'inner' },
+          { type: 'way', ref: 109, role: 'outer' },
+          { type: 'way', ref: 110, role: 'inner' },
+        ],
+        { type: 'multipolygon', building: 'industrial', name: 'Twin Wing Plant' },
+        [baseE + 155, baseN - 5, baseE + 265, baseN + 35]
+      );
+
+      // 4. Incomplete building multipolygon (missing outer way 999888) — MUST NOT silently emit misleading solid outer way 111
+      fx.addWayUtm(111, rectRing(baseE, baseN + 80, 30, 25), { building: 'yes' });
+      fx.addRelation(
+        9004,
+        [
+          { type: 'way', ref: 111, role: 'outer' },
+          { type: 'way', ref: 999_888, role: 'inner' },
+        ],
+        { type: 'multipolygon', building: 'yes', name: 'Broken Incomplete Building' },
+        [baseE - 5, baseN + 75, baseE + 35, baseN + 110]
+      );
+
+      // 5. Non-suppression of independent features:
+      //    (a) Standalone building way 113 inside forest multipolygon 9005 inner hole MUST still be emitted as a building
+      //    (b) Strategic highway=tertiary on outer way 114 of building multipolygon 9006 MUST still emit its road while building is emitted once via relation 9006
+      fx.addWayUtm(112, rectRing(baseE + 300, baseN, 200, 200), {});
+      fx.addWayUtm(113, rectRing(baseE + 360, baseN + 60, 25, 20), { building: 'house', name: 'Forest Lodge' });
+      fx.addRelation(
+        9005,
+        [
+          { type: 'way', ref: 112, role: 'outer' },
+          { type: 'way', ref: 113, role: 'inner' },
+        ],
+        { type: 'multipolygon', landuse: 'forest', name: 'Lodge Woods' },
+        [baseE + 295, baseN - 5, baseE + 505, baseN + 205]
+      );
+
+      fx.addWayUtm(114, rectRing(baseE + 100, baseN + 100, 40, 25), {
+        building: 'roof',
+        highway: 'tertiary',
+        name: 'Covered Ring Passage',
+      });
+      fx.addWayUtm(115, rectRing(baseE + 112, baseN + 106, 12, 10), {});
+      fx.addRelation(
+        9006,
+        [
+          { type: 'way', ref: 114, role: 'outer' },
+          { type: 'way', ref: 115, role: 'inner' },
+        ],
+        { type: 'multipolygon', building: 'roof', name: 'Covered Ring Passage' },
+        [baseE + 95, baseN + 95, baseE + 145, baseN + 130]
+      );
+
+      fx.finalize();
+
+      const built = buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmPath,
+        outPath: packPath,
+        preset: 'twente-pilot',
+      });
+
+      assert.equal(built.metadata.schemaVersion, RVMAP_SCHEMA_VERSION);
+      assert.equal(built.metadata.omittedCounts.incompleteBuildingRelationsOmitted, 1);
+
+      const store = new RegionalVectorMapSqliteStore(packPath);
+      try {
+        const allBldgs = [
+          ...store.readDecodedLayerFeatures('buildings_major'),
+          ...store.readDecodedLayerFeatures('buildings_detail'),
+        ];
+        const byId = new Map(allBldgs.map((f) => [f.id, f]));
+
+        // 1. Dual-tagged deduplicated
+        assert.ok(byId.has('osm:relation:9001'), 'Dual-tagged relation 9001 must be emitted');
+        assert.equal(byId.has('osm:way:101'), false, 'Dual-tagged outer way 101 must be suppressed');
+        assert.equal((byId.get('osm:relation:9001')!.coords as unknown[][]).length, 2, 'Courtyard hole preserved');
+
+        // 2. Outer-only inherited
+        assert.ok(byId.has('osm:relation:9002'), 'Outer-only relation 9002 must inherit building classification');
+        assert.equal(byId.has('osm:way:103'), false, 'Outer-only way 103 must be suppressed');
+        assert.equal(byId.get('osm:relation:9002')!.kind, 'building_commercial');
+        assert.equal((byId.get('osm:relation:9002')!.coords as unknown[][]).length, 2, 'Inherited multipolygon preserves hole');
+
+        // 3. Disconnected outers + reversed fragmented ring stitched by node ID
+        const twin = byId.get('osm:relation:9003');
+        assert.ok(twin, 'Disconnected twin-wing relation 9003 must be emitted');
+        assert.equal(twin!.geomType, 'MultiPolygon');
+        const parts = twin!.coords as [number, number][][][];
+        assert.equal(parts.length, 2, 'Both disconnected outers must be preserved');
+        assert.equal(parts[0].length, 2, 'First outer component must have its matched hole');
+        assert.equal(parts[1].length, 2, 'Second outer component must have its matched hole');
+
+        // 4. Incomplete building relation NOT silently turned into solid outer
+        assert.equal(byId.has('osm:relation:9004'), false, 'Incomplete building relation 9004 omitted');
+        assert.equal(byId.has('osm:way:111'), false, 'Outer way 111 of incomplete building relation must not silently emit a misleading solid footprint');
+
+        // 5. Non-suppression of unrelated features
+        assert.ok(byId.has('osm:way:113'), 'Building way 113 inside forest multipolygon hole must NOT be suppressed');
+        assert.ok(byId.has('osm:relation:9006'), 'Building multipolygon 9006 emitted once');
+        assert.equal(byId.has('osm:way:114'), false, 'Outer way 114 not duplicated as building');
+        const secondaryRoads = store.readDecodedLayerFeatures('transport_secondary');
+        assert.ok(
+          secondaryRoads.some((f) => f.id === 'osm:way:114'),
+          'Independent highway=tertiary role on way 114 must NOT be suppressed'
+        );
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles F-02 multi-tag ways cleanly without swallowing physical buildings or emitting invalid/duplicate footprints', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt048-f02-'));
+    try {
+      const osmPath = path.join(tmpDir, 'osm.sqlite');
+      const packPath = path.join(tmpDir, 'pack.rvmap.sqlite');
+      const fx = createUtmFixtureStore(osmPath);
+
+      const baseE = 349_200;
+      const baseN = 5_792_400;
+
+      // Valid closed highway=footway + building=roof
+      fx.addWayUtm(201, rectRing(baseE, baseN, 18, 12), { highway: 'footway', building: 'roof' });
+      // Valid closed highway=tertiary + building=roof -> BOTH transport_secondary AND building!
+      fx.addWayUtm(202, rectRing(baseE + 40, baseN, 26, 20), { highway: 'tertiary', building: 'roof', name: 'Gatehouse Arch' });
+      // Valid closed barrier=wall + man_made=tower (architectural structure)
+      fx.addWayUtm(203, rectRing(baseE + 90, baseN, 10, 10), { barrier: 'wall', man_made: 'tower', name: 'Watchtower' });
+      // Valid closed barrier=wall + amenity=shelter
+      fx.addWayUtm(204, rectRing(baseE + 120, baseN, 8, 6), { barrier: 'wall', amenity: 'shelter' });
+      // Invalid open way with highway=footway + building=yes -> MUST NOT emit building
+      fx.addWayUtm(
+        205,
+        [
+          [baseE + 150, baseN],
+          [baseE + 165, baseN],
+          [baseE + 165, baseN + 12],
+        ],
+        { highway: 'footway', building: 'yes' }
+      );
+      // Explicit area=no on closed highway=footway + building=yes -> MUST NOT emit building
+      fx.addWayUtm(206, rectRing(baseE + 190, baseN, 14, 14), {
+        highway: 'footway',
+        building: 'yes',
+        area: 'no',
+      });
+      // Closed barrier=wall WITHOUT any physical building/architectural tag -> MUST NOT emit building
+      fx.addWayUtm(207, rectRing(baseE + 220, baseN, 20, 20), { barrier: 'wall' });
+
+      fx.finalize();
+
+      buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmPath,
+        outPath: packPath,
+        preset: 'twente-pilot',
+      });
+
+      const store = new RegionalVectorMapSqliteStore(packPath);
+      try {
+        const allBldgs = [
+          ...store.readDecodedLayerFeatures('buildings_major'),
+          ...store.readDecodedLayerFeatures('buildings_detail'),
+        ];
+        const ids = allBldgs.map((f) => f.id);
+        assert.equal(ids.length, new Set(ids).size, 'No duplicate building IDs allowed');
+        const idSet = new Set(ids);
+
+        assert.equal(idSet.has('osm:way:201'), true, 'Closed highway=footway + building=roof preserved');
+        assert.equal(idSet.has('osm:way:202'), true, 'Closed highway=tertiary + building=roof preserved as building');
+        assert.equal(idSet.has('osm:way:203'), true, 'Closed barrier=wall + man_made=tower preserved as building');
+        assert.equal(idSet.has('osm:way:204'), true, 'Closed barrier=wall + amenity=shelter preserved as building');
+        assert.equal(idSet.has('osm:way:205'), false, 'Open building way must not emit building polygon');
+        assert.equal(idSet.has('osm:way:206'), false, 'area=no multi-tag way must not emit building polygon');
+        assert.equal(idSet.has('osm:way:207'), false, 'Plain barrier=wall without building role must not emit building');
+
+        const secondary = store.readDecodedLayerFeatures('transport_secondary');
+        assert.ok(
+          secondary.some((f) => f.id === 'osm:way:202'),
+          'highway=tertiary + building=roof must still emit its transport_secondary road'
+        );
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles F-04 net-area tiering and progressive topology-safe building simplification without losing valid source buildings', () => {
+    // 1. Direct topology & progressive simplification fallback unit checks
+    // Curved narrow alley concavity where right wall bows 1.1 m (dropped at tol=1.5 m -> chord at x=12.5)
+    // while left wall bows 2.7 m (kept at tol=1.5 m -> peak at x=13.2), guaranteeing DP self-intersection at 1.5 m
+    // and clean topology recovery at 0.75 m fallback!
+    const pinchOuter: [number, number][] = [
+      [0, 0],
+      [25, 0],
+      [25, 25],
+      [12.5, 25],
+      [13.6, 12.5],
+      [12.5, 2],
+      [10.5, 2],
+      [13.2, 12.5],
+      [10.5, 25],
+      [0, 25],
+      [0, 0],
+    ];
+    assert.equal(
+      validateBuildingPolygonTopologyUtm(pinchOuter, []).valid,
+      true,
+      'Source curved-alley building polygon must be topologically valid'
+    );
+    const naiveDp = simplifyClosedRingUtm(pinchOuter, 1.5);
+    assert.ok(naiveDp !== null);
+    assert.equal(
+      validateBuildingPolygonTopologyUtm(naiveDp!, []).valid,
+      false,
+      'Unvalidated 1.5 m DP simplification must reproduce self-intersection on curved alley'
+    );
+    const safePinch = simplifyBuildingRingSafelyUtm(pinchOuter, 1.5, 1.0);
+    assert.ok(safePinch !== null, 'Safe simplification must never discard a valid source building ring');
+    assert.equal(
+      validateBuildingPolygonTopologyUtm(safePinch!.ring, []).valid,
+      true,
+      'Simplified curved-alley ring must remain strictly non-self-intersecting'
+    );
+    assert.equal(safePinch!.fallbackUsed, true, 'Aggressive 1.5 m DP should trigger progressive fallback on curved alley');
+
+    // Outward bump around a courtyard tucked right up to y=24.2 (1.5 m DP flattens the outward bump straight through the hole!)
+    const bumpOuter: [number, number][] = [
+      [0, 0],
+      [25, 0],
+      [25, 23.0],
+      [18, 23.0],
+      [12.5, 24.4],
+      [7, 23.0],
+      [0, 23.0],
+      [0, 0],
+    ];
+    const closeHole: [number, number][] = [
+      [10.0, 20.0],
+      [10.0, 23.7],
+      [15.0, 23.7],
+      [15.0, 20.0],
+      [10.0, 20.0],
+    ];
+    assert.equal(validateBuildingPolygonTopologyUtm(bumpOuter, [closeHole]).valid, true);
+    const safeCourtyard = simplifyBuildingPolygonSafelyUtm(bumpOuter, [closeHole], 1.5, 1.0);
+    assert.ok(safeCourtyard !== null, 'Valid thin-walled courtyard building must never be dropped');
+    assert.equal(safeCourtyard!.holes.length, 1, 'Courtyard hole must be preserved');
+    assert.equal(
+      validateBuildingPolygonTopologyUtm(safeCourtyard!.outer, safeCourtyard!.holes).valid,
+      true,
+      'Courtyard topology must remain valid after progressive fallback'
+    );
+    assert.equal(safeCourtyard!.fallbackUsed, true, 'Hole-crossing simplification must trigger progressive fallback');
+
+    // 2. End-to-end builder check: net area < 400 m² (gross 484 m² - hole 144 m² = 340 m²) -> buildings_detail!
+    //    Plus end-to-end pinch-neck building verifies buildingSimplificationFallbacks >= 1 and valid output polygon
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt048-f04-'));
+    try {
+      const osmPath = path.join(tmpDir, 'osm.sqlite');
+      const packPath = path.join(tmpDir, 'pack.rvmap.sqlite');
+      const fx = createUtmFixtureStore(osmPath);
+      const baseE = 349_400;
+      const baseN = 5_792_400;
+
+      // Courtyard building: gross 22x22 = 484 m² (>= 400), hole 12x12 = 144 m² -> NET = 340 m² (< 400 => buildings_detail!)
+      fx.addWayUtm(301, rectRing(baseE, baseN, 22, 22), {});
+      fx.addWayUtm(302, rectRing(baseE + 5, baseN + 5, 12, 12), {});
+      fx.addRelation(
+        9301,
+        [
+          { type: 'way', ref: 301, role: 'outer' },
+          { type: 'way', ref: 302, role: 'inner' },
+        ],
+        { type: 'multipolygon', building: 'house', name: 'Net-Area Courtyard' },
+        [baseE - 2, baseN - 2, baseE + 24, baseN + 24]
+      );
+
+      // Large pinch-neck building (~585 m² >= 400 m² -> buildings_major with 1.5 m tolerance -> triggers fallback!)
+      const shiftedPinch: [number, number][] = pinchOuter.map(([x, y]) => [baseE + 60 + x, baseN + y]);
+      fx.addWayUtm(303, shiftedPinch, { building: 'industrial', name: 'Pinch Hall' });
+
+      fx.finalize();
+
+      const built = buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmPath,
+        outPath: packPath,
+        preset: 'twente-pilot',
+      });
+
+      assert.ok(
+        (built.metadata.omittedCounts.buildingSimplificationFallbacks ?? 0) >= 1,
+        'Builder must record progressive simplification fallbacks'
+      );
+
+      const store = new RegionalVectorMapSqliteStore(packPath);
+      try {
+        const major = store.readDecodedLayerFeatures('buildings_major');
+        const detail = store.readDecodedLayerFeatures('buildings_detail');
+
+        assert.equal(
+          major.some((f) => f.id === 'osm:relation:9301'),
+          false,
+          'Building with gross 484 m² but net 340 m² (< 400 m²) must NOT be placed in buildings_major'
+        );
+        const courtyard = detail.find((f) => f.id === 'osm:relation:9301');
+        assert.ok(courtyard, 'Building with net area 340 m² must be placed in buildings_detail');
+        assert.equal((courtyard!.coords as unknown[][]).length, 2, 'Courtyard hole preserved');
+
+        const pinch = major.find((f) => f.id === 'osm:way:303');
+        assert.ok(pinch, 'Large valid pinch-neck building must be preserved in buildings_major');
+        const pinchRings = pinch!.coords as [number, number][][];
+        assert.equal(
+          validateBuildingPolygonTopologyUtm(pinchRings[0], pinchRings.slice(1)).valid,
+          true,
+          'Decoded pinch-neck building geometry must be topologically valid'
+        );
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles F-03 extent-aware chunk discovery across edges, corners, elongated buildings, eviction protection, stale cancellation, and completeness audit', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt048-f03-'));
+    try {
+      const osmPath = path.join(tmpDir, 'osm.sqlite');
+      const packPath = path.join(tmpDir, 'pack.rvmap.sqlite');
+      const fx = createUtmFixtureStore(osmPath);
+
+      // Pick exact 4,096 m chunk seam inside Twente Pilot:
+      // cx = 85 => East seam at 86 * 4096 = 352,256; cy = 1414 => North seam at 1415 * 4096 = 5,795,840
+      const seamE = 86 * RVMAP_DEFAULT_CHUNK_SIZE_METERS; // 352,256
+      const seamN = 1415 * RVMAP_DEFAULT_CHUNK_SIZE_METERS; // 5,795,840
+
+      // 1. Corner-straddling building (18x18 = 324 m² < 400 m² -> buildings_detail):
+      //    Centroid at (seamE - 1, seamN - 1) -> owned by (85, 1414),
+      //    geometry spans [seamE - 10, seamE + 8] × [seamN - 10, seamN + 8] -> crosses East edge, North edge, AND NE corner into (86, 1415)!
+      fx.addWayUtm(401, rectRing(seamE - 10, seamN - 10, 18, 18), {
+        building: 'house',
+        name: 'Corner Seam House',
+      });
+
+      // 2. Unusually elongated narrow building (2 m × 190 m = 380 m² < 400 m² -> buildings_detail):
+      //    Centered at (seamE - 5, seamN - 500) -> owned by (85, 1414),
+      //    extends from seamE - 100 to seamE + 90 (90 m deep into neighbor chunk (86, 1414)!)
+      fx.addWayUtm(402, rectRing(seamE - 100, seamN - 501, 190, 2), {
+        building: 'roof',
+        name: 'Elongated Platform Canopy',
+      });
+
+      // 3. Normal buildings inside adjacent chunks so (86, 1414), (85, 1415), (86, 1415), and distant (87, 1414) exist
+      fx.addWayUtm(403, rectRing(seamE + 200, seamN - 500, 14, 12), { building: 'house' });
+      fx.addWayUtm(404, rectRing(seamE - 200, seamN + 200, 14, 12), { building: 'house' });
+      fx.addWayUtm(405, rectRing(seamE + 200, seamN + 200, 14, 12), { building: 'house' });
+      fx.addWayUtm(406, rectRing(seamE + RVMAP_DEFAULT_CHUNK_SIZE_METERS + 500, seamN - 500, 14, 12), {
+        building: 'house',
+      });
+
+      fx.finalize();
+
+      buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmPath,
+        outPath: packPath,
+        preset: 'twente-pilot',
+      });
+
+      const store = new RegionalVectorMapSqliteStore(packPath);
+      try {
+        const manifest: RegionalVectorMapManifest = {
+          available: true,
+          sourceKind: 'sqlite_pack',
+          packPath,
+          fileSizeBytes: store.getFileSizeBytes(),
+          metadata: store.getMetadata(),
+          layers: store.listManifestLayers(),
+        };
+        const detailLayer = manifest.layers.find((l) => l.layerId === 'buildings_detail')!;
+        assert.ok(detailLayer.availableChunks && detailLayer.availableChunks.length >= 4);
+
+        // Verify zero feature duplication across chunks
+        const allDetail = store.readDecodedLayerFeatures('buildings_detail');
+        assert.equal(allDetail.length, 6, 'All 6 detail buildings emitted once with zero duplication');
+        assert.equal(new Set(allDetail.map((f) => f.id)).size, 6);
+
+        // Verify 8-tuple extent metadata on chunk (85, 1414) extends past seamE + 90 and seamN + 8
+        const ownerTuple = detailLayer.availableChunks.find((t) => t[0] === 85 && t[1] === 1414);
+        assert.ok(ownerTuple && ownerTuple.length === 8, 'v1.3.0 chunk descriptor must be an 8-tuple');
+        const parsedOwner = parseRegionalChunkIndexTuple(ownerTuple!, RVMAP_DEFAULT_CHUNK_SIZE_METERS);
+        assert.equal(parsedOwner.hasActualBounds, true);
+        assert.ok(
+          parsedOwner.bounds.maxEasting >= seamE + 90,
+          `Expected chunk (85,1414) maxEasting >= ${seamE + 90}, got ${parsedOwner.bounds.maxEasting}`
+        );
+        assert.ok(
+          parsedOwner.bounds.maxNorthing >= seamN + 8,
+          `Expected chunk (85,1414) maxNorthing >= ${seamN + 8}, got ${parsedOwner.bounds.maxNorthing}`
+        );
+
+        // Run reproducible source-to-output completeness audit
+        const completeness = auditRegionalBuildingCompleteness(osmPath, packPath);
+        assert.equal(completeness.reconciliation.reconciledCleanly, true);
+        assert.equal(completeness.reconciliation.unexplainedMissingBuildings.count, 0);
+        assert.equal(completeness.reconciliation.unexplainedExtraBuildings.count, 0);
+        assert.equal(completeness.reconciliation.duplicateMultipolygonOuterEmissions.count, 0);
+        assert.equal(completeness.reconciliation.chunkExtentViolations.count, 0);
+
+        // Lifecycle test: discover across NE corner, elongated far tip, eviction protection, & stale cancellation
+        const resident = new Set<string>();
+        const evicted: string[] = [];
+        let slowOwnerFetch = false;
+        let releaseSlowOwner!: () => void;
+        const committed: string[] = [];
+
+        const controller = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+          manifest,
+          maxLoadedChunksPerLayer: 2,
+          inactiveChunkReleaseGraceMs: null,
+          cancelStaleChunkRequests: true,
+          fetchLayerPayload: async (url, layerId) => {
+            if (layerId === 'buildings_detail') {
+              const m = /chunks\/(-?\d+)\/(-?\d+)$/.exec(url)!;
+              const cx = Number(m[1]);
+              const cy = Number(m[2]);
+              if (slowOwnerFetch && cx === 85 && cy === 1414) {
+                await new Promise<void>((resolve) => {
+                  releaseSlowOwner = resolve;
+                });
+              }
+              return store.readEncodedLayerChunkPayload(layerId, cx, cy);
+            }
+            return store.readEncodedLayerPayload(layerId);
+          },
+          convertFeatures: (decoded) => decoded,
+          commitLayer: () => {},
+          commitLayerChunk: (_layerId, key) => {
+            resident.add(key);
+            committed.push(key);
+          },
+          evictLayerChunk: (_layerId, key) => {
+            resident.delete(key);
+            evicted.push(key);
+          },
+        });
+
+        // A. Viewport STRICTLY inside NE neighbor chunk (86, 1415) touching ONLY the corner overhang of way 401
+        await controller.ensureForViewport(3, {
+          minEasting: seamE + 2,
+          maxEasting: seamE + 50,
+          minNorthing: seamN + 2,
+          maxNorthing: seamN + 50,
+        });
+        assert.deepEqual(
+          [...resident].sort(),
+          ['85:1414'],
+          'Viewport strictly inside NE corner chunk (86,1415) touching only way 401 overhang MUST discover & load owning chunk (85,1414)'
+        );
+
+        // A2. Expand viewport inside (86, 1415) to also intersect way 405 -> BOTH (85, 1414) and (86, 1415) loaded
+        await controller.ensureForViewport(3, {
+          minEasting: seamE + 2,
+          maxEasting: seamE + 220,
+          minNorthing: seamN + 2,
+          maxNorthing: seamN + 220,
+        });
+        assert.deepEqual([...resident].sort(), ['85:1414', '86:1415']);
+
+        // B. Viewport strictly inside (86, 1414) touching ONLY the far eastern tip (+82..+92 m) of elongated way 402 AND way 403 at +200 m
+        //    With maxLoadedChunksPerLayer = 2, owning chunk (85, 1414) AND (86, 1414) MUST BOTH stay protected (86:1415 evicted)
+        await controller.ensureForViewport(3, {
+          minEasting: seamE + 82,
+          maxEasting: seamE + 220,
+          minNorthing: seamN - 510,
+          maxNorthing: seamN - 485,
+        });
+        assert.deepEqual(
+          [...resident].sort(),
+          ['85:1414', '86:1414'],
+          'Extent-required owning chunk (85,1414) must be discovered at +82 m overhang and strictly protected from eviction'
+        );
+        assert.ok(evicted.includes('86:1415'), 'Out-of-viewport chunk (86,1415) evicted normally');
+
+        // C. Pan far away from (85, 1414)'s extended bounds into (86, 1414) + (87, 1414) -> (85, 1414) is now evicted cleanly
+        await controller.ensureForViewport(3, {
+          minEasting: seamE + 190,
+          maxEasting: seamE + RVMAP_DEFAULT_CHUNK_SIZE_METERS + 600,
+          minNorthing: seamN - 510,
+          maxNorthing: seamN - 485,
+        });
+        assert.deepEqual([...resident].sort(), ['86:1414', '87:1414']);
+        assert.ok(evicted.includes('85:1414'), 'Once viewport leaves extended bounds, owning chunk (85,1414) evicts normally');
+
+        // D. Rapid viewport pan away while slow async fetch of straddling chunk (85, 1414) is in flight -> stale response dropped
+        slowOwnerFetch = true;
+        committed.length = 0;
+        const pSlow = controller.ensureForViewport(3, {
+          minEasting: seamE + 82,
+          maxEasting: seamE + 95,
+          minNorthing: seamN - 505,
+          maxNorthing: seamN - 495,
+        });
+        await new Promise((r) => setTimeout(r, 10));
+        // Pan away before slow (85, 1414) completes
+        await controller.ensureForViewport(3, {
+          minEasting: seamE + 190,
+          maxEasting: seamE + RVMAP_DEFAULT_CHUNK_SIZE_METERS + 600,
+          minNorthing: seamN - 510,
+          maxNorthing: seamN - 485,
+        });
+        if (releaseSlowOwner) releaseSlowOwner();
+        await pSlow;
+        assert.equal(
+          committed.includes('85:1414'),
+          false,
+          'Stale async fetch for straddling chunk (85,1414) must not commit after viewport panned away'
+        );
+        assert.deepEqual([...resident].sort(), ['86:1414', '87:1414']);
+
+        controller.dispose();
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('maintains full read and runtime compatibility with legacy RVMAP1 v1.2.0 SQLite packs (4-column layer_chunks)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt048-v12-compat-'));
+    try {
+      const legacyPackPath = path.join(tmpDir, 'legacy-v12.rvmap.sqlite');
+      const { metadata, featuresByLayer } = buildSyntheticRegionalVectorMapDataset('twente-pilot');
+      const legacyMeta = {
+        ...metadata,
+        schemaVersion: '1.2.0',
+        builderVersion: '1.2.0-tkt043-legacy',
+      };
+
+      const db = new DatabaseSync(legacyPackPath);
+      try {
+        db.exec(`
+          CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE TABLE layers (
+            layer_id TEXT PRIMARY KEY,
+            tier TEXT NOT NULL,
+            encoding TEXT NOT NULL,
+            feature_count INTEGER NOT NULL,
+            vertex_count INTEGER NOT NULL,
+            raw_bytes INTEGER NOT NULL,
+            compressed_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            payload BLOB NOT NULL
+          );
+          CREATE TABLE layer_chunks (
+            layer_id TEXT NOT NULL,
+            cx INTEGER NOT NULL,
+            cy INTEGER NOT NULL,
+            encoding TEXT NOT NULL,
+            feature_count INTEGER NOT NULL,
+            vertex_count INTEGER NOT NULL,
+            raw_bytes INTEGER NOT NULL,
+            compressed_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            payload BLOB NOT NULL,
+            PRIMARY KEY (layer_id, cx, cy)
+          );
+        `);
+
+        const insLayer = db.prepare(
+          `INSERT INTO layers (layer_id, tier, encoding, feature_count, vertex_count, raw_bytes, compressed_bytes, sha256, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        const insChunk = db.prepare(
+          `INSERT INTO layer_chunks (layer_id, cx, cy, encoding, feature_count, vertex_count, raw_bytes, compressed_bytes, sha256, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+
+        const layerStats: Array<Record<string, unknown>> = [];
+        for (const layerId of REGIONAL_VECTOR_LAYER_IDS) {
+          const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
+          const feats = featuresByLayer[layerId] ?? [];
+          if (spec.deliveryMode === 'chunked') {
+            const chunkSize = spec.chunkSizeMeters ?? RVMAP_DEFAULT_CHUNK_SIZE_METERS;
+            const byChunk = new Map<string, { cx: number; cy: number; feats: RegionalVectorFeature[] }>();
+            for (const f of feats) {
+              const { cx, cy } = utmToRegionalChunkCoord(f.anchorUtm[0], f.anchorUtm[1], chunkSize);
+              const k = `${cx}:${cy}`;
+              let bucket = byChunk.get(k);
+              if (!bucket) {
+                bucket = { cx, cy, feats: [] };
+                byChunk.set(k, bucket);
+              }
+              bucket.feats.push(f);
+            }
+            let totalRaw = 0;
+            let totalComp = 0;
+            let totalVerts = 0;
+            const hash = crypto.createHash('sha256');
+            for (const bucket of byChunk.values()) {
+              const enc = encodeRegionalLayerPayload({
+                layerId,
+                originEasting: legacyMeta.originEasting,
+                originNorthing: legacyMeta.originNorthing,
+                features: bucket.feats,
+                chunk: { cx: bucket.cx, cy: bucket.cy, chunkSizeMeters: chunkSize },
+              });
+              const v12Payload = { ...enc.payload, schemaVersion: '1.2.0' };
+              const rawBuf = Buffer.from(JSON.stringify(v12Payload), 'utf-8');
+              const compBuf = deflateSync(rawBuf);
+              const sha = crypto.createHash('sha256').update(rawBuf).digest('hex');
+              insChunk.run(
+                layerId,
+                bucket.cx,
+                bucket.cy,
+                'json+deflate',
+                bucket.feats.length,
+                enc.vertexCount,
+                rawBuf.byteLength,
+                compBuf.byteLength,
+                sha,
+                compBuf
+              );
+              totalRaw += rawBuf.byteLength;
+              totalComp += compBuf.byteLength;
+              totalVerts += enc.vertexCount;
+              hash.update(sha);
+            }
+            layerStats.push({
+              layerId,
+              tier: spec.tier,
+              deliveryMode: 'chunked',
+              chunkSizeMeters: chunkSize,
+              chunkCount: byChunk.size,
+              featureCount: feats.length,
+              vertexCount: totalVerts,
+              rawBytes: totalRaw,
+              compressedBytes: totalComp,
+              sha256: hash.digest('hex'),
+            });
+          } else {
+            const enc = encodeRegionalLayerPayload({
+              layerId,
+              originEasting: legacyMeta.originEasting,
+              originNorthing: legacyMeta.originNorthing,
+              features: feats,
+            });
+            const v12Payload = { ...enc.payload, schemaVersion: '1.2.0' };
+            const rawBuf = Buffer.from(JSON.stringify(v12Payload), 'utf-8');
+            const compBuf = deflateSync(rawBuf);
+            const sha = crypto.createHash('sha256').update(rawBuf).digest('hex');
+            insLayer.run(
+              layerId,
+              spec.tier,
+              'json+deflate',
+              feats.length,
+              enc.vertexCount,
+              rawBuf.byteLength,
+              compBuf.byteLength,
+              sha,
+              compBuf
+            );
+            layerStats.push({
+              layerId,
+              tier: spec.tier,
+              deliveryMode: 'monolithic',
+              chunkSizeMeters: null,
+              chunkCount: 0,
+              featureCount: feats.length,
+              vertexCount: enc.vertexCount,
+              rawBytes: rawBuf.byteLength,
+              compressedBytes: compBuf.byteLength,
+              sha256: sha,
+            });
+          }
+        }
+
+        const insMeta = db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
+        for (const [k, v] of [
+          ['format', legacyMeta.format],
+          ['schema_version', '1.2.0'],
+          ['region_id', legacyMeta.regionId],
+          ['snapshot_id', legacyMeta.snapshotId],
+          ['source_sha256', legacyMeta.sourceSha256],
+          ['metadata_json', JSON.stringify(legacyMeta)],
+          ['layer_stats_json', JSON.stringify(layerStats)],
+        ] as const) {
+          insMeta.run(k, v);
+        }
+      } finally {
+        db.close();
+      }
+
+      // Open v1.2.0 pack with RegionalVectorMapSqliteStore
+      const store = new RegionalVectorMapSqliteStore(legacyPackPath, { allowSynthetic: true });
+      try {
+        assert.equal(store.getMetadata().schemaVersion, '1.2.0');
+        assert.equal(store.verifyAllLayersIntegrity().valid, true);
+        const manifest: RegionalVectorMapManifest = {
+          available: true,
+          sourceKind: 'sqlite_pack',
+          packPath: legacyPackPath,
+          fileSizeBytes: store.getFileSizeBytes(),
+          metadata: store.getMetadata(),
+          layers: store.listManifestLayers(),
+        };
+        const detailLayer = manifest.layers.find((l) => l.layerId === 'buildings_detail')!;
+        assert.ok(detailLayer.availableChunks && detailLayer.availableChunks.length > 0);
+        assert.equal(detailLayer.availableChunks[0].length, 4, 'Legacy v1.2.0 pack exposes 4-tuple chunk descriptors');
+
+        // Decode v1.2.0 chunk via both decodeRegionalLayerPayload and decodeEncodedPayloadToOlFeatures
+        const [cx0, cy0] = detailLayer.availableChunks[0];
+        const parsedPayload = store.readEncodedLayerChunkPayload('buildings_detail', cx0, cy0);
+        assert.equal(parsedPayload.schemaVersion, '1.2.0');
+        assert.ok(decodeRegionalLayerPayload(parsedPayload).length > 0);
+        ensureUtm32NOlProjection();
+        assert.ok(decodeEncodedPayloadToOlFeatures(parsedPayload, { compact: true }).features.length > 0);
+
+        // Lifecycle controller loads legacy 4-tuple chunk via nominal chunk bounds fallback
+        const resident = new Set<string>();
+        const ctrl = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+          manifest,
+          fetchLayerPayload: async (url, layerId) => {
+            if (layerId === 'buildings_detail') {
+              const m = /chunks\/(-?\d+)\/(-?\d+)$/.exec(url)!;
+              return store.readEncodedLayerChunkPayload(layerId, Number(m[1]), Number(m[2]));
+            }
+            return store.readEncodedLayerPayload(layerId);
+          },
+          convertFeatures: (decoded) => decoded,
+          commitLayer: () => {},
+          commitLayerChunk: (_id, key) => resident.add(key),
+        });
+        await ctrl.ensureForViewport(3, {
+          minEasting: cx0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+          maxEasting: cx0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+          minNorthing: cy0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 100,
+          maxNorthing: cy0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 200,
+        });
+        assert.ok(resident.has(formatRegionalChunkKey(cx0, cy0)), 'Legacy v1.2.0 chunk loads cleanly via nominal chunk bounds');
+        ctrl.dispose();
+      } finally {
+        store.close();
+      }
+
+      // HTTP handler serves v1.2.0 pack cleanly with matching X-RVMAP-Schema-Version header
+      const httpCtrl = createRegionalVectorMapHttpHandler({
+        packPath: legacyPackPath,
+        allowSyntheticFallback: false,
+        allowSyntheticPack: true,
+      });
+      try {
+        const headers: Record<string, string> = {};
+        let status = 200;
+        let body: any = null;
+        const mockRes: any = {
+          setHeader: (k: string, v: string) => {
+            headers[k.toLowerCase()] = String(v);
+          },
+          status: (s: number) => {
+            status = s;
+            return mockRes;
+          },
+          json: (j: any) => {
+            body = j;
+            return mockRes;
+          },
+        };
+        await httpCtrl.manifestHandler({ headers: {}, query: {} } as any, mockRes);
+        assert.equal(status, 200);
+        assert.equal(headers['x-rvmap-schema-version'], '1.2.0');
+        assert.equal(body.metadata.schemaVersion, '1.2.0');
+      } finally {
+        httpCtrl.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
 

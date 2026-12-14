@@ -3,7 +3,7 @@ import {
   REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
   decodeRegionalLayerPayload,
   formatRegionalChunkKey,
-  utmBoundsToRegionalChunkRange,
+  parseRegionalChunkIndexTuple,
   type EncodedRegionalVectorLayerPayload,
   type RegionalVectorFeature,
   type RegionalVectorLayerId,
@@ -211,6 +211,9 @@ interface ChunkMetaRecord {
   key: string;
   featureCount: number;
   compressedBytes: number;
+  /** Conservative UTM geometry bounds enclosing all features owned by this chunk (v1.3.0) or nominal chunk box (v1.2.0 fallback). */
+  bounds: UtmBox2D;
+  hasActualBounds: boolean;
 }
 
 interface LoadedChunkRecord {
@@ -357,15 +360,24 @@ export class RegionalLayerLifecycleController<TConverted> {
       const manifestEntry = hooks.manifest.layers.find((l) => l.layerId === id);
 
       if (spec.deliveryMode === 'chunked' && spec.chunkSizeMeters !== null) {
+        const chunkSizeMeters = manifestEntry?.chunkSizeMeters ?? spec.chunkSizeMeters;
         const availableByKey = new Map<string, ChunkMetaRecord>();
         for (const tuple of manifestEntry?.availableChunks ?? []) {
-          const [cx, cy, featureCount, compressedBytes] = tuple;
-          const key = formatRegionalChunkKey(cx, cy);
-          availableByKey.set(key, { cx, cy, key, featureCount, compressedBytes });
+          const parsed = parseRegionalChunkIndexTuple(tuple, chunkSizeMeters);
+          const key = formatRegionalChunkKey(parsed.cx, parsed.cy);
+          availableByKey.set(key, {
+            cx: parsed.cx,
+            cy: parsed.cy,
+            key,
+            featureCount: parsed.featureCount,
+            compressedBytes: parsed.compressedBytes,
+            bounds: parsed.bounds,
+            hasActualBounds: parsed.hasActualBounds,
+          });
         }
         const chunkState: ChunkLayerRuntimeState = {
           layerId: id,
-          chunkSizeMeters: manifestEntry?.chunkSizeMeters ?? spec.chunkSizeMeters,
+          chunkSizeMeters,
           chunkUrlTemplate:
             manifestEntry?.chunkUrlTemplate ?? `/api/regional-map/layers/${id}/chunks/{cx}/{cy}`,
           availableByKey,
@@ -1227,29 +1239,42 @@ export class RegionalLayerLifecycleController<TConverted> {
         this.cancelInactiveReleaseTimer(ch);
         if (!viewportUtmBounds) continue;
 
-        const range = utmBoundsToRegionalChunkRange(viewportUtmBounds, ch.chunkSizeMeters);
         const vpCenterE = (viewportUtmBounds.minEasting + viewportUtmBounds.maxEasting) * 0.5;
         const vpCenterN = (viewportUtmBounds.minNorthing + viewportUtmBounds.maxNorthing) * 0.5;
 
+        // Extent-aware chunk selection (TKT-048 F-03):
+        // Select EVERY chunk whose conservative geometry bounds intersect the active viewport,
+        // ensuring buildings that extend past their owning chunk's nominal edge or corner are
+        // always discovered, loaded, and protected from eviction without duplicating geometry.
         const visibleKeys = new Set<string>();
         const metasToEnsure: Array<{ meta: ChunkMetaRecord; distSq: number }> = [];
-        for (let cy = range.minCy; cy <= range.maxCy; cy++) {
-          for (let cx = range.minCx; cx <= range.maxCx; cx++) {
-            const key = formatRegionalChunkKey(cx, cy);
-            const meta = ch.availableByKey.get(key);
-            if (!meta) continue;
-            visibleKeys.add(key);
-            const chunkCenterE = (cx + 0.5) * ch.chunkSizeMeters;
-            const chunkCenterN = (cy + 0.5) * ch.chunkSizeMeters;
-            const distSq =
-              (chunkCenterE - vpCenterE) * (chunkCenterE - vpCenterE) +
-              (chunkCenterN - vpCenterN) * (chunkCenterN - vpCenterN);
-            metasToEnsure.push({ meta, distSq });
+        for (const meta of ch.availableByKey.values()) {
+          const b = meta.bounds;
+          if (
+            b.maxEasting < viewportUtmBounds.minEasting ||
+            b.minEasting > viewportUtmBounds.maxEasting ||
+            b.maxNorthing < viewportUtmBounds.minNorthing ||
+            b.minNorthing > viewportUtmBounds.maxNorthing
+          ) {
+            continue;
           }
+          visibleKeys.add(meta.key);
+          const clampedE = Math.max(b.minEasting, Math.min(vpCenterE, b.maxEasting));
+          const clampedN = Math.max(b.minNorthing, Math.min(vpCenterN, b.maxNorthing));
+          const boxDistSq =
+            (clampedE - vpCenterE) * (clampedE - vpCenterE) +
+            (clampedN - vpCenterN) * (clampedN - vpCenterN);
+          const chunkCenterE = (meta.cx + 0.5) * ch.chunkSizeMeters;
+          const chunkCenterN = (meta.cy + 0.5) * ch.chunkSizeMeters;
+          const centerDistSq =
+            (chunkCenterE - vpCenterE) * (chunkCenterE - vpCenterE) +
+            (chunkCenterN - vpCenterN) * (chunkCenterN - vpCenterN);
+          const distSq = boxDistSq > 0 ? boxDistSq + centerDistSq * 1e-6 : centerDistSq * 1e-6;
+          metasToEnsure.push({ meta, distSq });
         }
 
-        // Load viewport-center chunks first
-        metasToEnsure.sort((a, b) => a.distSq - b.distSq);
+        // Load viewport-center chunks first (nominal owning chunk before straddling neighbors)
+        metasToEnsure.sort((a, b) => a.distSq - b.distSq || a.meta.key.localeCompare(b.meta.key));
 
         // Update LIVE viewport protection set & cancel out-of-viewport stale requests
         ch.activeViewportKeys = visibleKeys;

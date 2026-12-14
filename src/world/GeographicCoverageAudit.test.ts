@@ -528,10 +528,10 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
       storeOptions: { allowCustomSnapshot: true },
     });
 
-    // Empirically confirm in the real RVMAP1 pack that:
-    // (a) Duplicate-tagged multipolygon building emitted BOTH osm:way:5002 AND osm:relation:6001!
-    // (b) Outer-only-tagged multipolygon emitted osm:way:5004 WITHOUT its inner courtyard hole (relation 6002 skipped)!
-    // (c) Highway+building overlap way 5006 was swallowed and is MISSING from buildings!
+    // Empirically confirm in the real RVMAP1 v1.3.0 pack that TKT-048 fixed F-01..F-04:
+    // (a) Duplicate-tagged multipolygon building emits ONLY osm:relation:6001 (NOT duplicate osm:way:5002)
+    // (b) Outer-only-tagged multipolygon inherits building classification on osm:relation:6002 with its inner courtyard hole (NOT solid osm:way:5004)
+    // (c) Multi-tag closed highway+building overlap way 5006 is preserved in Regional 2D buildings
     const rvStore = new RegionalVectorMapSqliteStore(regionalPackPath, {
       allowCustomSnapshot: true,
       allowSynthetic: true,
@@ -542,26 +542,35 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
         ...rvStore.readDecodedLayerFeatures('buildings_detail'),
       ];
       const ids = new Set(allRegionalBldgs.map((f) => f.id));
-      assert.ok(
-        ids.has('osm:way:5002') && ids.has('osm:relation:6001'),
-        'Reproduces RegionalVectorMapBuilder defect: both outer way 5002 and multipolygon relation 6001 emitted'
-      );
-      const legacyWay = allRegionalBldgs.find((f) => f.id === 'osm:way:5004');
-      assert.ok(legacyWay, 'Outer-only multipolygon way 5004 emitted as solid Polygon');
       assert.equal(
-        (legacyWay!.coords as unknown[][]).length,
-        1,
-        'Reproduces RegionalVectorMapBuilder defect: outer-only multipolygon lost its inner courtyard hole'
+        ids.has('osm:relation:6001'),
+        true,
+        'TKT-048 F-01: duplicate-tagged building multipolygon relation 6001 must be emitted'
       );
       assert.equal(
-        ids.has('osm:relation:6002'),
+        ids.has('osm:way:5002'),
         false,
-        'Outer-only multipolygon relation 6002 was skipped'
+        'TKT-048 F-01: duplicate-tagged multipolygon outer way 5002 must not be duplicated standalone'
+      );
+      const inheritedRel = allRegionalBldgs.find((f) => f.id === 'osm:relation:6002');
+      assert.ok(
+        inheritedRel,
+        'TKT-048 F-01: outer-only-tagged building multipolygon relation 6002 must inherit building classification'
+      );
+      assert.equal(
+        (inheritedRel!.coords as unknown[][]).length,
+        2,
+        'TKT-048 F-01: outer-only-tagged building multipolygon relation 6002 must preserve its inner courtyard hole'
+      );
+      assert.equal(
+        ids.has('osm:way:5004'),
+        false,
+        'TKT-048 F-01: outer-only multipolygon outer way 5004 must not be emitted standalone'
       );
       assert.equal(
         ids.has('osm:way:5006'),
-        false,
-        'Reproduces RegionalVectorMapBuilder defect: highway+building way 5006 swallowed before building check'
+        true,
+        'TKT-048 F-02: closed physical highway+building overlap way 5006 must be preserved in Regional 2D buildings'
       );
       assert.equal(
         ids.has('osm:way:5008'),
@@ -736,12 +745,36 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     );
 
     // 6. Empirical baked Regional 2D pack detected chunk-boundary straddler (way 5009)
+    //    AND verified v1.3.0 extent-aware chunk bounds with zero chunk-extent violations
     assert.ok(report1.bakedRegionalMap);
+    assert.equal(report1.bakedRegionalMap!.schemaVersion, '1.3.0');
+    assert.equal(report1.bakedRegionalMap!.extentAwareChunks, true);
     assert.equal(
       report1.bakedRegionalMap!.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count,
       1,
       'Empirical RVMAP1 inspection must detect building 5009 straddling 4,096 m chunk bounds'
     );
+    assert.ok(
+      Array.isArray(report1.bakedRegionalMap!.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.samples[0]?.lonLat),
+      'Straddling building samples should include WGS84 lonLat coordinates for owner verification'
+    );
+    assert.equal(
+      report1.bakedRegionalMap!.buildingsEmpirical.chunkExtentViolations.count,
+      0,
+      'v1.3.0 extent-aware chunk bounds must cover every feature geometry with zero violations'
+    );
+
+    // 6b. Source-to-output Regional 2D building completeness reconciliation
+    assert.ok(report1.regionalBuildingCompleteness, 'Regional building completeness reconciliation must run when both index and RVMAP1 pack are present');
+    assert.equal(
+      report1.regionalBuildingCompleteness!.reconciliation.reconciledCleanly,
+      true,
+      `Expected clean source-to-output building reconciliation, got missing=${JSON.stringify(report1.regionalBuildingCompleteness!.reconciliation.unexplainedMissingBuildings.samples)}, extra=${JSON.stringify(report1.regionalBuildingCompleteness!.reconciliation.unexplainedExtraBuildings.samples)}`
+    );
+    assert.equal(report1.regionalBuildingCompleteness!.reconciliation.unexplainedMissingBuildings.count, 0);
+    assert.equal(report1.regionalBuildingCompleteness!.reconciliation.unexplainedExtraBuildings.count, 0);
+    assert.equal(report1.regionalBuildingCompleteness!.reconciliation.duplicateMultipolygonOuterEmissions.count, 0);
+    assert.equal(report1.regionalBuildingCompleteness!.reconciliation.chunkExtentViolations.count, 0);
 
     // 7. Empirical baked Local 3D mosaic decoded sample tiles and inspected featureInfos
     assert.ok(report1.bakedLocalMosaic);

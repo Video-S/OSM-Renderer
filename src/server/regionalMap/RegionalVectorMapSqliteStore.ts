@@ -5,12 +5,14 @@ import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import {
   RVMAP_FORMAT_ID,
-  RVMAP_SCHEMA_VERSION,
+  RVMAP_SUPPORTED_SCHEMA_VERSIONS,
   REGIONAL_VECTOR_LAYER_IDS,
   REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
+  computeRegionalFeaturesUtmBounds,
   decodeRegionalLayerPayload,
   encodeRegionalLayerPayload,
   formatRegionalChunkKey,
+  isSupportedRvmapSchemaVersion,
   utmToRegionalChunkCoord,
   validateRegionalVectorMapMetadata,
   type EncodedRegionalVectorLayerPayload,
@@ -116,9 +118,10 @@ export function partitionFeaturesIntoSpatialChunks(
 }
 
 /**
- * Writes a complete, immutable `RVMAP1` v1.2.0 SQLite regional vector map package atomically
+ * Writes a complete, immutable `RVMAP1` v1.3.0 SQLite regional vector map package atomically
  * via temporary file rename. Stores monolithic layers in `layers` and spatially chunked
- * close-zoom layers (`buildings_detail`) in `layer_chunks` inside the same single SQLite file.
+ * close-zoom layers (`buildings_detail`) with conservative per-chunk UTM geometry extents in
+ * `layer_chunks` inside the same single SQLite file.
  */
 export function writeRegionalVectorMapSqlite(params: {
   outPath: string;
@@ -163,6 +166,10 @@ export function writeRegionalVectorMapSqlite(params: {
     vertexCount: number;
     rawBytes: number;
     compressedBytes: number;
+    minEasting: number;
+    minNorthing: number;
+    maxEasting: number;
+    maxNorthing: number;
     sha256: string;
     compressedPayload: Buffer;
   }> = [];
@@ -198,6 +205,12 @@ export function writeRegionalVectorMapSqlite(params: {
         const rawBuf = Buffer.from(JSON.stringify(payload), 'utf-8');
         const compressedBuf = zlib.deflateSync(rawBuf, { level: 6 });
         const digest = sha256Buffer(rawBuf);
+        const chunkBounds = computeRegionalFeaturesUtmBounds(ch.features) ?? {
+          minEasting: ch.cx * spec.chunkSizeMeters,
+          minNorthing: ch.cy * spec.chunkSizeMeters,
+          maxEasting: (ch.cx + 1) * spec.chunkSizeMeters,
+          maxNorthing: (ch.cy + 1) * spec.chunkSizeMeters,
+        };
 
         layerVertices += vertexCount;
         layerRawBytes += rawBuf.byteLength;
@@ -212,6 +225,10 @@ export function writeRegionalVectorMapSqlite(params: {
           vertexCount,
           rawBytes: rawBuf.byteLength,
           compressedBytes: compressedBuf.byteLength,
+          minEasting: chunkBounds.minEasting,
+          minNorthing: chunkBounds.minNorthing,
+          maxEasting: chunkBounds.maxEasting,
+          maxNorthing: chunkBounds.maxNorthing,
           sha256: digest,
           compressedPayload: compressedBuf,
         });
@@ -320,6 +337,10 @@ export function writeRegionalVectorMapSqlite(params: {
         vertex_count INTEGER NOT NULL,
         raw_bytes INTEGER NOT NULL,
         compressed_bytes INTEGER NOT NULL,
+        min_easting REAL NOT NULL,
+        min_northing REAL NOT NULL,
+        max_easting REAL NOT NULL,
+        max_northing REAL NOT NULL,
         sha256 TEXT NOT NULL,
         payload BLOB NOT NULL,
         PRIMARY KEY (layer_id, cx, cy)
@@ -361,8 +382,9 @@ export function writeRegionalVectorMapSqlite(params: {
 
     const insertChunk = db.prepare(
       `INSERT INTO layer_chunks
-        (layer_id, cx, cy, encoding, feature_count, vertex_count, raw_bytes, compressed_bytes, sha256, payload)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (layer_id, cx, cy, encoding, feature_count, vertex_count, raw_bytes, compressed_bytes,
+         min_easting, min_northing, max_easting, max_northing, sha256, payload)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const ch of encodedChunkRows) {
       insertChunk.run(
@@ -374,6 +396,10 @@ export function writeRegionalVectorMapSqlite(params: {
         ch.vertexCount,
         ch.rawBytes,
         ch.compressedBytes,
+        ch.minEasting,
+        ch.minNorthing,
+        ch.maxEasting,
+        ch.maxNorthing,
         ch.sha256,
         ch.compressedPayload
       );
@@ -409,7 +435,7 @@ export function writeRegionalVectorMapSqlite(params: {
 }
 
 /**
- * Read-only SQLite store for serving and verifying `RVMAP1` v1.2.0 regional vector map packages.
+ * Read-only SQLite store for serving and verifying `RVMAP1` (v1.2.0 and v1.3.0) regional vector map packages.
  */
 export class RegionalVectorMapSqliteStore {
   private readonly db: DatabaseSync;
@@ -455,9 +481,9 @@ export class RegionalVectorMapSqliteStore {
           'RVMAP_INVALID_SCHEMA'
         );
       }
-      if (map.get('schema_version') !== RVMAP_SCHEMA_VERSION) {
+      if (!isSupportedRvmapSchemaVersion(map.get('schema_version'))) {
         throw new RegionalVectorMapPackError(
-          `Unsupported regional vector map schema "${String(map.get('schema_version'))}" (expected "${RVMAP_SCHEMA_VERSION}"). Regenerate the pack with "npm run osm:build-regional-map -- --force".`,
+          `Unsupported regional vector map schema "${String(map.get('schema_version'))}" (supported: ${RVMAP_SUPPORTED_SCHEMA_VERSIONS.join(', ')}). Regenerate the pack with "npm run osm:build-regional-map -- --force".`,
           'RVMAP_INVALID_SCHEMA'
         );
       }
@@ -550,26 +576,84 @@ export class RegionalVectorMapSqliteStore {
       this.layerStats = JSON.parse(rawStats) as RegionalVectorLayerStats[];
       this.chunkIndexByLayer = new Map();
 
-      const chunkRows = this.db
-        .prepare(
-          `SELECT layer_id, cx, cy, feature_count, compressed_bytes
-           FROM layer_chunks
-           ORDER BY layer_id ASC, cy ASC, cx ASC`
-        )
-        .all() as Array<{
-        layer_id: RegionalVectorLayerId;
-        cx: number;
-        cy: number;
-        feature_count: number;
-        compressed_bytes: number;
-      }>;
-      for (const ch of chunkRows) {
-        let list = this.chunkIndexByLayer.get(ch.layer_id);
-        if (!list) {
-          list = [];
-          this.chunkIndexByLayer.set(ch.layer_id, list);
+      const chunkTableCols = new Set(
+        (
+          this.db.prepare('PRAGMA table_info(layer_chunks)').all() as Array<{ name: string }>
+        ).map((c) => c.name)
+      );
+      const hasExtentCols =
+        chunkTableCols.has('min_easting') &&
+        chunkTableCols.has('min_northing') &&
+        chunkTableCols.has('max_easting') &&
+        chunkTableCols.has('max_northing');
+
+      if (hasExtentCols) {
+        const chunkRows = this.db
+          .prepare(
+            `SELECT layer_id, cx, cy, feature_count, compressed_bytes,
+                    min_easting, min_northing, max_easting, max_northing
+             FROM layer_chunks
+             ORDER BY layer_id ASC, cy ASC, cx ASC`
+          )
+          .all() as Array<{
+          layer_id: RegionalVectorLayerId;
+          cx: number;
+          cy: number;
+          feature_count: number;
+          compressed_bytes: number;
+          min_easting: number | null;
+          min_northing: number | null;
+          max_easting: number | null;
+          max_northing: number | null;
+        }>;
+        for (const ch of chunkRows) {
+          let list = this.chunkIndexByLayer.get(ch.layer_id);
+          if (!list) {
+            list = [];
+            this.chunkIndexByLayer.set(ch.layer_id, list);
+          }
+          if (
+            typeof ch.min_easting === 'number' &&
+            typeof ch.min_northing === 'number' &&
+            typeof ch.max_easting === 'number' &&
+            typeof ch.max_northing === 'number'
+          ) {
+            list.push([
+              ch.cx,
+              ch.cy,
+              ch.feature_count,
+              ch.compressed_bytes,
+              ch.min_easting,
+              ch.min_northing,
+              ch.max_easting,
+              ch.max_northing,
+            ]);
+          } else {
+            list.push([ch.cx, ch.cy, ch.feature_count, ch.compressed_bytes]);
+          }
         }
-        list.push([ch.cx, ch.cy, ch.feature_count, ch.compressed_bytes]);
+      } else {
+        const chunkRows = this.db
+          .prepare(
+            `SELECT layer_id, cx, cy, feature_count, compressed_bytes
+             FROM layer_chunks
+             ORDER BY layer_id ASC, cy ASC, cx ASC`
+          )
+          .all() as Array<{
+          layer_id: RegionalVectorLayerId;
+          cx: number;
+          cy: number;
+          feature_count: number;
+          compressed_bytes: number;
+        }>;
+        for (const ch of chunkRows) {
+          let list = this.chunkIndexByLayer.get(ch.layer_id);
+          if (!list) {
+            list = [];
+            this.chunkIndexByLayer.set(ch.layer_id, list);
+          }
+          list.push([ch.cx, ch.cy, ch.feature_count, ch.compressed_bytes]);
+        }
       }
     } catch (err) {
       this.close();

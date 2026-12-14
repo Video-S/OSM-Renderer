@@ -5,9 +5,9 @@ import zlib from 'node:zlib';
 import type { Request, Response } from 'express';
 import {
   RVMAP_FORMAT_ID,
-  RVMAP_SCHEMA_VERSION,
   REGIONAL_VECTOR_LAYER_IDS,
   REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
+  computeRegionalFeaturesUtmBounds,
   encodeRegionalLayerPayload,
   formatRegionalChunkKey,
   type RegionalVectorChunkIndexTuple,
@@ -141,7 +141,21 @@ function buildSyntheticRuntimeCache(apiBaseUrl: string): SyntheticRuntimeCache {
         layerRawBytes += rawBuf.byteLength;
         layerCompressedBytes += compressedBuf.byteLength;
         digestParts.push(`${ch.cx}:${ch.cy}:${sha256}`);
-        availableChunks.push([ch.cx, ch.cy, ch.features.length, compressedBuf.byteLength]);
+        const chunkBounds = computeRegionalFeaturesUtmBounds(ch.features);
+        if (chunkBounds) {
+          availableChunks.push([
+            ch.cx,
+            ch.cy,
+            ch.features.length,
+            compressedBuf.byteLength,
+            chunkBounds.minEasting,
+            chunkBounds.minNorthing,
+            chunkBounds.maxEasting,
+            chunkBounds.maxNorthing,
+          ]);
+        } else {
+          availableChunks.push([ch.cx, ch.cy, ch.features.length, compressedBuf.byteLength]);
+        }
 
         byLayerChunk.set(`${layerId}/${formatRegionalChunkKey(ch.cx, ch.cy)}`, {
           compressedBuf,
@@ -395,7 +409,7 @@ export function createRegionalVectorMapHttpHandler(
 
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('X-RVMAP-Format', RVMAP_FORMAT_ID);
-      res.setHeader('X-RVMAP-Schema-Version', RVMAP_SCHEMA_VERSION);
+      res.setHeader('X-RVMAP-Schema-Version', manifest.metadata.schemaVersion);
       res.setHeader('X-RVMAP-Source-Kind', manifest.sourceKind);
       res.setHeader('X-RVMAP-Snapshot-Mode', manifest.metadata.snapshotMode);
       res.setHeader('X-OSM-Snapshot-Id', manifest.metadata.snapshotId);

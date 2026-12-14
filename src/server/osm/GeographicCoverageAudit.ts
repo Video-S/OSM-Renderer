@@ -24,16 +24,26 @@ import {
 } from '../../world/InfrastructurePlacementClassifier';
 import { RegionalVectorMapSqliteStore } from '../regionalMap/RegionalVectorMapSqliteStore';
 import {
+  classifyPhysicalBuilding,
+  hasConflictingPrimaryNonBuildingRelationTag,
+} from '../regionalMap/RegionalVectorMapBuilder';
+import {
+  computePolygonAreaSqMeters,
   decodeRegionalLayerPayload,
+  isRingEnclosedByOuterUtm,
+  parseRegionalChunkIndexTuple,
   REGIONAL_VECTOR_LAYER_IDS,
   REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
+  RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM,
+  simplifyBuildingPolygonSafelyUtm,
+  simplifyBuildingRingSafelyUtm,
   type RegionalVectorFeature,
   type RegionalVectorLayerId,
   type RegionalVectorOmittedCounts,
 } from '../../world/regionalMap/RegionalVectorMapContract';
 import { TilePackSqliteStore } from '../tiles/TilePackSqliteStore';
 import type { RegionalMosaicIndex } from '../../world/tiling/RegionalMosaicPlan';
-import { geoToUtm32N } from '../../world/tiling/RegionalProjection';
+import { geoToUtm32N, utm32NToGeo } from '../../world/tiling/RegionalProjection';
 
 export const GEOGRAPHIC_AUDIT_SCHEMA_VERSION = '1.0.0';
 
@@ -314,6 +324,8 @@ export interface BakedLocalMosaicAudit {
 
 export interface BakedRegionalMapAudit {
   packPath: string;
+  schemaVersion: string;
+  extentAwareChunks: boolean;
   regionId: string;
   regionName: string;
   snapshotId: string;
@@ -337,6 +349,7 @@ export interface BakedRegionalMapAudit {
     incompleteBuildingRelations: number;
     duplicateBuildingFeatureIds: CountWithSamples;
     buildingsDetailStraddlingChunkBounds: CountWithSamples;
+    chunkExtentViolations: CountWithSamples;
     areaBucketsSqMeters: {
       lt10: number;
       b10to100: number;
@@ -348,6 +361,42 @@ export interface BakedRegionalMapAudit {
     nonPositiveAreaFeatures: number;
   };
   coverageNote: string;
+}
+
+export interface RegionalBuildingCompletenessAudit {
+  regionId: string;
+  packSchemaVersion: string;
+  extentAwareChunks: boolean;
+  sourceRegionCounts: {
+    standaloneClosedBuildingWayCandidates: number;
+    multipolygonBuildingRelationCandidates: number;
+    suppressedMultipolygonOuterWays: number;
+    nonPhysicalBuildingWays: number;
+    nonPhysicalBuildingRelations: number;
+    openOrDegenerateBuildingWays: number;
+  };
+  accountedExclusions: {
+    missingNodeRefsOmitted: number;
+    incompleteBuildingRelationsOmitted: number;
+    subMinAreaOmitted: number;
+    invalidSourceTopologyOmitted: number;
+  };
+  outputCounts: {
+    buildingsMajorEmitted: number;
+    buildingsDetailEmitted: number;
+    totalEmittedBuildingFeatures: number;
+    emittedWays: number;
+    emittedRelations: number;
+  };
+  reconciliation: {
+    expectedEmittedCount: number;
+    actualEmittedCount: number;
+    unexplainedMissingBuildings: CountWithSamples;
+    unexplainedExtraBuildings: CountWithSamples;
+    duplicateMultipolygonOuterEmissions: CountWithSamples;
+    chunkExtentViolations: CountWithSamples;
+    reconciledCleanly: boolean;
+  };
 }
 
 export interface StageCoverageAssessment {
@@ -442,6 +491,7 @@ export interface GeographicCoverageAuditReport {
   pbfVsIndexDiscrepancies: PbfVsIndexDiscrepancyReport;
   bakedLocalMosaic: BakedLocalMosaicAudit | null;
   bakedRegionalMap: BakedRegionalMapAudit | null;
+  regionalBuildingCompleteness: RegionalBuildingCompletenessAudit | null;
   coverageMatrix: CoverageMatrixRow[];
   semanticNavigationAssessment: SemanticNavigationDomainAssessment[];
   findingsRegister: PrioritizedAuditFinding[];
@@ -2356,6 +2406,7 @@ function auditRegionalVectorMapPack(
     const seenBuildingIds = new Set<string>();
     const duplicateBuildingFeatureIds = emptyCountWithSamples();
     const buildingsDetailStraddlingChunkBounds = emptyCountWithSamples();
+    const chunkExtentViolations = emptyCountWithSamples();
     const buildingTagKeyCounts = new Map<string, number>();
 
     let buildingsMajorCount = 0;
@@ -2377,7 +2428,8 @@ function auditRegionalVectorMapPack(
 
     const inspectBuildingFeature = (
       feat: RegionalVectorFeature,
-      chunkBounds?: { minE: number; maxE: number; minN: number; maxN: number }
+      nominalChunkBounds?: { minE: number; maxE: number; minN: number; maxN: number },
+      storedChunkBounds?: { minE: number; maxE: number; minN: number; maxN: number } | null
     ) => {
       if (seenBuildingIds.has(feat.id)) {
         recordCountSample(
@@ -2433,20 +2485,45 @@ function auditRegionalVectorMapPack(
         areaBucketsSqMeters.gte2000 += 1;
       }
 
-      if (chunkBounds) {
+      if (nominalChunkBounds || storedChunkBounds) {
         const bbox = computeFeatureBBoxUtm(feat);
-        if (
-          bbox &&
-          (bbox.minE < chunkBounds.minE ||
-            bbox.maxE > chunkBounds.maxE ||
-            bbox.minN < chunkBounds.minN ||
-            bbox.maxN > chunkBounds.maxN)
-        ) {
-          recordCountSample(
-            buildingsDetailStraddlingChunkBounds,
-            { id: feat.id, summary: `area=${Math.round(area)}m2` },
-            options.maxRepresentativeIds
-          );
+        if (bbox) {
+          if (
+            nominalChunkBounds &&
+            (bbox.minE < nominalChunkBounds.minE ||
+              bbox.maxE > nominalChunkBounds.maxE ||
+              bbox.minN < nominalChunkBounds.minN ||
+              bbox.maxN > nominalChunkBounds.maxN)
+          ) {
+            const lonLat = utm32NToGeo(feat.anchorUtm[0], feat.anchorUtm[1]);
+            recordCountSample(
+              buildingsDetailStraddlingChunkBounds,
+              {
+                id: feat.id,
+                lonLat: [Number(lonLat[0].toFixed(6)), Number(lonLat[1].toFixed(6))],
+                summary: `area=${Math.round(area)}m2`,
+              },
+              options.maxRepresentativeIds
+            );
+          }
+          if (
+            storedChunkBounds &&
+            (bbox.minE < storedChunkBounds.minE - 1e-4 ||
+              bbox.maxE > storedChunkBounds.maxE + 1e-4 ||
+              bbox.minN < storedChunkBounds.minN - 1e-4 ||
+              bbox.maxN > storedChunkBounds.maxN + 1e-4)
+          ) {
+            const lonLat = utm32NToGeo(feat.anchorUtm[0], feat.anchorUtm[1]);
+            recordCountSample(
+              chunkExtentViolations,
+              {
+                id: feat.id,
+                lonLat: [Number(lonLat[0].toFixed(6)), Number(lonLat[1].toFixed(6))],
+                summary: `bbox exceeds stored chunk bounds`,
+              },
+              options.maxRepresentativeIds
+            );
+          }
         }
       }
     };
@@ -2463,17 +2540,33 @@ function auditRegionalVectorMapPack(
     // Inspect buildings_detail chunk by chunk (bounded memory!)
     const detailChunks = store.listLayerChunks('buildings_detail');
     const chunkSize = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_detail.chunkSizeMeters ?? 4096;
-    for (const [cx, cy] of detailChunks) {
-      const encoded = store.readEncodedLayerChunkPayload('buildings_detail', cx, cy);
+    let allChunksHaveExtentBounds = detailChunks.length > 0;
+    for (const tuple of detailChunks) {
+      const parsed = parseRegionalChunkIndexTuple(tuple, chunkSize);
+      if (!parsed.hasActualBounds) {
+        allChunksHaveExtentBounds = false;
+      }
+      const encoded = store.readEncodedLayerChunkPayload('buildings_detail', parsed.cx, parsed.cy);
       const chunkFeats = decodeRegionalLayerPayload(encoded);
       buildingsDetailCount += chunkFeats.length;
-      const chunkBounds = {
-        minE: cx * chunkSize,
-        maxE: (cx + 1) * chunkSize,
-        minN: cy * chunkSize,
-        maxN: (cy + 1) * chunkSize,
+      const nominalChunkBounds = {
+        minE: parsed.cx * chunkSize,
+        maxE: (parsed.cx + 1) * chunkSize,
+        minN: parsed.cy * chunkSize,
+        maxN: (parsed.cy + 1) * chunkSize,
       };
-      for (const f of chunkFeats) inspectBuildingFeature(f, chunkBounds);
+      const storedChunkBounds = parsed.hasActualBounds
+        ? {
+            minE: parsed.bounds.minEasting,
+            maxE: parsed.bounds.maxEasting,
+            minN: parsed.bounds.minNorthing,
+            maxN: parsed.bounds.maxNorthing,
+          }
+        : null;
+      for (const f of chunkFeats) inspectBuildingFeature(f, nominalChunkBounds, storedChunkBounds);
+    }
+    if (detailChunks.length === 0 && meta.schemaVersion === '1.3.0') {
+      allChunksHaveExtentBounds = true;
     }
 
     const isTwenteSubregion =
@@ -2481,6 +2574,8 @@ function auditRegionalVectorMapPack(
 
     const audit: BakedRegionalMapAudit = {
       packPath: resolved,
+      schemaVersion: meta.schemaVersion,
+      extentAwareChunks: allChunksHaveExtentBounds,
       regionId: meta.regionId,
       regionName: meta.regionName,
       snapshotId: meta.snapshotId,
@@ -2509,13 +2604,14 @@ function auditRegionalVectorMapPack(
         incompleteBuildingRelations,
         duplicateBuildingFeatureIds,
         buildingsDetailStraddlingChunkBounds,
+        chunkExtentViolations,
         areaBucketsSqMeters,
         buildingTagKeysPreserved: mapToSortedNamedCounts(buildingTagKeyCounts, 30),
         nonPositiveAreaFeatures,
       },
       coverageNote: isTwenteSubregion
-        ? `Sub-region pack (${meta.regionId}) covers Twente only — does NOT establish empirical full-Overijssel rendering coverage.`
-        : `Pack (${meta.regionId}, mode=${meta.snapshotMode}) covers its configured extent only.`,
+        ? `Sub-region pack (${meta.regionId}, schema=${meta.schemaVersion}) covers Twente only — does NOT establish empirical full-Overijssel rendering coverage.`
+        : `Pack (${meta.regionId}, schema=${meta.schemaVersion}, mode=${meta.snapshotMode}) covers its configured extent only.`,
     };
 
     return {
@@ -2539,6 +2635,687 @@ function auditRegionalVectorMapPack(
 }
 
 // ============================================================================
+// Stage 4b: Source-to-Output Regional Building Identity Completeness Audit (TKT-048)
+// ============================================================================
+
+function stitchRefsAndPtsForAudit(
+  segments: ReadonlyArray<{ refs: number[]; pts: [number, number][] }>
+): { closed: [number, number][][]; unclosedCount: number } {
+  const closed: [number, number][][] = [];
+  const open: Array<{ refs: number[]; pts: [number, number][] }> = [];
+
+  for (const seg of segments) {
+    if (seg.pts.length < 2 || seg.refs.length !== seg.pts.length) continue;
+    if (seg.refs.length >= 4 && seg.refs[0] === seg.refs[seg.refs.length - 1]) {
+      closed.push(seg.pts);
+    } else {
+      open.push({ refs: seg.refs.slice(), pts: seg.pts.slice() });
+    }
+  }
+
+  let merged = true;
+  while (merged && open.length > 1) {
+    merged = false;
+    loop: for (let i = 0; i < open.length; i++) {
+      for (let j = i + 1; j < open.length; j++) {
+        const a = open[i];
+        const b = open[j];
+        const aStart = a.refs[0];
+        const aEnd = a.refs[a.refs.length - 1];
+        const bStart = b.refs[0];
+        const bEnd = b.refs[b.refs.length - 1];
+        let joinedRefs: number[] | null = null;
+        let joinedPts: [number, number][] | null = null;
+        if (aEnd === bStart) {
+          joinedRefs = [...a.refs, ...b.refs.slice(1)];
+          joinedPts = [...a.pts, ...b.pts.slice(1)];
+        } else if (aEnd === bEnd) {
+          joinedRefs = [...a.refs, ...b.refs.slice(0, -1).reverse()];
+          joinedPts = [...a.pts, ...b.pts.slice(0, -1).reverse()];
+        } else if (aStart === bEnd) {
+          joinedRefs = [...b.refs, ...a.refs.slice(1)];
+          joinedPts = [...b.pts, ...a.pts.slice(1)];
+        } else if (aStart === bStart) {
+          joinedRefs = [...b.refs.slice().reverse(), ...a.refs.slice(1)];
+          joinedPts = [...b.pts.slice().reverse(), ...a.pts.slice(1)];
+        }
+        if (joinedRefs && joinedPts) {
+          open.splice(j, 1);
+          open.splice(i, 1);
+          if (joinedRefs.length >= 4 && joinedRefs[0] === joinedRefs[joinedRefs.length - 1]) {
+            closed.push(joinedPts);
+          } else {
+            open.push({ refs: joinedRefs, pts: joinedPts });
+          }
+          merged = true;
+          break loop;
+        }
+      }
+    }
+  }
+
+  if (open.length > 0) {
+    const coordOpen: [number, number][][] = [];
+    for (const seg of open) {
+      const f = seg.pts[0];
+      const l = seg.pts[seg.pts.length - 1];
+      if (seg.pts.length >= 4 && f[0] === l[0] && f[1] === l[1]) {
+        closed.push(seg.pts);
+      } else {
+        coordOpen.push(seg.pts);
+      }
+    }
+    let coordMerged = true;
+    while (coordMerged && coordOpen.length > 1) {
+      coordMerged = false;
+      cloop: for (let i = 0; i < coordOpen.length; i++) {
+        for (let j = i + 1; j < coordOpen.length; j++) {
+          const a = coordOpen[i];
+          const b = coordOpen[j];
+          const aStart = a[0];
+          const aEnd = a[a.length - 1];
+          const bStart = b[0];
+          const bEnd = b[b.length - 1];
+          let joined: [number, number][] | null = null;
+          if (aEnd[0] === bStart[0] && aEnd[1] === bStart[1]) {
+            joined = [...a, ...b.slice(1)];
+          } else if (aEnd[0] === bEnd[0] && aEnd[1] === bEnd[1]) {
+            joined = [...a, ...b.slice(0, -1).reverse()];
+          } else if (aStart[0] === bEnd[0] && aStart[1] === bEnd[1]) {
+            joined = [...b, ...a.slice(1)];
+          } else if (aStart[0] === bStart[0] && aStart[1] === bStart[1]) {
+            joined = [...b.slice().reverse(), ...a.slice(1)];
+          }
+          if (joined) {
+            coordOpen.splice(j, 1);
+            coordOpen.splice(i, 1);
+            const jf = joined[0];
+            const jl = joined[joined.length - 1];
+            if (joined.length >= 4 && jf[0] === jl[0] && jf[1] === jl[1]) {
+              closed.push(joined);
+            } else {
+              coordOpen.push(joined);
+            }
+            coordMerged = true;
+            break cloop;
+          }
+        }
+      }
+    }
+    return { closed, unclosedCount: coordOpen.length };
+  }
+
+  return { closed, unclosedCount: 0 };
+}
+
+/**
+ * Reconciles every OSM building candidate intersecting a regional vector map pack's bounds
+ * in the SQLite spatial index against the exact emitted `buildings_major` + `buildings_detail`
+ * feature identities in the `RVMAP1` pack. Accounts explicitly for standalone buildings,
+ * multipolygon relations (including outer-only-tagged), suppressed multipolygon outer ways,
+ * non-physical buildings, open/degenerate geometry, missing node refs, incomplete building
+ * relations, sub-minimum-area slivers, and unrecoverable source topology, verifying zero
+ * unexplained missing/extra buildings, zero duplicate multipolygon outer emissions, and
+ * zero chunk extent violations.
+ */
+export function auditRegionalBuildingCompleteness(
+  indexPath: string,
+  packPath: string,
+  options?: {
+    maxRepresentativeIds?: number;
+    onProgress?: (msg: string) => void;
+  }
+): RegionalBuildingCompletenessAudit {
+  const maxSamples = options?.maxRepresentativeIds ?? 5;
+  const onProgress = options?.onProgress ?? (() => {});
+  const RTREE_PAD_DEG = 1e-4;
+  const BATCH_SIZE = 500;
+
+  const store = new RegionalVectorMapSqliteStore(path.resolve(packPath), {
+    allowCustomSnapshot: true,
+    allowSynthetic: true,
+  });
+  const db = new DatabaseSync(path.resolve(indexPath), { readOnly: true });
+
+  try {
+    const meta = store.getMetadata();
+    const manifestLayers = store.listManifestLayers();
+    const layerCounts: Record<string, number> = {};
+    for (const l of manifestLayers) layerCounts[l.layerId] = l.featureCount;
+
+    onProgress(
+      `[Completeness] Reconciling source OSM buildings in "${meta.regionId}" against ${path.basename(packPath)}...`
+    );
+
+    const emittedWayIds = new Set<number>();
+    const emittedRelIds = new Set<number>();
+    const actualEmittedIds = new Set<string>();
+    const chunkExtentViolations = emptyCountWithSamples();
+    let buildingsMajorEmitted = 0;
+    let buildingsDetailEmitted = 0;
+
+    if ((layerCounts.buildings_major ?? 0) > 0) {
+      const majorFeats = decodeRegionalLayerPayload(
+        store.readEncodedLayerPayload('buildings_major')
+      );
+      buildingsMajorEmitted = majorFeats.length;
+      for (const f of majorFeats) {
+        actualEmittedIds.add(f.id);
+        if (f.osmType === 'way') emittedWayIds.add(f.osmId);
+        else if (f.osmType === 'relation') emittedRelIds.add(f.osmId);
+      }
+    }
+
+    const detailChunks = store.listLayerChunks('buildings_detail');
+    const chunkSize = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_detail.chunkSizeMeters ?? 4096;
+    let extentAwareChunks = detailChunks.length > 0 || meta.schemaVersion === '1.3.0';
+    for (const tuple of detailChunks) {
+      const parsed = parseRegionalChunkIndexTuple(tuple, chunkSize);
+      if (!parsed.hasActualBounds) extentAwareChunks = false;
+      const chunkFeats = decodeRegionalLayerPayload(
+        store.readEncodedLayerChunkPayload('buildings_detail', parsed.cx, parsed.cy)
+      );
+      buildingsDetailEmitted += chunkFeats.length;
+      for (const f of chunkFeats) {
+        actualEmittedIds.add(f.id);
+        if (f.osmType === 'way') emittedWayIds.add(f.osmId);
+        else if (f.osmType === 'relation') emittedRelIds.add(f.osmId);
+
+        if (parsed.hasActualBounds) {
+          const bbox = computeFeatureBBoxUtm(f);
+          if (
+            bbox &&
+            (bbox.minE < parsed.bounds.minEasting - 1e-4 ||
+              bbox.maxE > parsed.bounds.maxEasting + 1e-4 ||
+              bbox.minN < parsed.bounds.minNorthing - 1e-4 ||
+              bbox.maxN > parsed.bounds.maxNorthing + 1e-4)
+          ) {
+            const lonLat = utm32NToGeo(f.anchorUtm[0], f.anchorUtm[1]);
+            recordCountSample(
+              chunkExtentViolations,
+              {
+                id: f.id,
+                lonLat: [Number(lonLat[0].toFixed(6)), Number(lonLat[1].toFixed(6))],
+                summary: `chunk=${parsed.cx}:${parsed.cy}`,
+              },
+              maxSamples
+            );
+          }
+        }
+      }
+    }
+
+    const geoBBox = meta.geoBounds;
+    const padMaxLon = geoBBox.maxLon + RTREE_PAD_DEG;
+    const padMinLon = geoBBox.minLon - RTREE_PAD_DEG;
+    const padMaxLat = geoBBox.maxLat + RTREE_PAD_DEG;
+    const padMinLat = geoBBox.minLat - RTREE_PAD_DEG;
+
+    // 1. Scan relations intersecting pack bounds
+    const relRows = db
+      .prepare(
+        `SELECT rel.id, rel.members_json, rel.tags_json,
+                r.min_lon, r.max_lon, r.min_lat, r.max_lat
+         FROM relation_rtree r
+         JOIN relations rel ON rel.id = r.id
+         WHERE r.min_lon <= ? AND r.max_lon >= ? AND r.min_lat <= ? AND r.max_lat >= ?`
+      )
+      .all(padMaxLon, padMinLon, padMaxLat, padMinLat) as Array<{
+      id: number;
+      members_json: string;
+      tags_json: string | null;
+      min_lon: number;
+      max_lon: number;
+      min_lat: number;
+      max_lat: number;
+    }>;
+
+    interface AuditBuildingRel {
+      id: number;
+      outerWayIds: number[];
+      innerWayIds: number[];
+      centerLonLat: [number, number];
+    }
+
+    const candidateRels = new Map<number, AuditBuildingRel>();
+    const pendingUntagged: Array<AuditBuildingRel & { tags: Record<string, string> }> = [];
+    const neededRelWayIds = new Set<number>();
+    const governedBuildingOuterWayIds = new Set<number>();
+    const outerWayToRelId = new Map<number, number>();
+    let nonPhysicalBuildingRelations = 0;
+    let incompleteBuildingRelationsOmitted = 0;
+
+    for (const row of relRows) {
+      const tags = parseTagsJson(row.tags_json);
+      if (!tags || tags.type !== 'multipolygon') continue;
+
+      const members = JSON.parse(row.members_json) as Array<{
+        type: string;
+        ref: number;
+        role: string;
+      }>;
+      const outerWayIds: number[] = [];
+      const innerWayIds: number[] = [];
+      for (const m of members) {
+        if (m.type !== 'way') continue;
+        if (m.role === 'outer' || m.role === '') outerWayIds.push(m.ref);
+        else if (m.role === 'inner') innerWayIds.push(m.ref);
+      }
+
+      const centerLonLat: [number, number] = [
+        Number(((row.min_lon + row.max_lon) * 0.5).toFixed(6)),
+        Number(((row.min_lat + row.max_lat) * 0.5).toFixed(6)),
+      ];
+
+      const physBldg = classifyPhysicalBuilding(tags);
+      if (physBldg) {
+        if (physBldg.status === 'non_physical') {
+          nonPhysicalBuildingRelations += 1;
+          for (const wid of outerWayIds) governedBuildingOuterWayIds.add(wid);
+          continue;
+        }
+        if (outerWayIds.length === 0 || outerWayIds.length + innerWayIds.length > 5_000) {
+          incompleteBuildingRelationsOmitted += 1;
+          continue;
+        }
+        for (const wid of outerWayIds) {
+          neededRelWayIds.add(wid);
+          governedBuildingOuterWayIds.add(wid);
+          outerWayToRelId.set(wid, row.id);
+        }
+        for (const wid of innerWayIds) neededRelWayIds.add(wid);
+        candidateRels.set(row.id, { id: row.id, outerWayIds, innerWayIds, centerLonLat });
+        continue;
+      }
+
+      if (
+        !hasConflictingPrimaryNonBuildingRelationTag(tags) &&
+        outerWayIds.length > 0 &&
+        outerWayIds.length + innerWayIds.length <= 5_000
+      ) {
+        for (const wid of outerWayIds) neededRelWayIds.add(wid);
+        for (const wid of innerWayIds) neededRelWayIds.add(wid);
+        pendingUntagged.push({ id: row.id, tags, outerWayIds, innerWayIds, centerLonLat });
+      }
+    }
+
+    const relWayRefs = new Map<number, number[]>();
+    const relWayTags = new Map<number, Record<string, string> | null>();
+    if (neededRelWayIds.size > 0) {
+      const idsArr = Array.from(neededRelWayIds);
+      for (let i = 0; i < idsArr.length; i += BATCH_SIZE) {
+        const chunk = idsArr.slice(i, i + BATCH_SIZE);
+        const rows = db
+          .prepare(`SELECT id, refs_json, tags_json FROM ways WHERE id IN (${chunk.map(() => '?').join(',')})`)
+          .all(...chunk) as Array<{ id: number; refs_json: string; tags_json: string | null }>;
+        for (const r of rows) {
+          relWayRefs.set(r.id, JSON.parse(r.refs_json) as number[]);
+          relWayTags.set(r.id, parseTagsJson(r.tags_json));
+        }
+      }
+    }
+
+    for (const pending of pendingUntagged) {
+      let hasValidOuter = false;
+      let sawNonPhysical = false;
+      let sawConflict = false;
+      for (const wid of pending.outerWayIds) {
+        const ot = relWayTags.get(wid);
+        if (!ot) continue;
+        const b = classifyPhysicalBuilding(ot);
+        if (b?.status === 'valid') hasValidOuter = true;
+        else if (b?.status === 'non_physical') sawNonPhysical = true;
+        else if (hasConflictingPrimaryNonBuildingRelationTag(ot)) sawConflict = true;
+      }
+      if (hasValidOuter && !sawConflict) {
+        for (const wid of pending.outerWayIds) {
+          governedBuildingOuterWayIds.add(wid);
+          outerWayToRelId.set(wid, pending.id);
+        }
+        candidateRels.set(pending.id, {
+          id: pending.id,
+          outerWayIds: pending.outerWayIds,
+          innerWayIds: pending.innerWayIds,
+          centerLonLat: pending.centerLonLat,
+        });
+      } else if (sawNonPhysical && !sawConflict) {
+        nonPhysicalBuildingRelations += 1;
+        for (const wid of pending.outerWayIds) governedBuildingOuterWayIds.add(wid);
+      }
+    }
+
+    // 2. Scan ways intersecting pack bounds
+    const wayIterStmt = db.prepare(
+      `SELECT w.id, w.refs_json, w.tags_json,
+              r.min_lon, r.max_lon, r.min_lat, r.max_lat
+       FROM way_rtree r
+       JOIN ways w ON w.id = r.id
+       WHERE r.min_lon <= ? AND r.max_lon >= ? AND r.min_lat <= ? AND r.max_lat >= ?`
+    );
+
+    interface AuditBuildingWay {
+      id: number;
+      refs: number[];
+      centerLonLat: [number, number];
+    }
+
+    const candidateWayIds = new Set<number>();
+    const absentCandidateWays: AuditBuildingWay[] = [];
+    let suppressedMultipolygonOuterWays = 0;
+    let nonPhysicalBuildingWays = 0;
+    let openOrDegenerateBuildingWays = 0;
+
+    for (const row of wayIterStmt.iterate(padMaxLon, padMinLon, padMaxLat, padMinLat) as IterableIterator<{
+      id: number;
+      refs_json: string;
+      tags_json: string | null;
+      min_lon: number;
+      max_lon: number;
+      min_lat: number;
+      max_lat: number;
+    }>) {
+      const tags = parseTagsJson(row.tags_json);
+      if (!tags) continue;
+      const phys = classifyPhysicalBuilding(tags);
+      if (!phys) continue;
+
+      if (governedBuildingOuterWayIds.has(row.id)) {
+        suppressedMultipolygonOuterWays += 1;
+        continue;
+      }
+      if (phys.status === 'non_physical') {
+        nonPhysicalBuildingWays += 1;
+        continue;
+      }
+
+      const refs = JSON.parse(row.refs_json) as number[];
+      const isClosedArea = refs.length >= 4 && refs[0] === refs[refs.length - 1] && tags.area !== 'no';
+      if (!isClosedArea) {
+        openOrDegenerateBuildingWays += 1;
+        continue;
+      }
+
+      candidateWayIds.add(row.id);
+      if (!emittedWayIds.has(row.id)) {
+        absentCandidateWays.push({
+          id: row.id,
+          refs,
+          centerLonLat: [
+            Number(((row.min_lon + row.max_lon) * 0.5).toFixed(6)),
+            Number(((row.min_lat + row.max_lat) * 0.5).toFixed(6)),
+          ],
+        });
+      }
+    }
+
+    const absentCandidateRels: AuditBuildingRel[] = [];
+    for (const rel of candidateRels.values()) {
+      if (!emittedRelIds.has(rel.id)) {
+        absentCandidateRels.push(rel);
+      }
+    }
+
+    // 3. Resolve node coordinates ONLY for absent candidates to classify exact omission reasons
+    const absentNodeIds = new Set<number>();
+    for (const w of absentCandidateWays) {
+      for (const nid of w.refs) absentNodeIds.add(nid);
+    }
+    for (const rel of absentCandidateRels) {
+      for (const wid of rel.outerWayIds) {
+        for (const nid of relWayRefs.get(wid) ?? []) absentNodeIds.add(nid);
+      }
+      for (const wid of rel.innerWayIds) {
+        for (const nid of relWayRefs.get(wid) ?? []) absentNodeIds.add(nid);
+      }
+    }
+
+    const nodeUtmMap = new Map<number, [number, number]>();
+    if (absentNodeIds.size > 0) {
+      const arr = Array.from(absentNodeIds);
+      for (let i = 0; i < arr.length; i += BATCH_SIZE) {
+        const chunk = arr.slice(i, i + BATCH_SIZE);
+        const rows = db
+          .prepare(`SELECT id, lon, lat FROM nodes WHERE id IN (${chunk.map(() => '?').join(',')})`)
+          .all(...chunk) as Array<{ id: number; lon: number; lat: number }>;
+        for (const r of rows) {
+          nodeUtmMap.set(r.id, geoToUtm32N(r.lon, r.lat));
+        }
+      }
+    }
+
+    const resolvePts = (refs: readonly number[]): [number, number][] | null => {
+      const pts: [number, number][] = [];
+      for (let i = 0; i < refs.length; i++) {
+        const p = nodeUtmMap.get(refs[i]);
+        if (!p) return null;
+        pts.push(p);
+      }
+      return pts;
+    };
+
+    let missingNodeRefsOmitted = 0;
+    let subMinAreaOmitted = 0;
+    let invalidSourceTopologyOmitted = 0;
+    const unexplainedMissingBuildings = emptyCountWithSamples();
+    const unexplainedExtraBuildings = emptyCountWithSamples();
+    const duplicateMultipolygonOuterEmissions = emptyCountWithSamples();
+
+    for (const w of absentCandidateWays) {
+      const pts = resolvePts(w.refs);
+      if (!pts || pts.length < 4) {
+        missingNodeRefsOmitted += 1;
+        continue;
+      }
+      const area = computePolygonAreaSqMeters(pts);
+      if (area < RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM) {
+        subMinAreaOmitted += 1;
+        continue;
+      }
+      const simp = simplifyBuildingRingSafelyUtm(pts, 0, RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM);
+      if (!simp) {
+        invalidSourceTopologyOmitted += 1;
+        continue;
+      }
+      recordCountSample(
+        unexplainedMissingBuildings,
+        {
+          id: `osm:way:${w.id}`,
+          lonLat: w.centerLonLat,
+          summary: `valid standalone building (${Math.round(area)} m²) missing from RVMAP1`,
+        },
+        maxSamples
+      );
+    }
+
+    for (const rel of absentCandidateRels) {
+      let missing = 0;
+      const outerSegs: Array<{ refs: number[]; pts: [number, number][] }> = [];
+      for (const wid of rel.outerWayIds) {
+        const refs = relWayRefs.get(wid);
+        const pts = refs ? resolvePts(refs) : null;
+        if (!refs || !pts || pts.length < 2) {
+          missing += 1;
+        } else {
+          outerSegs.push({ refs, pts });
+        }
+      }
+      const innerSegs: Array<{ refs: number[]; pts: [number, number][] }> = [];
+      for (const wid of rel.innerWayIds) {
+        const refs = relWayRefs.get(wid);
+        const pts = refs ? resolvePts(refs) : null;
+        if (!refs || !pts || pts.length < 2) {
+          missing += 1;
+        } else {
+          innerSegs.push({ refs, pts });
+        }
+      }
+      const outerStitched = stitchRefsAndPtsForAudit(outerSegs);
+      const innerStitched = stitchRefsAndPtsForAudit(innerSegs);
+      if (
+        missing > 0 ||
+        outerStitched.unclosedCount > 0 ||
+        innerStitched.unclosedCount > 0 ||
+        outerStitched.closed.length === 0
+      ) {
+        incompleteBuildingRelationsOmitted += 1;
+        continue;
+      }
+
+      const validOuters = outerStitched.closed
+        .map((ring) => ({ ring, area: computePolygonAreaSqMeters(ring), holes: [] as [number, number][][], holeArea: 0 }))
+        .filter((o) => o.area >= RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM)
+        .sort((a, b) => b.area - a.area);
+      if (validOuters.length === 0) {
+        subMinAreaOmitted += 1;
+        continue;
+      }
+
+      for (const innerRing of innerStitched.closed) {
+        const ha = computePolygonAreaSqMeters(innerRing);
+        if (ha < 4.0) continue;
+        let bestIdx = -1;
+        let bestArea = Infinity;
+        for (let oi = 0; oi < validOuters.length; oi++) {
+          if (
+            validOuters[oi].area > ha &&
+            validOuters[oi].area < bestArea &&
+            isRingEnclosedByOuterUtm(innerRing, validOuters[oi].ring)
+          ) {
+            bestArea = validOuters[oi].area;
+            bestIdx = oi;
+          }
+        }
+        if (bestIdx >= 0) {
+          validOuters[bestIdx].holes.push(innerRing);
+          validOuters[bestIdx].holeArea += ha;
+        }
+      }
+
+      const rawNet = validOuters.reduce((acc, o) => acc + Math.max(0, o.area - o.holeArea), 0);
+      if (rawNet < RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM) {
+        subMinAreaOmitted += 1;
+        continue;
+      }
+
+      let validParts = 0;
+      for (const o of validOuters) {
+        if (
+          simplifyBuildingPolygonSafelyUtm(
+            o.ring,
+            o.holes,
+            0,
+            RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM,
+            4.0
+          )
+        ) {
+          validParts += 1;
+        }
+      }
+      if (validParts === 0) {
+        invalidSourceTopologyOmitted += 1;
+        continue;
+      }
+
+      recordCountSample(
+        unexplainedMissingBuildings,
+        {
+          id: `osm:relation:${rel.id}`,
+          lonLat: rel.centerLonLat,
+          summary: `valid multipolygon building (${Math.round(rawNet)} m²) missing from RVMAP1`,
+        },
+        maxSamples
+      );
+    }
+
+    // 4. Check for duplicate multipolygon outer emissions & unexplained extra emitted IDs
+    for (const wid of emittedWayIds) {
+      if (governedBuildingOuterWayIds.has(wid)) {
+        const ownerRelId = outerWayToRelId.get(wid);
+        recordCountSample(
+          duplicateMultipolygonOuterEmissions,
+          {
+            id: `osm:way:${wid}`,
+            summary: ownerRelId ? `outer way also governed by relation/${ownerRelId}` : 'governed multipolygon outer way',
+          },
+          maxSamples
+        );
+      } else if (!candidateWayIds.has(wid)) {
+        recordCountSample(
+          unexplainedExtraBuildings,
+          { id: `osm:way:${wid}`, summary: 'emitted way not in eligible source candidates' },
+          maxSamples
+        );
+      }
+    }
+
+    for (const rid of emittedRelIds) {
+      if (!candidateRels.has(rid)) {
+        recordCountSample(
+          unexplainedExtraBuildings,
+          { id: `osm:relation:${rid}`, summary: 'emitted relation not in eligible source candidates' },
+          maxSamples
+        );
+      }
+    }
+
+    const totalAccountedAbsent =
+      missingNodeRefsOmitted +
+      incompleteBuildingRelationsOmitted +
+      subMinAreaOmitted +
+      invalidSourceTopologyOmitted;
+    const expectedEmittedCount =
+      candidateWayIds.size + candidateRels.size - totalAccountedAbsent;
+    const actualEmittedCount = actualEmittedIds.size;
+
+    const reconciledCleanly =
+      unexplainedMissingBuildings.count === 0 &&
+      unexplainedExtraBuildings.count === 0 &&
+      duplicateMultipolygonOuterEmissions.count === 0 &&
+      chunkExtentViolations.count === 0 &&
+      expectedEmittedCount === actualEmittedCount;
+
+    return {
+      regionId: meta.regionId,
+      packSchemaVersion: meta.schemaVersion,
+      extentAwareChunks,
+      sourceRegionCounts: {
+        standaloneClosedBuildingWayCandidates: candidateWayIds.size,
+        multipolygonBuildingRelationCandidates: candidateRels.size,
+        suppressedMultipolygonOuterWays,
+        nonPhysicalBuildingWays,
+        nonPhysicalBuildingRelations,
+        openOrDegenerateBuildingWays,
+      },
+      accountedExclusions: {
+        missingNodeRefsOmitted,
+        incompleteBuildingRelationsOmitted,
+        subMinAreaOmitted,
+        invalidSourceTopologyOmitted,
+      },
+      outputCounts: {
+        buildingsMajorEmitted,
+        buildingsDetailEmitted,
+        totalEmittedBuildingFeatures: buildingsMajorEmitted + buildingsDetailEmitted,
+        emittedWays: emittedWayIds.size,
+        emittedRelations: emittedRelIds.size,
+      },
+      reconciliation: {
+        expectedEmittedCount,
+        actualEmittedCount,
+        unexplainedMissingBuildings,
+        unexplainedExtraBuildings,
+        duplicateMultipolygonOuterEmissions,
+        chunkExtentViolations,
+        reconciledCleanly,
+      },
+    };
+  } finally {
+    store.close();
+    db.close();
+  }
+}
+
+// ============================================================================
 // Stage 5: Geographic Coverage Matrix
 // ============================================================================
 
@@ -2547,9 +3324,17 @@ function buildCoverageMatrix(params: {
   idx: SqliteIndexInventory | null;
   localMosaic: BakedLocalMosaicAudit | null;
   regionalPack: BakedRegionalMapAudit | null;
+  regionalBuildingCompleteness: RegionalBuildingCompletenessAudit | null;
   hasFullCanonicalSource: boolean;
 }): CoverageMatrixRow[] {
-  const { pbf, idx, localMosaic, regionalPack, hasFullCanonicalSource } = params;
+  const {
+    pbf,
+    idx,
+    localMosaic,
+    regionalPack,
+    regionalBuildingCompleteness,
+    hasFullCanonicalSource,
+  } = params;
   const sourceBasis: EvidenceBasis =
     pbf || idx
       ? hasFullCanonicalSource
@@ -2593,13 +3378,29 @@ function buildCoverageMatrix(params: {
   const bldgDiag = idx?.regionalBuildingDiagnostics;
   const sem = idx?.semanticNavigationCounts ?? null;
 
-  const hasRegionalBuildingDefects =
-    bldgDiag !== undefined
+  const isRegionalPackTkt048Verified = Boolean(
+    regionalPack &&
+      regionalPack.schemaVersion === '1.3.0' &&
+      regionalPack.extentAwareChunks &&
+      regionalPack.buildingsEmpirical.duplicateBuildingFeatureIds.count === 0 &&
+      regionalPack.buildingsEmpirical.chunkExtentViolations.count === 0 &&
+      (!regionalBuildingCompleteness || regionalBuildingCompleteness.reconciliation.reconciledCleanly)
+  );
+
+  const hasRegionalBuildingDefects = !isRegionalPackTkt048Verified &&
+    (bldgDiag !== undefined
       ? bldgDiag.duplicateTaggedBuildingMultipolygonOuters.count > 0 ||
         bldgDiag.outerOnlyTaggedBuildingMultipolygons.count > 0 ||
         bldgDiag.highwayPlusBuildingOverlapWays.count > 0 ||
+        bldgDiag.barrierPlusArchitecturalOverlapWays.count > 0 ||
         bldgDiag.buildingsStraddling4096mChunkBoundary.count > 0
-      : true; // Known from code audit of RegionalVectorMapBuilder.ts & RegionalVectorMapSqliteStore.ts
+      : true);
+
+  const sampledLocal3dBuildingCount = localMosaic
+    ? (localMosaic.sampledFeaturesByCategory.Building ??
+      localMosaic.sampledFeaturesByCategory.building ??
+      0)
+    : 0;
 
   const rows: CoverageMatrixRow[] = [
     {
@@ -2637,20 +3438,27 @@ function buildCoverageMatrix(params: {
           state: localMosaic ? 'partially_supported' : 'unverified',
           evidenceBasis: bakedLocalBasis,
           rationale: localMosaic
-            ? `Uses same GeometryBuilder path baked into OSMTILE1 (${localMosaic.sampledFeaturesByCategory.building ?? 0} sampled building featureInfos); inherits non-physical tag inclusion and ignores building:part.`
+            ? `Uses same GeometryBuilder path baked into OSMTILE1 (${sampledLocal3dBuildingCount} sampled building featureInfos); inherits non-physical tag inclusion and ignores building:part.`
             : 'No baked Local 3D mosaic supplied; shares live GeometryBuilder behavior plus tile-boundary clipping.',
         },
         regional2d: {
-          state: hasRegionalBuildingDefects ? 'incorrect' : 'partially_supported',
+          state: isRegionalPackTkt048Verified
+            ? 'supported'
+            : hasRegionalBuildingDefects
+              ? 'incorrect'
+              : 'partially_supported',
           evidenceBasis: bakedRegionalBasis,
-          rationale:
-            'RVMAP1 v1.2.0 renders buildings_major (>=400 m², <=14 m/px) and chunked buildings_detail (<400 m², <=6 m/px), but exhibits confirmed defects: (1) duplicate emission of outer ways that also carry building=* on multipolygon relations (painting over courtyard holes), (2) lost courtyard holes on outer-only-tagged multipolygons, (3) highway+building overlap ways swallowed before building check, (4) centroid-only 4,096 m chunk assignment causing boundary straddler pop-in, (5) independent outer/hole DP simplification.',
+          rationale: isRegionalPackTkt048Verified
+            ? `RVMAP1 v1.3.0 renders buildings_major (>=400 m², <=14 m/px) and extent-aware chunked buildings_detail (<400 m², <=6 m/px) with multipolygon outer deduplication, outer-tag inheritance, multi-tag preservation, net-area topology-safe simplification, and 0 chunk extent violations${regionalBuildingCompleteness ? ` (reconciled ${regionalBuildingCompleteness.reconciliation.actualEmittedCount.toLocaleString('en-US')} buildings with 0 unexplained missing/extra IDs)` : ''}. Owner visual QA remains a separate gate.`
+            : 'RVMAP1 v1.2.0 renders buildings_major (>=400 m², <=14 m/px) and chunked buildings_detail (<400 m², <=6 m/px), but exhibits confirmed defects: (1) duplicate emission of outer ways that also carry building=* on multipolygon relations (painting over courtyard holes), (2) lost courtyard holes on outer-only-tagged multipolygons, (3) highway/barrier+building overlap ways swallowed before building check, (4) centroid-only 4,096 m chunk assignment causing boundary straddler pop-in, (5) independent outer/hole DP simplification.',
         },
       },
-      lossStage: 'regional2d_builder_and_chunking / local3d_non_physical_filter',
+      lossStage: isRegionalPackTkt048Verified
+        ? 'local3d_non_physical_filter / regional2d_tag_stripping'
+        : 'regional2d_builder_and_chunking / local3d_non_physical_filter',
       semanticNavigationRelevance: 'high',
       notes:
-        'Zoom-dependent visibility (>14 m/px no buildings; 6–14 m/px >=400 m² only) is deliberate scale policy and distinct from the builder/chunking defects above.',
+        'Zoom-dependent visibility (>14 m/px no buildings; 6–14 m/px >=400 m² only) is deliberate scale policy and distinct from builder/chunking defects.',
     },
     {
       categoryId: 'building_parts_and_3d_relations',
@@ -4194,6 +5002,18 @@ export async function runGeographicCoverageAudit(
         audit: null,
       };
 
+  // 5b. Source-to-output Regional 2D building identity completeness reconciliation (TKT-048)
+  const regionalBuildingCompleteness =
+    idxResult.asset.status === 'available' &&
+    regionalMapResult.asset.status === 'available' &&
+    options.indexPath &&
+    options.regionalMapPath
+      ? auditRegionalBuildingCompleteness(options.indexPath, options.regionalMapPath, {
+          maxRepresentativeIds,
+          onProgress,
+        })
+      : null;
+
   const hasFullOverijsselPbf =
     pbfResult.asset.status === 'available' && pbfResult.asset.matchesCanonicalSnapshot === true;
   const hasFullOverijsselIndex =
@@ -4233,6 +5053,7 @@ export async function runGeographicCoverageAudit(
     idx: idxResult.inventory,
     localMosaic: localMosaicResult.audit,
     regionalPack: regionalMapResult.audit,
+    regionalBuildingCompleteness,
     hasFullCanonicalSource,
   });
 
@@ -4275,6 +5096,7 @@ export async function runGeographicCoverageAudit(
     pbfVsIndexDiscrepancies,
     bakedLocalMosaic: localMosaicResult.audit,
     bakedRegionalMap: regionalMapResult.audit,
+    regionalBuildingCompleteness,
     coverageMatrix,
     semanticNavigationAssessment,
     findingsRegister,
@@ -4406,12 +5228,31 @@ export function formatGeographicCoverageAuditMarkdown(
     lines.push('## 6. Empirical Baked Regional 2D (`RVMAP1`) Summary');
     lines.push('');
     lines.push(
-      `- **Region:** \`${r.regionId}\` (${r.regionName}, mode=\`${r.snapshotMode}\`, ${fmtNum(r.totalFeatures)} features, ${fmtNum(r.fileSizeBytes)} bytes)`
+      `- **Region:** \`${r.regionId}\` (${r.regionName}, schema=\`${r.schemaVersion}\`, extentAwareChunks=\`${r.extentAwareChunks}\`, mode=\`${r.snapshotMode}\`, ${fmtNum(r.totalFeatures)} features, ${fmtNum(r.fileSizeBytes)} bytes)`
     );
     lines.push(
-      `- **Buildings:** major=${fmtNum(r.buildingsEmpirical.buildingsMajorCount)}, detail=${fmtNum(r.buildingsEmpirical.buildingsDetailCount)} (${r.buildingsEmpirical.buildingsDetailChunkCount} chunks), multipolygons=${fmtNum(r.buildingsEmpirical.multipolygonBuildingFeatures)}, features with holes=${fmtNum(r.buildingsEmpirical.buildingFeaturesWithHoles)} (${fmtNum(r.buildingsEmpirical.totalBuildingHoles)} total holes), duplicate feature IDs=${fmtNum(r.buildingsEmpirical.duplicateBuildingFeatureIds.count)}, \`buildings_detail\` straddling chunk bounds=${fmtNum(r.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count)}`
+      `- **Buildings:** major=${fmtNum(r.buildingsEmpirical.buildingsMajorCount)}, detail=${fmtNum(r.buildingsEmpirical.buildingsDetailCount)} (${r.buildingsEmpirical.buildingsDetailChunkCount} chunks), multipolygons=${fmtNum(r.buildingsEmpirical.multipolygonBuildingFeatures)}, features with holes=${fmtNum(r.buildingsEmpirical.buildingFeaturesWithHoles)} (${fmtNum(r.buildingsEmpirical.totalBuildingHoles)} total holes), duplicate feature IDs=${fmtNum(r.buildingsEmpirical.duplicateBuildingFeatureIds.count)}, \`buildings_detail\` straddling nominal 4,096 m chunk lines=${fmtNum(r.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count)}, stored chunk extent violations=${fmtNum(r.buildingsEmpirical.chunkExtentViolations.count)}`
     );
     lines.push(`- **Scope caveat:** ${r.coverageNote}`);
+    lines.push('');
+  }
+
+  if (report.regionalBuildingCompleteness) {
+    const c = report.regionalBuildingCompleteness;
+    lines.push('### 6b. Source-to-Output Regional Building Completeness Reconciliation (`TKT-048`)');
+    lines.push('');
+    lines.push(
+      `- **Status:** \`reconciledCleanly=${c.reconciliation.reconciledCleanly}\` (schema=\`${c.packSchemaVersion}\`, extentAwareChunks=\`${c.extentAwareChunks}\`)`
+    );
+    lines.push(
+      `- **Source candidates in region:** ${fmtNum(c.sourceRegionCounts.standaloneClosedBuildingWayCandidates)} standalone closed ways + ${fmtNum(c.sourceRegionCounts.multipolygonBuildingRelationCandidates)} building multipolygon relations (suppressed multipolygon outer ways=${fmtNum(c.sourceRegionCounts.suppressedMultipolygonOuterWays)}, non-physical ways=${fmtNum(c.sourceRegionCounts.nonPhysicalBuildingWays)}, non-physical relations=${fmtNum(c.sourceRegionCounts.nonPhysicalBuildingRelations)}, open/degenerate ways=${fmtNum(c.sourceRegionCounts.openOrDegenerateBuildingWays)})`
+    );
+    lines.push(
+      `- **Accounted exclusions:** missing node refs=${fmtNum(c.accountedExclusions.missingNodeRefsOmitted)}, incomplete building relations=${fmtNum(c.accountedExclusions.incompleteBuildingRelationsOmitted)}, sub-1.0 m² slivers=${fmtNum(c.accountedExclusions.subMinAreaOmitted)}, unrecoverable source topology=${fmtNum(c.accountedExclusions.invalidSourceTopologyOmitted)}`
+    );
+    lines.push(
+      `- **Reconciliation:** expected=${fmtNum(c.reconciliation.expectedEmittedCount)}, actual emitted=${fmtNum(c.reconciliation.actualEmittedCount)} (${fmtNum(c.outputCounts.buildingsMajorEmitted)} major + ${fmtNum(c.outputCounts.buildingsDetailEmitted)} detail; ${fmtNum(c.outputCounts.emittedWays)} ways + ${fmtNum(c.outputCounts.emittedRelations)} relations) · unexplained missing=${fmtNum(c.reconciliation.unexplainedMissingBuildings.count)}, unexplained extra=${fmtNum(c.reconciliation.unexplainedExtraBuildings.count)}, duplicate multipolygon outer emissions=${fmtNum(c.reconciliation.duplicateMultipolygonOuterEmissions.count)}, chunk extent violations=${fmtNum(c.reconciliation.chunkExtentViolations.count)}`
+    );
     lines.push('');
   }
 

@@ -13,7 +13,7 @@ import {
 } from '../tiling/RegionalProjection';
 import {
   RVMAP_FORMAT_ID,
-  RVMAP_SCHEMA_VERSION,
+  isSupportedRvmapSchemaVersion,
   type EncodedRegionalVectorLayerPayload,
   type RegionalOsmElementType,
   type RegionalVectorFeature,
@@ -171,7 +171,7 @@ export function decodeEncodedPayloadToOlFeatures(
   if (
     !payload ||
     payload.format !== RVMAP_FORMAT_ID ||
-    payload.schemaVersion !== RVMAP_SCHEMA_VERSION ||
+    !isSupportedRvmapSchemaVersion(payload.schemaVersion) ||
     !Array.isArray(payload.features)
   ) {
     throw new Error(

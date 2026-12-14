@@ -95,6 +95,9 @@ export function regionalFeatureToOlFeature(
 
   const olFeature = new Feature<Geometry>({ geometry });
   olFeature.setId(feat.id);
+  const rawLayer = feat.tags?.layer;
+  const parsedLayer =
+    rawLayer !== undefined && Number.isFinite(Number(rawLayer)) ? Number(rawLayer) : null;
   olFeature.setProperties({
     featureDomain: 'static_geography',
     featureId: feat.id,
@@ -108,6 +111,8 @@ export function regionalFeatureToOlFeature(
     anchorUtm: feat.anchorUtm,
     areaSqMeters: feat.areaSqMeters ?? null,
     lengthMeters: feat.lengthMeters ?? null,
+    placement: feat.tags?.placement ?? null,
+    layer: parsedLayer,
     tags: feat.tags ?? null,
     nonAuthoritativeDisplayGeometry: true,
   });
@@ -271,8 +276,18 @@ export function decodeEncodedPayloadToOlFeatures(
       if (f.ref) props.ref = f.ref;
       if (typeof f.ar === 'number') props.areaSqMeters = f.ar;
       if (typeof f.ln === 'number') props.lengthMeters = f.ln;
+      if (f.t?.placement) props.placement = f.t.placement;
+      if (f.t?.layer !== undefined) {
+        const parsedLayer = Number(f.t.layer);
+        if (Number.isFinite(parsedLayer) && parsedLayer !== 0) {
+          props.layer = parsedLayer;
+        }
+      }
       olFeature.setProperties(props, true);
     } else {
+      const rawLayer = f.t?.layer;
+      const parsedLayer =
+        rawLayer !== undefined && Number.isFinite(Number(rawLayer)) ? Number(rawLayer) : null;
       olFeature.setProperties(
         {
           featureDomain: 'static_geography',
@@ -290,6 +305,8 @@ export function decodeEncodedPayloadToOlFeatures(
           ],
           areaSqMeters: f.ar ?? null,
           lengthMeters: f.ln ?? null,
+          placement: f.t?.placement ?? null,
+          layer: parsedLayer,
           tags: f.t ?? null,
           nonAuthoritativeDisplayGeometry: true,
         },

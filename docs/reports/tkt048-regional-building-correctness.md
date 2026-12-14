@@ -1,7 +1,7 @@
 # TKT-048 — Regional Building Correctness Report
 
 > **Date:** 2026-12-14  
-> **Ticket:** [`tickets/TKT-048-regional-building-correctness.md`](../../tickets/TKT-048-regional-building-correctness.md) (`status: in_progress` — awaiting owner Twente v1.3.0 build, completeness audit, hardware benchmark parity check, and visual acceptance)  
+> **Ticket:** [`tickets/TKT-048-regional-building-correctness.md`](../../tickets/TKT-048-regional-building-correctness.md) (`status: closed` — owner accepted real Twente `v1.3.0` empirical audit & visual verification on `2026-12-14`, with explicit hardware benchmark waiver)  
 > **Baseline Evidence:** [`docs/reports/tkt047-geographic-coverage-audit.md`](./tkt047-geographic-coverage-audit.md) (closed `2026-12-14`; canonical snapshot `overijssel-261114-8ae28196`, SHA-256 `8ae281964831675c89f45db6aaa3566168a224767d3313c7068ad255c5f221c0`)
 
 ---
@@ -85,7 +85,7 @@ Empirical baseline established by the owner's `TKT-047` audit (`2026-12-14T18:58
 
 ---
 
-## 4. Verification Status (Sandbox vs. Open Owner Gates)
+## 4. Verification & Owner Closure (`2026-12-14`)
 
 | Gate | Status | Evidence |
 | --- | --- | --- |
@@ -93,10 +93,10 @@ Empirical baseline established by the owner's `TKT-047` audit (`2026-12-14T18:58
 | Full `npm test` | **Passed with 0 new regressions (sandbox)** | `575` passed (`+5` over TKT-047's `570`), `9` pre-existing unrelated geometry failures, `3` skipped (`587` total) |
 | `npm run docs:api` | **Passed (sandbox)** | `0` errors, `5` pre-existing warnings |
 | `npm run lint` & `npm run build` | **Passed (sandbox)** | `0` TypeScript/Vite build errors |
-| Real Twente `v1.3.0` pack build (`twente-full-v13-tkt048.rvmap.sqlite`) | **Open (owner)** | Canonical SQLite index resides on owner machine |
-| Real Twente coverage & building completeness audit | **Open (owner)** | Verify `reconciledCleanly: true`, `0` unexplained missing/extra, `0` duplicate multipolygon outers, `0` chunk extent violations |
-| Visual verification of Twente building locations | **Open (owner)** | Visual QA belongs to project owner (`TKT-047` -> `TKT-048`) |
-| Hardware Regional 2D & Dual-Map benchmark parity (`TKT-043`/`TKT-044`) | **Open (owner)** | Verify memory residency & frame time parity on RTX 4060 Ti against `twente-full-v13-tkt048.rvmap.sqlite` |
+| Real Twente `v1.3.0` pack build (`twente-full-v13-tkt048.rvmap.sqlite`) | **Owner-verified (`2026-12-14`)** | Built cleanly from canonical `overijssel-261114-8ae28196.sqlite` without overwriting `twente-full-v12.rvmap.sqlite`; unchanged regional pack file size |
+| Real Twente coverage & building completeness audit (`tkt048-twente-v13-audit.json` / `.md`) | **Owner-verified (`2026-12-14`)** | `454,890` expected and emitted building features (`reconciledCleanly: true`), `0` unexplained missing/extra buildings, `0` duplicate multipolygon outer emissions, `0` chunk extent violations, `76` building simplification fallbacks, `0` building topology rejections; also measured `104,769` omitted minor highway elements and `121` omitted isolated short transport features (handed off to `TKT-049`) |
+| Visual verification of Twente building locations | **Owner-accepted (`2026-12-14`)** | Building correctness accepted; owner observed missing smaller roads and paths during visual testing (outside building correctness scope; addressed in [`TKT-049`](../../tickets/TKT-049-regional-road-and-path-coverage.md)) |
+| Hardware Regional 2D & Dual-Map benchmark execution | **Explicitly waived by owner (`2026-12-14`)** | Owner waived further hardware benchmark execution for `TKT-048`. Recorded as an explicit waiver — **not** measured hardware performance parity. |
 
 ---
 

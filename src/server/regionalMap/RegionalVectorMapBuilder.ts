@@ -30,13 +30,14 @@ import {
   simplifyBuildingPolygonSafelyUtm,
   simplifyBuildingRingSafelyUtm,
   simplifyClosedRingUtm,
-  simplifyPolylineUtm,
+  simplifyTransportLineSafelyUtm,
   type RegionalVectorFeature,
   type RegionalVectorLayerId,
   type RegionalVectorMapMetadata,
   type RegionalVectorOmittedCounts,
   type UtmRingBBox,
 } from '../../world/regionalMap/RegionalVectorMapContract';
+import { classifyInfrastructurePlacement } from '../../world/InfrastructurePlacementClassifier';
 import {
   OVERIJSSEL_ATTRIBUTION,
   OVERIJSSEL_OSM_TIMESTAMP_ISO,
@@ -53,39 +54,481 @@ import { writeRegionalVectorMapSqlite } from './RegionalVectorMapSqliteStore';
 
 const RTREE_PAD_DEG = 1e-4;
 const NODE_BATCH_SIZE = 500;
+const MIN_HIGHWAY_AREA_SQM = 1.0;
+const MIN_HIGHWAY_LENGTH_METERS = 1e-4;
 
-const PRIMARY_HIGHWAYS = new Set([
-  'motorway',
-  'motorway_link',
-  'trunk',
-  'trunk_link',
-  'primary',
-  'primary_link',
-  'secondary',
-  'secondary_link',
-]);
-
-const SECONDARY_HIGHWAYS = new Set([
-  'tertiary',
-  'tertiary_link',
-  'unclassified',
-]);
-
-const OMITTED_MINOR_HIGHWAYS = new Set([
-  'residential',
-  'living_street',
-  'service',
-  'track',
-  'footway',
-  'cycleway',
-  'path',
-  'steps',
-  'pedestrian',
-  'bridleway',
-  'corridor',
+/**
+ * Explicit non-physical OSM `highway=*` lifecycle values excluded from physical road/path layers.
+ */
+export const NON_PHYSICAL_HIGHWAY_LIFECYCLE_VALUES = new Set([
   'proposed',
-  'construction',
+  'planned',
+  'abandoned',
+  'disused',
+  'demolished',
+  'razed',
+  'removed',
+  'destroyed',
+  'no',
+  'none',
 ]);
+
+/**
+ * OSM `highway=construction` ways are excluded as non-operational under-construction features
+ * and tracked explicitly in `omittedCounts.constructionHighwaysOmitted`.
+ */
+export const CONSTRUCTION_HIGHWAY_VALUES = new Set(['construction']);
+
+/**
+ * Indoor corridor ways (`highway=corridor` or `indoor=yes|corridor`) are excluded from outdoor
+ * regional road/path layers and tracked explicitly in `omittedCounts.indoorCorridorsOmitted`.
+ */
+export const INDOOR_HIGHWAY_VALUES = new Set(['corridor']);
+
+/**
+ * Point-like, platform, rest-area, or non-linear `highway=*` tags that are not navigable road
+ * or path centrelines/plazas (explicitly tracked in `omittedCounts.nonLinearHighwayTagsOmitted`).
+ */
+export const NON_LINEAR_HIGHWAY_TAG_VALUES = new Set([
+  'bus_stop',
+  'platform',
+  'rest_area',
+  'services',
+  'street_lamp',
+  'traffic_signals',
+  'crossing',
+  'give_way',
+  'stop',
+  'speed_camera',
+  'milestone',
+  'motorway_junction',
+  'mini_roundabout',
+  'passing_place',
+  'toll_gantry',
+  'trailhead',
+  'traffic_mirror',
+  'emergency_access_point',
+  'emergency_bay',
+  'turning_circle',
+  'turning_loop',
+  'elevator',
+  'speed_display',
+  'toll_booth',
+  'cyclist_waiting_aid',
+  'bus_bay',
+]);
+
+const LOOP_JUNCTION_VALUES = new Set(['roundabout', 'circular', 'jughandle']);
+
+export type ExcludedHighwayReason =
+  | 'non_physical_lifecycle'
+  | 'under_construction'
+  | 'indoor_corridor'
+  | 'non_linear_highway_tag';
+
+export type PhysicalHighwayLayerId =
+  | 'transport_primary'
+  | 'transport_secondary'
+  | 'transport_local'
+  | 'transport_paths';
+
+export type PhysicalHighwayClassification =
+  | {
+      status: 'valid';
+      layerId: PhysicalHighwayLayerId;
+      kind: string;
+      rank: number;
+      geometryRole: 'line' | 'area';
+      highwayTag: string;
+      serviceTag?: string;
+    }
+  | {
+      status: 'excluded';
+      reason: ExcludedHighwayReason;
+      highwayTag: string;
+    }
+  | null;
+
+export interface ClassifyPhysicalHighwayOptions {
+  isClosedWay?: boolean;
+  isMultipolygon?: boolean;
+}
+
+/**
+ * Single authoritative classifier for OSM `highway=*` elements used by BOTH
+ * `RegionalVectorMapBuilder` and `GeographicCoverageAudit` (TKT-049).
+ *
+ * Policy:
+ * - Every eligible physical road, street, service road, driveway, track, cycleway, footway,
+ *   path, bridleway, steps, and pedestrian street/plaza is assigned to one of the four
+ *   progressive regional transport layers (`transport_primary`, `transport_secondary`,
+ *   `transport_local`, `transport_paths`).
+ * - Zoom level determines visibility, never whether eligible physical roads/paths exist in the pack.
+ * - Closed ways default to `geometryRole: 'line'` (preserving roundabouts, circular junctions,
+ *   and turning loops as `LineString`s) and become `geometryRole: 'area'` ONLY for explicit
+ *   `area=yes` non-loop ways or `type=multipolygon` relations.
+ * - Non-physical lifecycle tags, active construction, indoor corridors, and non-linear point/platform
+ *   highway tags are excluded with explicit, auditable reason codes.
+ */
+export function classifyPhysicalHighway(
+  tags: Record<string, string>,
+  options?: ClassifyPhysicalHighwayOptions
+): PhysicalHighwayClassification {
+  const rawHighway = tags.highway?.trim().toLowerCase() ?? '';
+  if (!rawHighway) return null;
+
+  if (NON_PHYSICAL_HIGHWAY_LIFECYCLE_VALUES.has(rawHighway)) {
+    return { status: 'excluded', reason: 'non_physical_lifecycle', highwayTag: rawHighway };
+  }
+  if (CONSTRUCTION_HIGHWAY_VALUES.has(rawHighway)) {
+    return { status: 'excluded', reason: 'under_construction', highwayTag: rawHighway };
+  }
+  const indoor = tags.indoor?.trim().toLowerCase() ?? '';
+  if (INDOOR_HIGHWAY_VALUES.has(rawHighway) || indoor === 'yes' || indoor === 'corridor') {
+    return { status: 'excluded', reason: 'indoor_corridor', highwayTag: rawHighway };
+  }
+  if (NON_LINEAR_HIGHWAY_TAG_VALUES.has(rawHighway)) {
+    return { status: 'excluded', reason: 'non_linear_highway_tag', highwayTag: rawHighway };
+  }
+
+  const serviceTag = tags.service?.trim().toLowerCase() || undefined;
+  const areaTag = tags.area?.trim().toLowerCase() ?? '';
+  const junctionTag = tags.junction?.trim().toLowerCase() ?? '';
+  const isLoopJunction = LOOP_JUNCTION_VALUES.has(junctionTag);
+
+  const isArea =
+    options?.isMultipolygon === true
+      ? areaTag !== 'no'
+      : options?.isClosedWay === true && areaTag === 'yes' && !isLoopJunction;
+
+  if (isArea) {
+    if (rawHighway === 'pedestrian') {
+      return {
+        status: 'valid',
+        layerId: 'transport_local',
+        kind: 'pedestrian_area',
+        rank: 34,
+        geometryRole: 'area',
+        highwayTag: rawHighway,
+        ...(serviceTag ? { serviceTag } : {}),
+      };
+    }
+    if (
+      rawHighway === 'footway' ||
+      rawHighway === 'path' ||
+      rawHighway === 'cycleway' ||
+      rawHighway === 'bridleway' ||
+      rawHighway === 'steps'
+    ) {
+      return {
+        status: 'valid',
+        layerId: 'transport_paths',
+        kind: 'pedestrian_area',
+        rank: 24,
+        geometryRole: 'area',
+        highwayTag: rawHighway,
+        ...(serviceTag ? { serviceTag } : {}),
+      };
+    }
+    if (rawHighway === 'service' && (serviceTag === 'driveway' || serviceTag === 'parking_aisle')) {
+      return {
+        status: 'valid',
+        layerId: 'transport_paths',
+        kind: 'service_area',
+        rank: 20,
+        geometryRole: 'area',
+        highwayTag: rawHighway,
+        serviceTag,
+      };
+    }
+    return {
+      status: 'valid',
+      layerId: 'transport_local',
+      kind: 'service_area',
+      rank: 32,
+      geometryRole: 'area',
+      highwayTag: rawHighway,
+      ...(serviceTag ? { serviceTag } : {}),
+    };
+  }
+
+  // Linear physical highways across the 4 progressive tiers
+  if (rawHighway === 'motorway' || rawHighway === 'motorway_link') {
+    return {
+      status: 'valid',
+      layerId: 'transport_primary',
+      kind: 'motorway',
+      rank: rawHighway === 'motorway' ? 95 : 88,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'trunk' || rawHighway === 'trunk_link') {
+    return {
+      status: 'valid',
+      layerId: 'transport_primary',
+      kind: 'trunk',
+      rank: rawHighway === 'trunk' ? 86 : 80,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'primary' || rawHighway === 'primary_link') {
+    return {
+      status: 'valid',
+      layerId: 'transport_primary',
+      kind: 'primary',
+      rank: rawHighway === 'primary' ? 78 : 72,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'secondary' || rawHighway === 'secondary_link') {
+    return {
+      status: 'valid',
+      layerId: 'transport_primary',
+      kind: 'secondary',
+      rank: rawHighway === 'secondary' ? 68 : 62,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'tertiary' || rawHighway === 'tertiary_link') {
+    return {
+      status: 'valid',
+      layerId: 'transport_secondary',
+      kind: 'tertiary',
+      rank: rawHighway === 'tertiary' ? 54 : 50,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'unclassified') {
+    return {
+      status: 'valid',
+      layerId: 'transport_secondary',
+      kind: 'unclassified',
+      rank: 44,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'busway' || rawHighway === 'bus_guideway') {
+    return {
+      status: 'valid',
+      layerId: 'transport_secondary',
+      kind: 'busway',
+      rank: 46,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'residential') {
+    return {
+      status: 'valid',
+      layerId: 'transport_local',
+      kind: 'residential',
+      rank: 38,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'living_street') {
+    return {
+      status: 'valid',
+      layerId: 'transport_local',
+      kind: 'living_street',
+      rank: 36,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'road') {
+    return {
+      status: 'valid',
+      layerId: 'transport_local',
+      kind: 'road',
+      rank: 35,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'pedestrian') {
+    return {
+      status: 'valid',
+      layerId: 'transport_local',
+      kind: 'pedestrian',
+      rank: 34,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'service') {
+    if (serviceTag === 'driveway') {
+      return {
+        status: 'valid',
+        layerId: 'transport_paths',
+        kind: 'service_driveway',
+        rank: 20,
+        geometryRole: 'line',
+        highwayTag: rawHighway,
+        serviceTag,
+      };
+    }
+    if (serviceTag === 'parking_aisle') {
+      return {
+        status: 'valid',
+        layerId: 'transport_paths',
+        kind: 'service_parking_aisle',
+        rank: 19,
+        geometryRole: 'line',
+        highwayTag: rawHighway,
+        serviceTag,
+      };
+    }
+    if (serviceTag === 'alley') {
+      return {
+        status: 'valid',
+        layerId: 'transport_local',
+        kind: 'service_alley',
+        rank: 30,
+        geometryRole: 'line',
+        highwayTag: rawHighway,
+        serviceTag,
+      };
+    }
+    return {
+      status: 'valid',
+      layerId: 'transport_local',
+      kind: 'service',
+      rank: 32,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+      ...(serviceTag ? { serviceTag } : {}),
+    };
+  }
+  if (rawHighway === 'raceway' || rawHighway === 'escape') {
+    return {
+      status: 'valid',
+      layerId: 'transport_local',
+      kind: 'service',
+      rank: 31,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'cycleway') {
+    return {
+      status: 'valid',
+      layerId: 'transport_paths',
+      kind: 'cycleway',
+      rank: 28,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'track') {
+    return {
+      status: 'valid',
+      layerId: 'transport_paths',
+      kind: 'track',
+      rank: 26,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'footway') {
+    return {
+      status: 'valid',
+      layerId: 'transport_paths',
+      kind: 'footway',
+      rank: 24,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'path') {
+    return {
+      status: 'valid',
+      layerId: 'transport_paths',
+      kind: 'path',
+      rank: 22,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'bridleway') {
+    return {
+      status: 'valid',
+      layerId: 'transport_paths',
+      kind: 'bridleway',
+      rank: 21,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  if (rawHighway === 'steps') {
+    return {
+      status: 'valid',
+      layerId: 'transport_paths',
+      kind: 'steps',
+      rank: 18,
+      geometryRole: 'line',
+      highwayTag: rawHighway,
+    };
+  }
+  return {
+    status: 'valid',
+    layerId: 'transport_paths',
+    kind: 'path',
+    rank: 16,
+    geometryRole: 'line',
+    highwayTag: rawHighway,
+    ...(serviceTag ? { serviceTag } : {}),
+  };
+}
+
+function recordExcludedHighwayOmission(
+  omitted: RegionalVectorOmittedCounts,
+  reason: ExcludedHighwayReason
+): void {
+  if (reason === 'non_physical_lifecycle') {
+    omitted.nonPhysicalHighwaysOmitted = (omitted.nonPhysicalHighwaysOmitted ?? 0) + 1;
+  } else if (reason === 'under_construction') {
+    omitted.constructionHighwaysOmitted = (omitted.constructionHighwaysOmitted ?? 0) + 1;
+  } else if (reason === 'indoor_corridor') {
+    omitted.indoorCorridorsOmitted = (omitted.indoorCorridorsOmitted ?? 0) + 1;
+  } else {
+    omitted.nonLinearHighwayTagsOmitted = (omitted.nonLinearHighwayTagsOmitted ?? 0) + 1;
+  }
+}
+
+function appendGradePlacementTags(
+  compactTags: Record<string, string>,
+  rawTags: Record<string, string>,
+  featureDomain: 'road' | 'railway' | 'waterway'
+): void {
+  const placementInfo = classifyInfrastructurePlacement(rawTags, { featureDomain });
+  if (
+    placementInfo.placement !== 'surface_open' &&
+    placementInfo.placement !== 'unknown_or_conflicting'
+  ) {
+    compactTags.placement = placementInfo.placement;
+  }
+  if (placementInfo.layer !== 0) {
+    compactTags.layer = String(placementInfo.layer);
+  }
+  if (placementInfo.placement === 'elevated' && rawTags.bridge && rawTags.bridge !== 'no') {
+    compactTags.bridge = rawTags.bridge;
+  }
+  if (
+    placementInfo.placement === 'underground_tunnel' &&
+    rawTags.tunnel &&
+    rawTags.tunnel !== 'no'
+  ) {
+    compactTags.tunnel = rawTags.tunnel;
+  }
+}
 
 /**
  * Non-physical or non-existent OSM `building=*` tag values that do not represent
@@ -152,6 +595,8 @@ function emptyFeatureMap(): Record<RegionalVectorLayerId, RegionalVectorFeature[
     transport_primary: [],
     settlements_major: [],
     transport_secondary: [],
+    transport_local: [],
+    transport_paths: [],
     settlements_minor: [],
     buildings_major: [],
     buildings_detail: [],
@@ -173,6 +618,12 @@ function emptyOmittedCounts(): RegionalVectorOmittedCounts {
     incompleteBuildingRelationsOmitted: 0,
     buildingSimplificationFallbacks: 0,
     buildingTopologyRejected: 0,
+    nonPhysicalHighwaysOmitted: 0,
+    constructionHighwaysOmitted: 0,
+    indoorCorridorsOmitted: 0,
+    nonLinearHighwayTagsOmitted: 0,
+    degenerateHighwaysOmitted: 0,
+    highwaySimplificationFallbacks: 0,
   };
 }
 
@@ -238,32 +689,6 @@ function buildOverijsselExtractBoundaryFeatures(utmBounds: {
 
 function utmToLonLatSafe(e: number, n: number): [number, number] {
   return utm32NToGeo(e, n);
-}
-
-function normalizeRoadKind(highway: string): {
-  layerId: 'transport_primary' | 'transport_secondary';
-  kind: string;
-  rank: number;
-} | null {
-  if (highway === 'motorway' || highway === 'motorway_link') {
-    return { layerId: 'transport_primary', kind: 'motorway', rank: highway === 'motorway' ? 95 : 88 };
-  }
-  if (highway === 'trunk' || highway === 'trunk_link') {
-    return { layerId: 'transport_primary', kind: 'trunk', rank: highway === 'trunk' ? 86 : 80 };
-  }
-  if (highway === 'primary' || highway === 'primary_link') {
-    return { layerId: 'transport_primary', kind: 'primary', rank: highway === 'primary' ? 78 : 72 };
-  }
-  if (highway === 'secondary' || highway === 'secondary_link') {
-    return { layerId: 'transport_primary', kind: 'secondary', rank: highway === 'secondary' ? 68 : 62 };
-  }
-  if (highway === 'tertiary' || highway === 'tertiary_link') {
-    return { layerId: 'transport_secondary', kind: 'tertiary', rank: 54 };
-  }
-  if (highway === 'unclassified') {
-    return { layerId: 'transport_secondary', kind: 'unclassified', rank: 44 };
-  }
-  return null;
 }
 
 function classifyLandOrWaterTags(
@@ -643,33 +1068,6 @@ function stitchWayRingsByNodeIds(segments: readonly NodeTaggedSegment[]): {
   return { closed, unclosedCount: 0 };
 }
 
-/**
- * Lightweight Union-Find for visual transport network continuity (NOT a routing graph).
- */
-class DisjointSet {
-  private readonly parent: Int32Array;
-  constructor(size: number) {
-    this.parent = new Int32Array(size);
-    for (let i = 0; i < size; i++) this.parent[i] = i;
-  }
-  find(x: number): number {
-    let r = x;
-    while (this.parent[r] !== r) r = this.parent[r];
-    let cur = x;
-    while (cur !== r) {
-      const next = this.parent[cur];
-      this.parent[cur] = r;
-      cur = next;
-    }
-    return r;
-  }
-  union(a: number, b: number): void {
-    const ra = this.find(a);
-    const rb = this.find(b);
-    if (ra !== rb) this.parent[rb] = ra;
-  }
-}
-
 export interface BuildRegionalVectorMapFromOsmOptions {
   spatialIndexPath: string;
   outPath: string;
@@ -848,15 +1246,18 @@ export function buildRegionalVectorMapFromOsmStore(
       omitted.incidentalNodes += 1;
     }
 
-    // 3. Scan multipolygon relations FIRST so building multipolygons (including outer-only-tagged
-    //    relations) are identified cleanly and their outer ways can be deduplicated after assembly.
+    // 3. Scan multipolygon relations FIRST so building and highway-area multipolygons
+    //    are identified cleanly and their outer ways can be deduplicated after assembly.
     interface CandidateRelation {
       id: number;
       tags: Record<string, string>;
-      domain: 'land_water' | 'building';
+      domain: 'land_water' | 'building' | 'highway_area';
+      layerId?: PhysicalHighwayLayerId;
       kind: string;
       rank: number;
       buildingTag?: string;
+      highwayTag?: string;
+      serviceTag?: string;
       inheritedName?: string;
       inheritedAmenity?: string;
       outerWayIds: number[];
@@ -887,6 +1288,7 @@ export function buildRegionalVectorMapFromOsmStore(
     const pendingUntaggedMultipolygons: PendingUntaggedMultipolygon[] = [];
     const neededRelWayIds = new Set<number>();
     const nonPhysicalBuildingRelOuterWayIds = new Set<number>();
+    const excludedHighwayAreaRelOuterWayIds = new Set<number>();
 
     const parseRelationWayMembers = (membersJson: string): { outerWayIds: number[]; innerWayIds: number[] } => {
       const members = JSON.parse(membersJson) as Array<{
@@ -915,7 +1317,8 @@ export function buildRegionalVectorMapFromOsmStore(
       }
 
       const physBldg = classifyPhysicalBuilding(tags);
-      const landWater = !physBldg ? classifyLandOrWaterTags(tags) : null;
+      const physHighway = !physBldg ? classifyPhysicalHighway(tags, { isMultipolygon: true }) : null;
+      const landWater = !physBldg && !physHighway ? classifyLandOrWaterTags(tags) : null;
 
       if (physBldg) {
         const { outerWayIds, innerWayIds } = parseRelationWayMembers(row.members_json);
@@ -939,6 +1342,34 @@ export function buildRegionalVectorMapFromOsmStore(
           kind: physBldg.kind,
           rank: physBldg.rank,
           buildingTag: physBldg.buildingTag,
+          outerWayIds,
+          innerWayIds,
+        });
+        continue;
+      }
+
+      if (physHighway) {
+        const { outerWayIds, innerWayIds } = parseRelationWayMembers(row.members_json);
+        if (physHighway.status === 'excluded') {
+          recordExcludedHighwayOmission(omitted, physHighway.reason);
+          for (const wid of outerWayIds) excludedHighwayAreaRelOuterWayIds.add(wid);
+          continue;
+        }
+        if (outerWayIds.length === 0 || outerWayIds.length + innerWayIds.length > 5_000) {
+          omitted.incompleteRelationPartsOmitted += 1;
+          continue;
+        }
+        for (const wid of outerWayIds) neededRelWayIds.add(wid);
+        for (const wid of innerWayIds) neededRelWayIds.add(wid);
+        candidateRelations.push({
+          id: row.id,
+          tags,
+          domain: 'highway_area',
+          layerId: physHighway.layerId,
+          kind: physHighway.kind,
+          rank: physHighway.rank,
+          highwayTag: physHighway.highwayTag,
+          serviceTag: physHighway.serviceTag,
           outerWayIds,
           innerWayIds,
         });
@@ -1050,15 +1481,18 @@ export function buildRegionalVectorMapFromOsmStore(
     }
 
     // 4. Scan ways in bbox & classify multi-tag roles without discarding physical buildings (F-02)
+    //    or eligible physical highways/paths (TKT-049).
     interface CandidateWay {
       id: number;
       refs: number[];
       tags: Record<string, string>;
-      role: 'road' | 'rail' | 'water_linear' | 'area' | 'building';
+      role: 'road' | 'highway_area' | 'rail' | 'water_linear' | 'area' | 'building';
       layerId: RegionalVectorLayerId;
       kind: string;
       rank: number;
       buildingTag?: string;
+      highwayTag?: string;
+      serviceTag?: string;
     }
 
     const wayRows = db
@@ -1128,58 +1562,76 @@ export function buildRegionalVectorMapFromOsmStore(
       };
 
       let emittedTransport = false;
-      let sawOmittedMinorHighway = false;
+      let emittedHighwayLayerId: RegionalVectorLayerId | null = null;
+      let excludedHighwayReason: ExcludedHighwayReason | null = null;
 
       if (tags.highway) {
-        if (PRIMARY_HIGHWAYS.has(tags.highway) || SECONDARY_HIGHWAYS.has(tags.highway)) {
-          const roadInfo = normalizeRoadKind(tags.highway);
-          if (roadInfo) {
-            const refs = getRefs();
-            if (refs.length >= 2) {
+        const refs = getRefs();
+        const isClosedWay = refs.length >= 4 && refs[0] === refs[refs.length - 1];
+        const physHighway = classifyPhysicalHighway(tags, { isClosedWay });
+        if (physHighway?.status === 'valid') {
+          if (physHighway.geometryRole === 'area') {
+            if (!excludedHighwayAreaRelOuterWayIds.has(row.id)) {
               registerWayNodes(refs);
               candidateWays.push({
                 id: row.id,
                 refs,
                 tags,
-                role: 'road',
-                layerId: roadInfo.layerId,
-                kind: roadInfo.kind,
-                rank: roadInfo.rank,
+                role: 'highway_area',
+                layerId: physHighway.layerId,
+                kind: physHighway.kind,
+                rank: physHighway.rank,
+                highwayTag: physHighway.highwayTag,
+                serviceTag: physHighway.serviceTag,
               });
               emittedTransport = true;
+              emittedHighwayLayerId = physHighway.layerId;
             }
+          } else if (refs.length >= 2) {
+            registerWayNodes(refs);
+            candidateWays.push({
+              id: row.id,
+              refs,
+              tags,
+              role: 'road',
+              layerId: physHighway.layerId,
+              kind: physHighway.kind,
+              rank: physHighway.rank,
+              highwayTag: physHighway.highwayTag,
+              serviceTag: physHighway.serviceTag,
+            });
+            emittedTransport = true;
+            emittedHighwayLayerId = physHighway.layerId;
+          } else {
+            omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
           }
-        } else if (OMITTED_MINOR_HIGHWAYS.has(tags.highway)) {
-          sawOmittedMinorHighway = true;
+        } else if (physHighway?.status === 'excluded') {
+          excludedHighwayReason = physHighway.reason;
         }
       }
 
       if (tags.railway === 'rail' || tags.railway === 'light_rail') {
         const refs = getRefs();
         if (refs.length >= 2) {
-          registerWayNodes(refs);
-          if (tags.service === 'yard' || tags.service === 'spur' || tags.service === 'siding') {
+          const isSiding =
+            tags.service === 'yard' || tags.service === 'spur' || tags.service === 'siding';
+          const railLayerId: RegionalVectorLayerId = isSiding
+            ? 'transport_secondary'
+            : 'transport_primary';
+          // Avoid duplicate OSM feature ID collision in the same transport layer if a way carries both tags
+          if (emittedHighwayLayerId !== railLayerId) {
+            registerWayNodes(refs);
             candidateWays.push({
               id: row.id,
               refs,
               tags,
               role: 'rail',
-              layerId: 'transport_secondary',
-              kind: 'rail_siding',
-              rank: 46,
+              layerId: railLayerId,
+              kind: isSiding ? 'rail_siding' : 'rail_main',
+              rank: isSiding ? 46 : 82,
             });
-          } else {
-            candidateWays.push({
-              id: row.id,
-              refs,
-              tags,
-              role: 'rail',
-              layerId: 'transport_primary',
-              kind: 'rail_main',
-              rank: 82,
-            });
+            emittedTransport = true;
           }
-          emittedTransport = true;
         }
       }
 
@@ -1221,17 +1673,11 @@ export function buildRegionalVectorMapFromOsmStore(
         }
       }
 
-      if (emittedTransport || handledBuilding) {
-        continue;
+      if (excludedHighwayReason) {
+        recordExcludedHighwayOmission(omitted, excludedHighwayReason);
       }
 
-      if (sawOmittedMinorHighway) {
-        omitted.minorRoadsOmitted += 1;
-        continue;
-      }
-
-      if (tags.highway) {
-        omitted.incidentalWays += 1;
+      if (emittedTransport || handledBuilding || excludedHighwayReason) {
         continue;
       }
 
@@ -1308,11 +1754,14 @@ export function buildRegionalVectorMapFromOsmStore(
       return pts;
     };
 
-    // 6a. Assemble multipolygon relations BEFORE standalone building ways (F-01 + F-04).
+    // 6a. Assemble multipolygon relations BEFORE standalone ways (F-01 + F-04 + TKT-049 plazas).
     //     Outer way IDs represented by a building multipolygon are recorded in
-    //     `suppressedBuildingOuterWayIds` so standalone way emission never duplicates them
-    //     (while still preserving non-building roles like highways or landuse).
+    //     `suppressedBuildingOuterWayIds`, and outer ways of highway-area multipolygons are
+    //     recorded in `suppressedHighwayAreaOuterWayIds` (affecting ONLY `role === 'highway_area'`
+    //     so adjacent linear streets sharing a plaza boundary are never suppressed).
     const suppressedBuildingOuterWayIds = new Set<number>(nonPhysicalBuildingRelOuterWayIds);
+    const suppressedHighwayAreaOuterWayIds = new Set<number>(excludedHighwayAreaRelOuterWayIds);
+    const highwayAreaRelationNodeIds = new Set<number>();
 
     for (const rel of candidateRelations) {
       let missingOuterMembers = 0;
@@ -1509,6 +1958,132 @@ export function buildRegionalVectorMapFromOsmStore(
         continue;
       }
 
+      if (rel.domain === 'highway_area' && rel.layerId) {
+        for (const wid of rel.outerWayIds) {
+          suppressedHighwayAreaOuterWayIds.add(wid);
+        }
+
+        if (incompleteCount > 0 || outerStitched.closed.length === 0) {
+          continue;
+        }
+
+        const validRawOuters: Array<{
+          ring: [number, number][];
+          area: number;
+          rawHoles: [number, number][][];
+          rawHoleArea: number;
+        }> = [];
+        for (const ring of outerStitched.closed) {
+          const area = computePolygonAreaSqMeters(ring);
+          if (area < MIN_HIGHWAY_AREA_SQM) {
+            omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+            continue;
+          }
+          validRawOuters.push({ ring, area, rawHoles: [], rawHoleArea: 0 });
+        }
+
+        if (validRawOuters.length === 0) {
+          omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+          continue;
+        }
+
+        validRawOuters.sort((a, b) => b.area - a.area);
+
+        for (const innerRing of innerStitched.closed) {
+          const holeArea = computePolygonAreaSqMeters(innerRing);
+          if (holeArea < 4.0) {
+            omitted.smallHolesOmitted += 1;
+            continue;
+          }
+          let bestOwnerIdx = -1;
+          let bestOwnerArea = Infinity;
+          for (let oi = 0; oi < validRawOuters.length; oi++) {
+            const outerPart = validRawOuters[oi];
+            if (
+              outerPart.area > holeArea &&
+              outerPart.area < bestOwnerArea &&
+              isRingEnclosedByOuterUtm(innerRing, outerPart.ring)
+            ) {
+              bestOwnerArea = outerPart.area;
+              bestOwnerIdx = oi;
+            }
+          }
+          if (bestOwnerIdx >= 0) {
+            validRawOuters[bestOwnerIdx].rawHoles.push(innerRing);
+            validRawOuters[bestOwnerIdx].rawHoleArea += holeArea;
+          } else {
+            omitted.incompleteRelationPartsOmitted += 1;
+          }
+        }
+
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[rel.layerId];
+        const assembledPolygons: [number, number][][][] = [];
+        let totalKeptHoles = 0;
+        let finalNetAreaSqMeters = 0;
+        let primaryOuterRing: [number, number][] | null = null;
+
+        for (const part of validRawOuters) {
+          const simp = simplifyBuildingPolygonSafelyUtm(
+            part.ring,
+            part.rawHoles,
+            spec.simplifyToleranceMeters,
+            MIN_HIGHWAY_AREA_SQM,
+            4.0
+          );
+          if (!simp) {
+            omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+            continue;
+          }
+          if (simp.fallbackUsed) {
+            omitted.highwaySimplificationFallbacks =
+              (omitted.highwaySimplificationFallbacks ?? 0) + 1;
+          }
+          const orientedOuter = ensureRingWindingUtm(simp.outer, 'ccw');
+          const orientedHoles = simp.holes.map((h) => ensureRingWindingUtm(h, 'cw'));
+          if (!primaryOuterRing) primaryOuterRing = orientedOuter;
+          assembledPolygons.push([orientedOuter, ...orientedHoles]);
+          totalKeptHoles += orientedHoles.length;
+          finalNetAreaSqMeters += Math.max(0, part.area - part.rawHoleArea);
+        }
+
+        if (assembledPolygons.length === 0 || !primaryOuterRing) {
+          continue;
+        }
+
+        for (const wid of rel.outerWayIds) {
+          const refs = relWayRefs.get(wid);
+          if (refs) {
+            for (const nid of refs) highwayAreaRelationNodeIds.add(nid);
+          }
+        }
+
+        const compactTags: Record<string, string> = {
+          highway: rel.highwayTag ?? rel.tags.highway ?? 'pedestrian',
+          area: 'yes',
+        };
+        if (rel.serviceTag) compactTags.service = rel.serviceTag;
+        appendGradePlacementTags(compactTags, rel.tags, 'road');
+        if (assembledPolygons.length > 1) compactTags.parts = String(assembledPolygons.length);
+        if (totalKeptHoles > 0) compactTags.holes = String(totalKeptHoles);
+
+        const isMulti = assembledPolygons.length > 1;
+        featuresByLayer[rel.layerId].push({
+          id: formatOsmStableFeatureId('relation', rel.id),
+          osmType: 'relation',
+          osmId: rel.id,
+          layerId: rel.layerId,
+          kind: rel.kind,
+          geomType: isMulti ? 'MultiPolygon' : 'Polygon',
+          coords: isMulti ? assembledPolygons : assembledPolygons[0],
+          anchorUtm: computePointsCentroid(primaryOuterRing),
+          ...(rel.tags.name ? { name: rel.tags.name } : {}),
+          rank: rel.rank,
+          areaSqMeters: finalNetAreaSqMeters,
+          tags: compactTags,
+        });
+        continue;
+      }
+
       // Land & water overview multipolygons (preserve partial-border handling with incomplete flag)
       const landSpec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_water_overview;
       const minOuterArea = rel.kind === 'water_body' ? 8_000 : landSpec.minAreaSqMeters;
@@ -1636,109 +2211,106 @@ export function buildRegionalVectorMapFromOsmStore(
       });
     }
 
-    // 6b. Resolve linear transport ways and preserve visual network continuity across short connecting segments
-    // Uses an ephemeral connected-component check on shared OSM node IDs per transport mode (road/rail/water_linear).
-    // This preserves visual continuity for short bridges, switches, roundabouts, and connectors without building a routing graph.
+    // 6b. Resolve ALL eligible linear transport ways without arbitrary length or isolation
+    //     omission (TKT-049), pinning shared OSM junction nodes across ALL road/rail tiers
+    //     and highway-area boundaries so simplified intersections remain visually connected.
     interface ResolvedLinearWay {
       cw: CandidateWay;
       pts: [number, number][];
       lengthMeters: number;
     }
-    const linearWays: ResolvedLinearWay[] = [];
+    const keptLinearWays: ResolvedLinearWay[] = [];
     const areaAndBuildingWays: CandidateWay[] = [];
+    const sharedNodeCountByDomain = new Map<string, number>();
+
+    const registerSharedNode = (domain: 'transport' | 'water', nid: number): void => {
+      const key = `${domain}:${nid}`;
+      sharedNodeCountByDomain.set(key, (sharedNodeCountByDomain.get(key) ?? 0) + 1);
+    };
+
+    for (const nid of highwayAreaRelationNodeIds) {
+      registerSharedNode('transport', nid);
+    }
 
     for (const cw of candidateWays) {
       if (cw.role === 'road' || cw.role === 'rail' || cw.role === 'water_linear') {
         const pts = resolveRefsToUtm(cw.refs);
-        if (!pts || pts.length < 2) continue;
-        linearWays.push({
-          cw,
-          pts,
-          lengthMeters: computePolylineLengthMeters(pts),
-        });
-      } else {
-        areaAndBuildingWays.push(cw);
-      }
-    }
-
-    const dsu = new DisjointSet(linearWays.length);
-    const nodeOwnerByMode = new Map<string, number>();
-    for (let i = 0; i < linearWays.length; i++) {
-      const { cw } = linearWays[i];
-      const modePrefix = cw.role;
-      for (let k = 0; k < cw.refs.length; k++) {
-        const key = `${modePrefix}:${cw.refs[k]}`;
-        const prev = nodeOwnerByMode.get(key);
-        if (prev === undefined) {
-          nodeOwnerByMode.set(key, i);
-        } else {
-          dsu.union(prev, i);
+        if (!pts || pts.length < 2) {
+          if (cw.role === 'road') {
+            omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+          }
+          continue;
         }
-      }
-    }
-
-    const compTotalLen = new Map<number, number>();
-    const compTouchesPrimary = new Map<number, boolean>();
-    for (let i = 0; i < linearWays.length; i++) {
-      const root = dsu.find(i);
-      compTotalLen.set(root, (compTotalLen.get(root) ?? 0) + linearWays[i].lengthMeters);
-      if (linearWays[i].cw.layerId === 'transport_primary') {
-        compTouchesPrimary.set(root, true);
-      }
-    }
-
-    const keptLinearWays: ResolvedLinearWay[] = [];
-    const sharedNodeCountByMode = new Map<string, number>();
-
-    for (let i = 0; i < linearWays.length; i++) {
-      const item = linearWays[i];
-      const { cw, lengthMeters } = item;
-      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[cw.layerId];
-      const root = dsu.find(i);
-      const componentLength = compTotalLen.get(root) ?? lengthMeters;
-      const connectedToPrimary = compTouchesPrimary.get(root) === true;
-
-      const keep =
-        cw.kind === 'motorway' ||
-        cw.kind === 'trunk' ||
-        lengthMeters >= spec.minLengthMeters ||
-        componentLength >= spec.minLengthMeters ||
-        (cw.layerId === 'transport_secondary' && connectedToPrimary);
-
-      if (!keep) {
-        omitted.isolatedShortTransportOmitted += 1;
-        continue;
-      }
-
-      keptLinearWays.push(item);
-      const seenInWay = new Set<number>();
-      for (let k = 0; k < cw.refs.length; k++) {
-        const nid = cw.refs[k];
-        if (seenInWay.has(nid)) continue;
-        seenInWay.add(nid);
-        const key = `${cw.role}:${nid}`;
-        sharedNodeCountByMode.set(key, (sharedNodeCountByMode.get(key) ?? 0) + 1);
+        const lengthMeters = computePolylineLengthMeters(pts);
+        if (lengthMeters <= MIN_HIGHWAY_LENGTH_METERS) {
+          if (cw.role === 'road') {
+            omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+          }
+          continue;
+        }
+        keptLinearWays.push({ cw, pts, lengthMeters });
+        const domain = cw.role === 'water_linear' ? 'water' : 'transport';
+        const seenInWay = new Set<number>();
+        for (let k = 0; k < cw.refs.length; k++) {
+          const nid = cw.refs[k];
+          if (seenInWay.has(nid)) continue;
+          seenInWay.add(nid);
+          registerSharedNode(domain, nid);
+        }
+      } else {
+        if (cw.role === 'highway_area' && !suppressedHighwayAreaOuterWayIds.has(cw.id)) {
+          const seenInWay = new Set<number>();
+          for (let k = 0; k < cw.refs.length; k++) {
+            const nid = cw.refs[k];
+            if (seenInWay.has(nid)) continue;
+            seenInWay.add(nid);
+            registerSharedNode('transport', nid);
+          }
+        }
+        areaAndBuildingWays.push(cw);
       }
     }
 
     for (const { cw, pts, lengthMeters } of keptLinearWays) {
       const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[cw.layerId];
+      const domain = cw.role === 'water_linear' ? 'water' : 'transport';
       const pinnedIndices = new Set<number>();
       for (let k = 1; k < cw.refs.length - 1; k++) {
-        const key = `${cw.role}:${cw.refs[k]}`;
-        if ((sharedNodeCountByMode.get(key) ?? 0) >= 2) {
+        const key = `${domain}:${cw.refs[k]}`;
+        if ((sharedNodeCountByDomain.get(key) ?? 0) >= 2) {
           pinnedIndices.add(k);
         }
       }
-      const simplified = simplifyPolylineUtm(pts, spec.simplifyToleranceMeters, pinnedIndices);
-      if (simplified.length < 2) continue;
+      const simpResult = simplifyTransportLineSafelyUtm(
+        pts,
+        spec.simplifyToleranceMeters,
+        pinnedIndices
+      );
+      if (simpResult.fallbackUsed && cw.role === 'road') {
+        omitted.highwaySimplificationFallbacks =
+          (omitted.highwaySimplificationFallbacks ?? 0) + 1;
+      }
+      const simplified = simpResult.points;
+      if (simplified.length < 2) {
+        if (cw.role === 'road') {
+          omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+        }
+        continue;
+      }
       const anchorUtm = simplified[Math.floor(simplified.length / 2)];
       const compactTags: Record<string, string> = {};
       if (cw.tags.highway) compactTags.highway = cw.tags.highway;
+      if (cw.serviceTag) compactTags.service = cw.serviceTag;
       if (cw.tags.railway) compactTags.railway = cw.tags.railway;
       if (cw.tags.waterway) compactTags.waterway = cw.tags.waterway;
-      if (cw.tags.bridge === 'yes') compactTags.bridge = 'yes';
-      if (cw.tags.tunnel === 'yes') compactTags.tunnel = 'yes';
+      if (cw.tags.junction && LOOP_JUNCTION_VALUES.has(cw.tags.junction.trim().toLowerCase())) {
+        compactTags.junction = cw.tags.junction.trim().toLowerCase();
+      }
+      appendGradePlacementTags(
+        compactTags,
+        cw.tags,
+        cw.role === 'rail' ? 'railway' : cw.role === 'water_linear' ? 'waterway' : 'road'
+      );
       featuresByLayer[cw.layerId].push({
         id: formatOsmStableFeatureId('way', cw.id),
         osmType: 'way',
@@ -1756,20 +2328,68 @@ export function buildRegionalVectorMapFromOsmStore(
       });
     }
 
-    // 6c. Generalize and emit closed area and standalone physical building ways (F-01 + F-04)
+    // 6c. Generalize and emit closed areas, pedestrian/service plazas, and physical buildings
     for (const cw of areaAndBuildingWays) {
       if (cw.role === 'building' && suppressedBuildingOuterWayIds.has(cw.id)) {
         // Outer way already represented by (or governed by) a building multipolygon relation.
+        continue;
+      }
+      if (cw.role === 'highway_area' && suppressedHighwayAreaOuterWayIds.has(cw.id)) {
+        // Outer way already represented by a highway-area multipolygon relation.
         continue;
       }
 
       const pts = resolveRefsToUtm(cw.refs);
       if (!pts || pts.length < 4) {
         if (cw.role === 'building') omitted.degenerateBuildingsOmitted += 1;
+        if (cw.role === 'highway_area') {
+          omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+        }
         continue;
       }
 
-      if (cw.role === 'area') {
+      if (cw.role === 'highway_area') {
+        const area = computePolygonAreaSqMeters(pts);
+        if (area < MIN_HIGHWAY_AREA_SQM) {
+          omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+          continue;
+        }
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[cw.layerId];
+        const simpResult = simplifyBuildingRingSafelyUtm(
+          pts,
+          spec.simplifyToleranceMeters,
+          MIN_HIGHWAY_AREA_SQM
+        );
+        if (!simpResult) {
+          omitted.degenerateHighwaysOmitted = (omitted.degenerateHighwaysOmitted ?? 0) + 1;
+          continue;
+        }
+        if (simpResult.fallbackUsed) {
+          omitted.highwaySimplificationFallbacks =
+            (omitted.highwaySimplificationFallbacks ?? 0) + 1;
+        }
+        const orientedOuter = ensureRingWindingUtm(simpResult.ring, 'ccw');
+        const compactTags: Record<string, string> = {
+          highway: cw.highwayTag ?? cw.tags.highway ?? 'pedestrian',
+          area: 'yes',
+        };
+        if (cw.serviceTag) compactTags.service = cw.serviceTag;
+        appendGradePlacementTags(compactTags, cw.tags, 'road');
+        featuresByLayer[cw.layerId].push({
+          id: formatOsmStableFeatureId('way', cw.id),
+          osmType: 'way',
+          osmId: cw.id,
+          layerId: cw.layerId,
+          kind: cw.kind,
+          geomType: 'Polygon',
+          coords: [orientedOuter],
+          anchorUtm: computePointsCentroid(orientedOuter),
+          ...(cw.tags.name ? { name: cw.tags.name } : {}),
+          rank: cw.rank,
+          areaSqMeters: area,
+          tags: compactTags,
+        });
+      } else if (cw.role === 'area') {
         const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.land_water_overview;
         const area = computePolygonAreaSqMeters(pts);
         const minArea = cw.kind === 'water_body' ? 8_000 : spec.minAreaSqMeters;
@@ -2418,6 +3038,203 @@ export function buildSyntheticRegionalVectorMapDataset(
         idx += 1;
       }
     }
+
+    // Synthetic TKT-049 local street network (`transport_local`, <= 14 m/px, 4,096 m chunked)
+    const localBaseId = rc.baseId + 700;
+    const streetPtsH: [number, number][] = [
+      [baseUtm[0] - 240, baseUtm[1] - 21],
+      [baseUtm[0], baseUtm[1] - 21],
+      [baseUtm[0] + 240, baseUtm[1] - 21],
+    ];
+    featuresByLayer.transport_local.push({
+      id: `osm:synthetic:${localBaseId + 1}`,
+      osmType: 'synthetic',
+      osmId: localBaseId + 1,
+      layerId: 'transport_local',
+      kind: 'residential',
+      geomType: 'LineString',
+      coords: streetPtsH,
+      anchorUtm: streetPtsH[1],
+      name: `${rc.name} Residential Avenue (Synthetic)`,
+      rank: 38,
+      lengthMeters: computePolylineLengthMeters(streetPtsH),
+      tags: { highway: 'residential' },
+    });
+
+    const livingPts: [number, number][] = [
+      [baseUtm[0] - 180, baseUtm[1] + 63],
+      [baseUtm[0] + 180, baseUtm[1] + 63],
+    ];
+    featuresByLayer.transport_local.push({
+      id: `osm:synthetic:${localBaseId + 2}`,
+      osmType: 'synthetic',
+      osmId: localBaseId + 2,
+      layerId: 'transport_local',
+      kind: 'living_street',
+      geomType: 'LineString',
+      coords: livingPts,
+      anchorUtm: [baseUtm[0], baseUtm[1] + 63],
+      name: `${rc.name} Woonerf (Synthetic)`,
+      rank: 36,
+      lengthMeters: computePolylineLengthMeters(livingPts),
+      tags: { highway: 'living_street' },
+    });
+
+    const servicePts: [number, number][] = [
+      [baseUtm[0] + 24, baseUtm[1] - 150],
+      [baseUtm[0] + 24, baseUtm[1] + 150],
+    ];
+    featuresByLayer.transport_local.push({
+      id: `osm:synthetic:${localBaseId + 3}`,
+      osmType: 'synthetic',
+      osmId: localBaseId + 3,
+      layerId: 'transport_local',
+      kind: 'service',
+      geomType: 'LineString',
+      coords: servicePts,
+      anchorUtm: [baseUtm[0] + 24, baseUtm[1]],
+      name: `${rc.name} Service Access (Synthetic)`,
+      rank: 32,
+      lengthMeters: computePolylineLengthMeters(servicePts),
+      tags: { highway: 'service' },
+    });
+
+    // Pedestrian plaza polygon (NOT a perimeter road)
+    const plazaRing = makeUtmBoxRing(baseUtm[0] - 96, baseUtm[1] + 18, 22, 16);
+    featuresByLayer.transport_local.push({
+      id: `osm:synthetic:${localBaseId + 4}`,
+      osmType: 'synthetic',
+      osmId: localBaseId + 4,
+      layerId: 'transport_local',
+      kind: 'pedestrian_area',
+      geomType: 'Polygon',
+      coords: [plazaRing],
+      anchorUtm: [baseUtm[0] - 96, baseUtm[1] + 18],
+      name: `${rc.name} Market Plaza (Synthetic)`,
+      rank: 34,
+      areaSqMeters: computePolygonAreaSqMeters(plazaRing),
+      tags: { highway: 'pedestrian', area: 'yes' },
+    });
+
+    // Closed-loop roundabout (LineString, never filled Polygon)
+    const rbCenterE = baseUtm[0] + 120;
+    const rbCenterN = baseUtm[1] - 21;
+    const rbLoop: [number, number][] = [];
+    for (let s = 0; s <= 12; s++) {
+      const a = (s / 12) * Math.PI * 2;
+      rbLoop.push([rbCenterE + Math.cos(a) * 14, rbCenterN + Math.sin(a) * 14]);
+    }
+    featuresByLayer.transport_local.push({
+      id: `osm:synthetic:${localBaseId + 5}`,
+      osmType: 'synthetic',
+      osmId: localBaseId + 5,
+      layerId: 'transport_local',
+      kind: 'residential',
+      geomType: 'LineString',
+      coords: rbLoop,
+      anchorUtm: [rbCenterE, rbCenterN],
+      name: `${rc.name} Roundabout (Synthetic)`,
+      rank: 38,
+      lengthMeters: computePolylineLengthMeters(rbLoop),
+      tags: { highway: 'residential', junction: 'roundabout' },
+    });
+
+    // Grade-separated local bridge & tunnel
+    const bridgePts: [number, number][] = [
+      [baseUtm[0] - 40, baseUtm[1] - 84],
+      [baseUtm[0] + 40, baseUtm[1] - 84],
+    ];
+    featuresByLayer.transport_local.push({
+      id: `osm:synthetic:${localBaseId + 6}`,
+      osmType: 'synthetic',
+      osmId: localBaseId + 6,
+      layerId: 'transport_local',
+      kind: 'residential',
+      geomType: 'LineString',
+      coords: bridgePts,
+      anchorUtm: [baseUtm[0], baseUtm[1] - 84],
+      name: `${rc.name} Overpass Bridge (Synthetic)`,
+      rank: 38,
+      lengthMeters: computePolylineLengthMeters(bridgePts),
+      tags: { highway: 'residential', bridge: 'yes', placement: 'elevated', layer: '1' },
+    });
+
+    // Synthetic TKT-049 close-neighbourhood paths (`transport_paths`, <= 6 m/px, 4,096 m chunked)
+    const pathBaseId = rc.baseId + 800;
+    const cyclePts: [number, number][] = [
+      [baseUtm[0] - 220, baseUtm[1] + 21],
+      [baseUtm[0] + 220, baseUtm[1] + 21],
+    ];
+    featuresByLayer.transport_paths.push({
+      id: `osm:synthetic:${pathBaseId + 1}`,
+      osmType: 'synthetic',
+      osmId: pathBaseId + 1,
+      layerId: 'transport_paths',
+      kind: 'cycleway',
+      geomType: 'LineString',
+      coords: cyclePts,
+      anchorUtm: [baseUtm[0], baseUtm[1] + 21],
+      name: `${rc.name} Fietspad (Synthetic)`,
+      rank: 28,
+      lengthMeters: computePolylineLengthMeters(cyclePts),
+      tags: { highway: 'cycleway' },
+    });
+
+    const footPts: [number, number][] = [
+      [baseUtm[0] - 96, baseUtm[1] + 2],
+      [baseUtm[0] - 96, baseUtm[1] - 60],
+    ];
+    featuresByLayer.transport_paths.push({
+      id: `osm:synthetic:${pathBaseId + 2}`,
+      osmType: 'synthetic',
+      osmId: pathBaseId + 2,
+      layerId: 'transport_paths',
+      kind: 'footway',
+      geomType: 'LineString',
+      coords: footPts,
+      anchorUtm: [baseUtm[0] - 96, baseUtm[1] - 29],
+      name: `${rc.name} Footway (Synthetic)`,
+      rank: 24,
+      lengthMeters: computePolylineLengthMeters(footPts),
+      tags: { highway: 'footway', tunnel: 'yes', placement: 'underground_tunnel', layer: '-1' },
+    });
+
+    const trackPts: [number, number][] = [
+      [baseUtm[0] + 190, baseUtm[1] + 120],
+      [baseUtm[0] + 340, baseUtm[1] + 185],
+    ];
+    featuresByLayer.transport_paths.push({
+      id: `osm:synthetic:${pathBaseId + 3}`,
+      osmType: 'synthetic',
+      osmId: pathBaseId + 3,
+      layerId: 'transport_paths',
+      kind: 'track',
+      geomType: 'LineString',
+      coords: trackPts,
+      anchorUtm: [baseUtm[0] + 265, baseUtm[1] + 152],
+      name: `${rc.name} Farm Track (Synthetic)`,
+      rank: 26,
+      lengthMeters: computePolylineLengthMeters(trackPts),
+      tags: { highway: 'track' },
+    });
+
+    const drivewayPts: [number, number][] = [
+      [baseUtm[0] - 48, baseUtm[1] - 21],
+      [baseUtm[0] - 48, baseUtm[1] - 6],
+    ];
+    featuresByLayer.transport_paths.push({
+      id: `osm:synthetic:${pathBaseId + 4}`,
+      osmType: 'synthetic',
+      osmId: pathBaseId + 4,
+      layerId: 'transport_paths',
+      kind: 'service_driveway',
+      geomType: 'LineString',
+      coords: drivewayPts,
+      anchorUtm: [baseUtm[0] - 48, baseUtm[1] - 13],
+      rank: 20,
+      lengthMeters: computePolylineLengthMeters(drivewayPts),
+      tags: { highway: 'service', service: 'driveway' },
+    });
   }
 
   let totalFeatures = 0;

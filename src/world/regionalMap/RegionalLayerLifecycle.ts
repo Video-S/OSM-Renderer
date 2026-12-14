@@ -24,6 +24,12 @@ export interface RegionalChunkMemoryPolicy {
   maxLoadedFeaturesPerLayer: number;
   /** Adaptive estimated JS memory budget per chunked layer in bytes (protects visible chunks). */
   maxEstimatedBytesPerLayer: number;
+  /** Combined chunk residency cap across all chunked layers (`buildings_detail`, `transport_local`, `transport_paths`). */
+  maxTotalLoadedChunks: number;
+  /** Combined feature residency cap across all chunked layers (strictly protects active viewport chunks). */
+  maxTotalLoadedFeatures: number;
+  /** Combined estimated JS memory cap across all chunked layers in bytes (strictly protects active viewport chunks). */
+  maxTotalEstimatedBytes: number;
   /** Grace period (ms) before releasing all chunks of an inactive zoomed-out layer (`null` disables release). */
   inactiveChunkReleaseGraceMs: number | null;
   /** Maximum concurrent spatial chunk fetch/decode/commit pipelines (`Infinity` disables throttling). */
@@ -35,13 +41,14 @@ export interface RegionalChunkMemoryPolicy {
 }
 
 /**
- * Production default TKT-043 memory policy:
- * - Adaptive residency limits (`10` chunks / `45,000` features / `48 MiB` estimated per chunked layer)
- *   so dense urban Twente chunks trigger prompt LRU eviction while rural areas retain broader coverage
- *   and currently visible viewport chunks are strictly protected.
- * - Releases zoomed-out `buildings_detail` chunks after a `4,000 ms` grace period (cancelled immediately
+ * Production default TKT-043 / TKT-049 memory policy:
+ * - Adaptive per-layer residency limits (`10` chunks / `45,000` features / `48 MiB` estimated per chunked layer)
+ *   plus combined cross-layer limits (`24` chunks / `75,000` features / `72 MiB` estimated across
+ *   `buildings_detail`, `transport_local`, and `transport_paths`) so dense urban Twente chunks trigger
+ *   prompt LRU eviction while currently visible viewport chunks are strictly protected.
+ * - Releases zoomed-out chunked layers after a `4,000 ms` grace period (cancelled immediately
  *   if the user zooms back in during rapid zoom reversals).
- * - Limits concurrent chunk preparation to `2` pipelines (center-nearest first) to smooth transient peaks.
+ * - Limits concurrent chunk preparation to `2` pipelines per layer (center-nearest first) to smooth transient peaks.
  * - Cancels out-of-viewport in-flight chunk requests and rejects late stale completions.
  */
 export const REGIONAL_DEFAULT_MEMORY_POLICY: Readonly<RegionalChunkMemoryPolicy> = {
@@ -49,6 +56,9 @@ export const REGIONAL_DEFAULT_MEMORY_POLICY: Readonly<RegionalChunkMemoryPolicy>
   maxLoadedChunksPerLayer: 10,
   maxLoadedFeaturesPerLayer: 45_000,
   maxEstimatedBytesPerLayer: 48 * 1024 * 1024,
+  maxTotalLoadedChunks: 24,
+  maxTotalLoadedFeatures: 75_000,
+  maxTotalEstimatedBytes: 72 * 1024 * 1024,
   inactiveChunkReleaseGraceMs: 4_000,
   maxConcurrentChunkLoads: 2,
   cancelStaleChunkRequests: true,
@@ -64,6 +74,9 @@ export const REGIONAL_V12_BASELINE_MEMORY_POLICY: Readonly<RegionalChunkMemoryPo
   maxLoadedChunksPerLayer: 16,
   maxLoadedFeaturesPerLayer: Number.POSITIVE_INFINITY,
   maxEstimatedBytesPerLayer: Number.POSITIVE_INFINITY,
+  maxTotalLoadedChunks: Number.POSITIVE_INFINITY,
+  maxTotalLoadedFeatures: Number.POSITIVE_INFINITY,
+  maxTotalEstimatedBytes: Number.POSITIVE_INFINITY,
   inactiveChunkReleaseGraceMs: null,
   maxConcurrentChunkLoads: Number.POSITIVE_INFINITY,
   cancelStaleChunkRequests: false,
@@ -163,6 +176,12 @@ export interface RegionalLayerLifecycleHooks<TConverted> {
   maxLoadedFeaturesPerLayer?: number;
   /** Adaptive estimated-memory budget in bytes per chunked layer (always protects visible viewport chunks). Default: 48 MiB. */
   maxEstimatedBytesPerLayer?: number;
+  /** Combined chunk residency cap across all chunked layers (strictly protects visible viewport chunks). Default: 24. */
+  maxTotalLoadedChunks?: number;
+  /** Combined feature residency cap across all chunked layers (strictly protects visible viewport chunks). Default: 75,000. */
+  maxTotalLoadedFeatures?: number;
+  /** Combined estimated JS memory cap across all chunked layers in bytes. Default: 72 MiB. */
+  maxTotalEstimatedBytes?: number;
   /** Grace period (ms) before releasing chunks after zooming beyond `maxResolutionMetersPerPx`. `null` disables. Default: 4,000. */
   inactiveChunkReleaseGraceMs?: number | null;
   /** Maximum concurrent spatial chunk fetch/decode/commit tasks per chunked layer. Default: 2. */
@@ -225,6 +244,7 @@ interface LoadedChunkRecord {
   compressedBytes: number;
   estimatedBytes: number;
   lastUsedSeq: number;
+  lastUsedGlobalSeq: number;
   timing: RegionalLayerTimingBreakdown;
 }
 
@@ -327,9 +347,13 @@ export class RegionalLayerLifecycleController<TConverted> {
   private readonly maxLoadedChunksPerLayer: number;
   private readonly maxLoadedFeaturesPerLayer: number;
   private readonly maxEstimatedBytesPerLayer: number;
+  private readonly maxTotalLoadedChunks: number;
+  private readonly maxTotalLoadedFeatures: number;
+  private readonly maxTotalEstimatedBytes: number;
   private readonly inactiveChunkReleaseGraceMs: number | null;
   private readonly maxConcurrentChunkLoads: number;
   private readonly cancelStaleChunkRequests: boolean;
+  private globalAccessSeq = 0;
   private disposed = false;
 
   constructor(private readonly hooks: RegionalLayerLifecycleHooks<TConverted>) {
@@ -343,6 +367,14 @@ export class RegionalLayerLifecycleController<TConverted> {
       hooks.maxLoadedFeaturesPerLayer ?? REGIONAL_DEFAULT_MEMORY_POLICY.maxLoadedFeaturesPerLayer;
     this.maxEstimatedBytesPerLayer =
       hooks.maxEstimatedBytesPerLayer ?? REGIONAL_DEFAULT_MEMORY_POLICY.maxEstimatedBytesPerLayer;
+    this.maxTotalLoadedChunks = Math.max(
+      1,
+      hooks.maxTotalLoadedChunks ?? REGIONAL_DEFAULT_MEMORY_POLICY.maxTotalLoadedChunks
+    );
+    this.maxTotalLoadedFeatures =
+      hooks.maxTotalLoadedFeatures ?? REGIONAL_DEFAULT_MEMORY_POLICY.maxTotalLoadedFeatures;
+    this.maxTotalEstimatedBytes =
+      hooks.maxTotalEstimatedBytes ?? REGIONAL_DEFAULT_MEMORY_POLICY.maxTotalEstimatedBytes;
     this.inactiveChunkReleaseGraceMs =
       hooks.inactiveChunkReleaseGraceMs === undefined
         ? REGIONAL_DEFAULT_MEMORY_POLICY.inactiveChunkReleaseGraceMs
@@ -892,6 +924,7 @@ export class RegionalLayerLifecycleController<TConverted> {
     const loaded = ch.loadedByKey.get(meta.key);
     if (loaded) {
       loaded.lastUsedSeq = ++ch.accessSeq;
+      loaded.lastUsedGlobalSeq = ++this.globalAccessSeq;
       return Promise.resolve({ layerId: ch.layerId, chunkKey: meta.key, status: 'loaded' });
     }
     const inflight = ch.inflightByKey.get(meta.key);
@@ -1108,6 +1141,7 @@ export class RegionalLayerLifecycleController<TConverted> {
           compressedBytes: meta.compressedBytes,
           estimatedBytes,
           lastUsedSeq: ++ch.accessSeq,
+          lastUsedGlobalSeq: ++this.globalAccessSeq,
           timing: {
             fetchMs: Number((tAfterFetch - tStart).toFixed(2)),
             decodeMs: Number((tAfterDecode - tAfterFetch).toFixed(2)),
@@ -1125,8 +1159,9 @@ export class RegionalLayerLifecycleController<TConverted> {
           ch.lastReloadTotalMs = totalMs;
         }
 
-        // Always evict against LIVE `ch.activeViewportKeys` so required visible chunks are never evicted
+        // Always evict against LIVE `activeViewportKeys` so required visible chunks are never evicted
         this.evictChunksOverBudget(ch);
+        this.evictChunksOverCombinedBudget();
         return {
           layerId: ch.layerId,
           chunkKey: meta.key,
@@ -1200,6 +1235,52 @@ export class RegionalLayerLifecycleController<TConverted> {
       totalEstimatedBytes -= victim.estimatedBytes;
       ch.evictedCount += 1;
       this.hooks.evictLayerChunk?.(ch.layerId, victim.key);
+    }
+  }
+
+  private evictChunksOverCombinedBudget(): void {
+    let totalChunks = 0;
+    let totalFeatures = 0;
+    let totalEstimatedBytes = 0;
+    for (const ch of this.chunkLayers.values()) {
+      totalChunks += ch.loadedByKey.size;
+      for (const rec of ch.loadedByKey.values()) {
+        totalFeatures += rec.featureCount;
+        totalEstimatedBytes += rec.estimatedBytes;
+      }
+    }
+
+    const isOverCombined = () =>
+      totalChunks > this.maxTotalLoadedChunks ||
+      totalFeatures > this.maxTotalLoadedFeatures ||
+      totalEstimatedBytes > this.maxTotalEstimatedBytes;
+
+    if (!isOverCombined()) return;
+
+    // Strictly protect LIVE viewport chunks across EVERY active chunked layer
+    const candidates: Array<{ ch: ChunkLayerRuntimeState; rec: LoadedChunkRecord }> = [];
+    for (const ch of this.chunkLayers.values()) {
+      for (const rec of ch.loadedByKey.values()) {
+        if (!ch.activeViewportKeys.has(rec.key)) {
+          candidates.push({ ch, rec });
+        }
+      }
+    }
+    candidates.sort((a, b) => a.rec.lastUsedGlobalSeq - b.rec.lastUsedGlobalSeq);
+
+    const touchedLayers = new Set<RegionalVectorLayerId>();
+    while (isOverCombined() && candidates.length > 0) {
+      const victim = candidates.shift()!;
+      victim.ch.loadedByKey.delete(victim.rec.key);
+      totalChunks -= 1;
+      totalFeatures -= victim.rec.featureCount;
+      totalEstimatedBytes -= victim.rec.estimatedBytes;
+      victim.ch.evictedCount += 1;
+      touchedLayers.add(victim.ch.layerId);
+      this.hooks.evictLayerChunk?.(victim.ch.layerId, victim.rec.key);
+    }
+    for (const layerId of touchedLayers) {
+      this.syncChunkEntry(layerId);
     }
   }
 
@@ -1285,6 +1366,7 @@ export class RegionalLayerLifecycleController<TConverted> {
           const existing = ch.loadedByKey.get(item.meta.key);
           if (existing) {
             existing.lastUsedSeq = ++ch.accessSeq;
+            existing.lastUsedGlobalSeq = ++this.globalAccessSeq;
           }
         }
         for (const item of metasToEnsure) {
@@ -1303,6 +1385,7 @@ export class RegionalLayerLifecycleController<TConverted> {
       }
     }
 
+    this.evictChunksOverCombinedBudget();
     return Promise.all(tasks);
   }
 

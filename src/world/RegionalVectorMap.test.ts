@@ -31,6 +31,7 @@ import {
   simplifyBuildingRingSafelyUtm,
   simplifyClosedRingUtm,
   simplifyPolylineUtm,
+  simplifyTransportLineSafelyUtm,
   studyLocalToRegionalDestination,
   utmToRegionalChunkCoord,
   utmToRegionalDestination,
@@ -38,6 +39,7 @@ import {
   validateRegionalVectorMapMetadata,
   wgs84ToRegionalDestination,
   type RegionalVectorFeature,
+  type RegionalVectorLayerId,
   type RegionalVectorMapManifest,
 } from './regionalMap/RegionalVectorMapContract';
 import {
@@ -66,13 +68,16 @@ import {
   styleBuildingFootprintFeature,
   styleMovingUnitFeature,
   styleSettlementFeature,
+  styleTransportFeature,
 } from './regionalMap/RegionalMapStyles';
 import Feature from 'ol/Feature.js';
+import LineString from 'ol/geom/LineString.js';
 import Point from 'ol/geom/Point.js';
 import Polygon from 'ol/geom/Polygon.js';
 import {
   buildRegionalVectorMapFromOsmStore,
   buildSyntheticRegionalVectorMapDataset,
+  classifyPhysicalHighway,
   writeSyntheticRegionalVectorMapPack,
 } from '../server/regionalMap/RegionalVectorMapBuilder';
 import {
@@ -90,7 +95,10 @@ import {
 import { isPointInOverijssel } from '../server/osm/overijsselBoundary';
 import { parseBuildRegionalVectorMapCli } from '../../scripts/build-regional-vector-map';
 import { parseRegionalVectorMapBenchmarkCli } from '../../benchmarks/regionalVectorMapRunner';
-import { auditRegionalBuildingCompleteness } from '../server/osm/GeographicCoverageAudit';
+import {
+  auditRegionalBuildingCompleteness,
+  auditRegionalTransportCompleteness,
+} from '../server/osm/GeographicCoverageAudit';
 import { deflateSync } from 'node:zlib';
 import crypto from 'node:crypto';
 
@@ -490,8 +498,9 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
       assert.equal(validateRegionalVectorMapMetadata(built.metadata).valid, true);
 
       // Verify incidental non-building clutter and non-physical/degenerate buildings were omitted
+      // while physical residential streets and footways are now preserved in chunked detail transport tiers (TKT-049)
       assert.equal(built.metadata.omittedCounts.incidentalNodes, 4); // tree, waste_basket, bench, street_lamp
-      assert.equal(built.metadata.omittedCounts.minorRoadsOmitted, 2); // footway, residential
+      assert.equal(built.metadata.omittedCounts.minorRoadsOmitted, 0);
       assert.equal(built.metadata.omittedCounts.nonPhysicalBuildingsOmitted, 2); // demolished, proposed
       assert.equal(built.metadata.omittedCounts.degenerateBuildingsOmitted, 1); // < 1.0 m² sliver
       assert.equal(built.metadata.omittedCounts.nonPhysicalRelationsOmitted, 1); // route relation
@@ -516,8 +525,8 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
       try {
         const integrity = store.verifyAllLayersIntegrity();
         assert.equal(integrity.valid, true);
-        assert.equal(integrity.verifiedLayers, 8);
-        assert.ok(integrity.verifiedChunks >= 1, 'Expected at least 1 verified spatial building chunk');
+        assert.equal(integrity.verifiedLayers, REGIONAL_VECTOR_LAYER_IDS.length);
+        assert.ok(integrity.verifiedChunks >= 1, 'Expected at least 1 verified spatial chunk');
 
         const settlements = store.readDecodedLayerFeatures('settlements_major');
         assert.ok(settlements.some((f) => f.id === 'osm:node:101' && f.name === 'Hengelo'));
@@ -530,6 +539,11 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
         assert.ok(primary.some((f) => f.id === 'osm:way:1002' && f.kind === 'rail_main'));
         assert.ok(primary.some((f) => f.id === 'osm:way:1003' && f.kind === 'waterway_canal'));
         assert.ok(!primary.some((f) => f.osmId === 2001 || f.osmId === 2002));
+
+        const localRoads = store.readDecodedLayerFeatures('transport_local');
+        assert.ok(localRoads.some((f) => f.id === 'osm:way:2002' && f.kind === 'residential'));
+        const detailPaths = store.readDecodedLayerFeatures('transport_paths');
+        assert.ok(detailPaths.some((f) => f.id === 'osm:way:2001' && f.kind === 'footway'));
 
         const landWater = store.readDecodedLayerFeatures('land_water_overview');
         assert.ok(landWater.some((f) => f.id === 'osm:way:1005' && f.kind === 'industrial_zone'));
@@ -1238,8 +1252,8 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
 
       assert.equal(
         built.metadata.omittedCounts.isolatedShortTransportOmitted,
-        1,
-        'Isolated 20m disconnected stub should be omitted and counted'
+        0,
+        'TKT-049: valid physical transport segments must never be omitted solely for short length or isolation'
       );
 
       const store = new RegionalVectorMapSqliteStore(outPackPath);
@@ -1254,8 +1268,8 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
           '25m tertiary connector meeting primary road MUST be kept'
         );
         assert.ok(
-          !secondary.some((f) => f.id === 'osm:way:7041'),
-          'Disconnected 20m unclassified stub MUST be omitted'
+          secondary.some((f) => f.id === 'osm:way:7041'),
+          'TKT-049: short 20m unclassified physical road MUST be preserved without arbitrary length/isolation omission'
         );
 
         // Verify pinned T-junction intermediate node 32 survived simplification on primary road 7031
@@ -1570,8 +1584,8 @@ describe('TKT-043 Lightweight Regional Vector Map', () => {
       try {
         const integrity = store.verifyAllLayersIntegrity();
         assert.equal(integrity.valid, true);
-        assert.equal(integrity.verifiedLayers, 8);
-        assert.ok(integrity.verifiedChunks >= 4, `Expected >= 4 Twente building chunks, got ${integrity.verifiedChunks}`);
+        assert.equal(integrity.verifiedLayers, REGIONAL_VECTOR_LAYER_IDS.length);
+        assert.ok(integrity.verifiedChunks >= 4, `Expected >= 4 Twente spatial chunks, got ${integrity.verifiedChunks}`);
 
         const layers = store.listManifestLayers('/api/regional-map');
         const detailMeta = layers.find((l) => l.layerId === 'buildings_detail');
@@ -3339,8 +3353,11 @@ describe('TKT-048 Regional Building Correctness', () => {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
 
+        const legacyV12LayerIds: RegionalVectorLayerId[] = REGIONAL_VECTOR_LAYER_IDS.filter(
+          (id) => id !== 'transport_local' && id !== 'transport_paths'
+        );
         const layerStats: Array<Record<string, unknown>> = [];
-        for (const layerId of REGIONAL_VECTOR_LAYER_IDS) {
+        for (const layerId of legacyV12LayerIds) {
           const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
           const feats = featuresByLayer[layerId] ?? [];
           if (spec.deliveryMode === 'chunked') {
@@ -3541,5 +3558,1019 @@ describe('TKT-048 Regional Building Correctness', () => {
     }
   });
 });
+
+describe('TKT-049 Regional Road and Path Coverage', () => {
+  function createTransportFixtureOsmStore(
+    dbPath: string,
+    populate: (ctx: {
+      baseE: number;
+      baseN: number;
+      seamE: number;
+      seamN: number;
+      defineNode: (id: number, e: number, n: number, tags?: Record<string, string>) => number;
+      defineWay: (id: number, refs: number[], tags: Record<string, string>) => void;
+      defineRelation: (
+        id: number,
+        members: Array<{ type: 'way' | 'node' | 'relation'; ref: number; role: string }>,
+        tags: Record<string, string>,
+        bboxUtm: [number, number, number, number]
+      ) => void;
+    }) => void
+  ): void {
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE nodes (id INTEGER PRIMARY KEY, lon REAL NOT NULL, lat REAL NOT NULL, tags_json TEXT);
+        CREATE VIRTUAL TABLE tagged_node_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+        CREATE TABLE ways (id INTEGER PRIMARY KEY, refs_json TEXT NOT NULL, tags_json TEXT);
+        CREATE VIRTUAL TABLE way_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+        CREATE TABLE relations (id INTEGER PRIMARY KEY, members_json TEXT NOT NULL, tags_json TEXT);
+        CREATE VIRTUAL TABLE relation_rtree USING rtree(id, min_lon, max_lon, min_lat, max_lat);
+      `);
+      const insMeta = db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
+      for (const [k, v] of [
+        ['schema_version', OVERIJSSEL_INDEX_SCHEMA_VERSION],
+        ['snapshot_id', OVERIJSSEL_SNAPSHOT_ID],
+        ['snapshot_mode', 'canonical'],
+        ['source_file', 'overijssel-261114.osm.pbf'],
+        ['source_sha256', OVERIJSSEL_PBF_EXPECTED_SHA256],
+        ['osm_timestamp_iso', OVERIJSSEL_OSM_TIMESTAMP_ISO],
+        ['attribution', OVERIJSSEL_ATTRIBUTION],
+        ['node_count', '250'],
+        ['tagged_node_count', '4'],
+        ['way_count', '50'],
+        ['relation_count', '4'],
+        ['bbox_min_lon', '6.65'],
+        ['bbox_max_lon', '7.05'],
+        ['bbox_min_lat', '52.15'],
+        ['bbox_max_lat', '52.38'],
+      ] as const) {
+        insMeta.run(k, v);
+      }
+
+      const insNode = db.prepare('INSERT INTO nodes (id, lon, lat, tags_json) VALUES (?, ?, ?, ?)');
+      const insNodeRt = db.prepare(
+        'INSERT INTO tagged_node_rtree (id, min_lon, max_lon, min_lat, max_lat) VALUES (?, ?, ?, ?, ?)'
+      );
+      const insWay = db.prepare('INSERT INTO ways (id, refs_json, tags_json) VALUES (?, ?, ?)');
+      const insWayRt = db.prepare(
+        'INSERT INTO way_rtree (id, min_lon, max_lon, min_lat, max_lat) VALUES (?, ?, ?, ?, ?)'
+      );
+      const insRel = db.prepare('INSERT INTO relations (id, members_json, tags_json) VALUES (?, ?, ?)');
+      const insRelRt = db.prepare(
+        'INSERT INTO relation_rtree (id, min_lon, max_lon, min_lat, max_lat) VALUES (?, ?, ?, ?, ?)'
+      );
+
+      const cs = RVMAP_DEFAULT_CHUNK_SIZE_METERS;
+      const [hengeloE, hengeloN] = geoToUtm32N(6.7935, 52.2625);
+      const seamE = Math.round(hengeloE / cs) * cs;
+      const seamN = Math.round(hengeloN / cs) * cs;
+      const baseE = seamE + 400;
+      const baseN = seamN + 400;
+
+      const nodeGeo = new Map<number, [number, number]>();
+      const defineNode = (id: number, e: number, n: number, tags?: Record<string, string>) => {
+        const [lon, lat] = utm32NToGeo(e, n);
+        nodeGeo.set(id, [lon, lat]);
+        insNode.run(id, lon, lat, tags ? JSON.stringify(tags) : null);
+        if (tags) insNodeRt.run(id, lon, lon, lat, lat);
+        return id;
+      };
+      const defineWay = (id: number, refs: number[], tags: Record<string, string>) => {
+        let minLon = Infinity;
+        let maxLon = -Infinity;
+        let minLat = Infinity;
+        let maxLat = -Infinity;
+        for (const nid of refs) {
+          const [lon, lat] = nodeGeo.get(nid)!;
+          if (lon < minLon) minLon = lon;
+          if (lon > maxLon) maxLon = lon;
+          if (lat < minLat) minLat = lat;
+          if (lat > maxLat) maxLat = lat;
+        }
+        insWay.run(id, JSON.stringify(refs), JSON.stringify(tags));
+        insWayRt.run(id, minLon, maxLon, minLat, maxLat);
+      };
+      const defineRelation = (
+        id: number,
+        members: Array<{ type: 'way' | 'node' | 'relation'; ref: number; role: string }>,
+        tags: Record<string, string>,
+        bboxUtm: [number, number, number, number]
+      ) => {
+        const [minLon, minLat] = utm32NToGeo(bboxUtm[0], bboxUtm[1]);
+        const [maxLon, maxLat] = utm32NToGeo(bboxUtm[2], bboxUtm[3]);
+        insRel.run(id, JSON.stringify(members), JSON.stringify(tags));
+        insRelRt.run(id, minLon, maxLon, minLat, maxLat);
+      };
+
+      populate({ baseE, baseN, seamE, seamN, defineNode, defineWay, defineRelation });
+    } finally {
+      db.close();
+    }
+  }
+
+  it('covers Scenarios 1-4 & 7: classifies all physical road/path types into progressive tiers, never omits short/isolated paths, and explicitly counts non-physical exclusions', () => {
+    // Authoritative classifier spot checks
+    assert.deepEqual(classifyPhysicalHighway({ highway: 'residential' }), {
+      status: 'valid',
+      layerId: 'transport_local',
+      kind: 'residential',
+      rank: 38,
+      geometryRole: 'line',
+      highwayTag: 'residential',
+    });
+    const drv = classifyPhysicalHighway({ highway: 'service', service: 'driveway' });
+    assert.equal(drv?.status, 'valid');
+    if (drv?.status === 'valid') assert.equal(drv.layerId, 'transport_paths');
+    const pa = classifyPhysicalHighway({ highway: 'service', service: 'parking_aisle' });
+    assert.equal(pa?.status, 'valid');
+    if (pa?.status === 'valid') assert.equal(pa.kind, 'service_parking_aisle');
+    const alley = classifyPhysicalHighway({ highway: 'service', service: 'alley' });
+    assert.equal(alley?.status, 'valid');
+    if (alley?.status === 'valid') assert.equal(alley.layerId, 'transport_local');
+    assert.equal(classifyPhysicalHighway({ highway: 'proposed' })?.status, 'excluded');
+    assert.equal(classifyPhysicalHighway({ highway: 'construction' })?.status, 'excluded');
+    assert.equal(classifyPhysicalHighway({ highway: 'corridor' })?.status, 'excluded');
+    assert.equal(classifyPhysicalHighway({ highway: 'footway', indoor: 'yes' })?.status, 'excluded');
+    assert.equal(classifyPhysicalHighway({ highway: 'bus_stop' })?.status, 'excluded');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt049-class-'));
+    try {
+      const osmDbPath = path.join(tmpDir, 'osm.sqlite');
+      const packPath = path.join(tmpDir, 'tkt049-class.rvmap.sqlite');
+      createTransportFixtureOsmStore(osmDbPath, ({ baseE, baseN, defineNode, defineWay }) => {
+        let nid = 100;
+        const addSeg = (wayId: number, x0: number, y0: number, x1: number, y1: number, tags: Record<string, string>) => {
+          const n0 = defineNode(nid++, baseE + x0, baseN + y0);
+          const n1 = defineNode(nid++, baseE + x1, baseN + y1);
+          defineWay(wayId, [n0, n1], tags);
+        };
+
+        // Scenario 1: Residential, living street, generic road, pedestrian street, busway -> transport_local
+        addSeg(1001, 0, 0, 120, 0, { highway: 'residential', name: 'Parkstraat' });
+        addSeg(1002, 0, 20, 90, 20, { highway: 'living_street', name: 'Woonerf 1' });
+        addSeg(1003, 0, 40, 80, 40, { highway: 'road' });
+        addSeg(1004, 0, 60, 70, 60, { highway: 'pedestrian', name: 'Langestraat' });
+        addSeg(1005, 0, 80, 110, 80, { highway: 'busway' });
+
+        // Scenario 2: Service roads -> local (service, alley) vs paths (driveway, parking_aisle)
+        addSeg(1010, 200, 0, 290, 0, { highway: 'service', name: 'Depot Access' });
+        addSeg(1011, 200, 20, 260, 20, { highway: 'service', service: 'alley' });
+        addSeg(1012, 200, 40, 225, 40, { highway: 'service', service: 'driveway' });
+        addSeg(1013, 200, 60, 245, 60, { highway: 'service', service: 'parking_aisle' });
+
+        // Scenario 3: Short isolated physical paths & cul-de-sacs (NEVER omitted)
+        addSeg(1020, 400, 0, 412, 0, { highway: 'footway' }); // 12m isolated footpath
+        addSeg(1021, 400, 30, 425, 30, { highway: 'residential', name: 'Short Cul-de-Sac' }); // 25m isolated
+        addSeg(1022, 400, 60, 430, 60, { highway: 'tertiary', name: 'Short Tertiary Spur' }); // 30m isolated
+
+        // Scenario 4: Footway, sidewalk, cycleway, track, path, bridleway, steps -> transport_paths
+        addSeg(1030, 600, 0, 680, 0, { highway: 'footway', footway: 'sidewalk' });
+        addSeg(1031, 600, 20, 710, 20, { highway: 'cycleway', name: 'F35 Fietssnelweg' });
+        addSeg(1032, 600, 40, 760, 40, { highway: 'track', tracktype: 'grade3' });
+        addSeg(1033, 600, 60, 690, 60, { highway: 'path' });
+        addSeg(1034, 600, 80, 700, 80, { highway: 'bridleway' });
+        addSeg(1035, 600, 100, 614, 100, { highway: 'steps' });
+
+        // Scenario 7: Explicit non-physical / construction / indoor / non-linear exclusions
+        addSeg(1040, 800, 0, 900, 0, { highway: 'proposed' });
+        addSeg(1041, 800, 20, 900, 20, { highway: 'abandoned' });
+        addSeg(1042, 800, 40, 900, 40, { highway: 'demolished' });
+        addSeg(1043, 800, 60, 900, 60, { highway: 'construction' });
+        addSeg(1044, 800, 80, 850, 80, { highway: 'corridor' });
+        addSeg(1045, 800, 100, 850, 100, { highway: 'footway', indoor: 'yes' });
+        addSeg(1046, 800, 120, 830, 120, { highway: 'platform' });
+      });
+
+      const built = buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmDbPath,
+        outPath: packPath,
+        preset: 'twente-pilot',
+      });
+
+      assert.equal(built.metadata.schemaVersion, RVMAP_SCHEMA_VERSION);
+      assert.equal(built.metadata.omittedCounts.minorRoadsOmitted, 0);
+      assert.equal(built.metadata.omittedCounts.isolatedShortTransportOmitted, 0);
+      assert.equal(built.metadata.omittedCounts.nonPhysicalHighwaysOmitted, 3); // proposed, abandoned, demolished
+      assert.equal(built.metadata.omittedCounts.constructionHighwaysOmitted, 1); // construction
+      assert.equal(built.metadata.omittedCounts.indoorCorridorsOmitted, 2); // corridor, indoor=yes
+      assert.equal(built.metadata.omittedCounts.nonLinearHighwayTagsOmitted, 1); // platform
+
+      const store = new RegionalVectorMapSqliteStore(packPath);
+      try {
+        const secondary = store.readDecodedLayerFeatures('transport_secondary');
+        const local = store.readDecodedLayerFeatures('transport_local');
+        const paths = store.readDecodedLayerFeatures('transport_paths');
+
+        assert.ok(secondary.some((f) => f.id === 'osm:way:1022' && f.kind === 'tertiary'));
+        assert.ok(secondary.some((f) => f.id === 'osm:way:1005' && f.kind === 'busway'));
+
+        assert.ok(local.some((f) => f.id === 'osm:way:1001' && f.kind === 'residential'));
+        assert.ok(local.some((f) => f.id === 'osm:way:1002' && f.kind === 'living_street'));
+        assert.ok(local.some((f) => f.id === 'osm:way:1003' && f.kind === 'road'));
+        assert.ok(local.some((f) => f.id === 'osm:way:1004' && f.kind === 'pedestrian'));
+        assert.ok(local.some((f) => f.id === 'osm:way:1010' && f.kind === 'service'));
+        assert.ok(local.some((f) => f.id === 'osm:way:1011' && f.kind === 'service_alley'));
+        assert.ok(local.some((f) => f.id === 'osm:way:1021' && f.kind === 'residential'));
+
+        assert.ok(paths.some((f) => f.id === 'osm:way:1012' && f.kind === 'service_driveway'));
+        assert.ok(paths.some((f) => f.id === 'osm:way:1013' && f.kind === 'service_parking_aisle'));
+        assert.ok(paths.some((f) => f.id === 'osm:way:1020' && f.kind === 'footway'));
+        assert.ok(paths.some((f) => f.id === 'osm:way:1030' && f.kind === 'footway'));
+        assert.ok(paths.some((f) => f.id === 'osm:way:1031' && f.kind === 'cycleway'));
+        assert.ok(paths.some((f) => f.id === 'osm:way:1032' && f.kind === 'track'));
+        assert.ok(paths.some((f) => f.id === 'osm:way:1033' && f.kind === 'path'));
+        assert.ok(paths.some((f) => f.id === 'osm:way:1034' && f.kind === 'bridleway'));
+        assert.ok(paths.some((f) => f.id === 'osm:way:1035' && f.kind === 'steps'));
+
+        const allIds = new Set([...secondary, ...local, ...paths].map((f) => f.id));
+        for (const excludedWayId of [1040, 1041, 1042, 1043, 1044, 1045, 1046]) {
+          assert.equal(allIds.has(`osm:way:${excludedWayId}`), false, `Excluded highway way ${excludedWayId} must not be emitted`);
+        }
+      } finally {
+        store.close();
+      }
+
+      // Source-to-output transport completeness audit must reconcile with 0 unexplained deltas
+      const transportAudit = auditRegionalTransportCompleteness(osmDbPath, packPath);
+      assert.equal(transportAudit.reconciliation.reconciledCleanly, true);
+      assert.equal(transportAudit.reconciliation.unexplainedMissingTransport.count, 0);
+      assert.equal(transportAudit.reconciliation.unexplainedExtraTransport.count, 0);
+      assert.equal(transportAudit.reconciliation.duplicateTransportFeatureIds.count, 0);
+      assert.equal(transportAudit.reconciliation.chunkExtentViolations.count, 0);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers Scenarios 5 & 6: preserves closed highway loops as LineStrings, emits pedestrian/service area=yes and multipolygon plazas with holes, and never suppresses adjacent linear roads', () => {
+    // Unit check on loop-safe simplification: small closed roundabout ring must NEVER collapse to < 4 vertices
+    const smallRoundabout: [number, number][] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const a = (i / 12) * Math.PI * 2;
+      smallRoundabout.push([350_000 + Math.cos(a) * 14, 5_792_000 + Math.sin(a) * 14]);
+    }
+    smallRoundabout.push([...smallRoundabout[0]]);
+    const simplifiedLoop = simplifyTransportLineSafelyUtm(smallRoundabout, 3.0).points;
+    assert.ok(simplifiedLoop.length >= 4, `Closed loop must keep >= 4 vertices, got ${simplifiedLoop.length}`);
+    assert.deepEqual(simplifiedLoop[0], simplifiedLoop[simplifiedLoop.length - 1], 'Closed loop must remain closed');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt049-loops-areas-'));
+    try {
+      const osmDbPath = path.join(tmpDir, 'osm.sqlite');
+      const packPath = path.join(tmpDir, 'tkt049-loops-areas.rvmap.sqlite');
+      createTransportFixtureOsmStore(osmDbPath, ({ baseE, baseN, defineNode, defineWay, defineRelation }) => {
+        let nid = 200;
+        const makeLoopNodes = (cx: number, cy: number, radius: number, count = 10): number[] => {
+          const ids: number[] = [];
+          for (let i = 0; i < count; i += 1) {
+            const a = (i / count) * Math.PI * 2;
+            ids.push(defineNode(nid++, baseE + cx + Math.cos(a) * radius, baseN + cy + Math.sin(a) * radius));
+          }
+          ids.push(ids[0]);
+          return ids;
+        };
+
+        // Scenario 5a: Roundabout (closed loop -> LineString in transport_secondary)
+        defineWay(2001, makeLoopNodes(100, 100, 15, 12), {
+          highway: 'secondary',
+          junction: 'roundabout',
+          name: 'Centrumrotonde',
+        });
+        // Scenario 5b: Unmarked closed residential turning loop (NO area=yes -> LineString in transport_local)
+        defineWay(2002, makeLoopNodes(200, 100, 18, 10), {
+          highway: 'residential',
+          name: 'Hofje Loop',
+        });
+        // Scenario 5c: Closed pedestrian loop explicitly tagged area=no -> LineString
+        defineWay(2003, makeLoopNodes(300, 100, 16, 8), {
+          highway: 'pedestrian',
+          area: 'no',
+          name: 'Walkway Ring',
+        });
+
+        // Scenario 6a: Standalone pedestrian square (area=yes -> Polygon kind pedestrian_area)
+        const sqA = [
+          defineNode(nid++, baseE + 50, baseN + 250),
+          defineNode(nid++, baseE + 110, baseN + 250),
+          defineNode(nid++, baseE + 110, baseN + 310),
+          defineNode(nid++, baseE + 50, baseN + 310),
+        ];
+        defineWay(2010, [...sqA, sqA[0]], {
+          highway: 'pedestrian',
+          area: 'yes',
+          name: 'Oude Markt',
+        });
+
+        // Scenario 6b: Standalone service yard (area=yes -> Polygon kind service_area)
+        const yard = [
+          defineNode(nid++, baseE + 160, baseN + 250),
+          defineNode(nid++, baseE + 210, baseN + 250),
+          defineNode(nid++, baseE + 210, baseN + 290),
+          defineNode(nid++, baseE + 160, baseN + 290),
+        ];
+        defineWay(2011, [...yard, yard[0]], {
+          highway: 'service',
+          area: 'yes',
+          name: 'Loading Apron',
+        });
+
+        // Scenario 6c: Multipolygon pedestrian plaza with inner planter hole, duplicate-tagged outer way,
+        // AND an adjacent linear residential road sharing two corner nodes of the outer way!
+        const p0 = defineNode(nid++, baseE + 300, baseN + 250);
+        const p1 = defineNode(nid++, baseE + 380, baseN + 250);
+        const p2 = defineNode(nid++, baseE + 380, baseN + 330);
+        const p3 = defineNode(nid++, baseE + 300, baseN + 330);
+        const h0 = defineNode(nid++, baseE + 330, baseN + 280);
+        const h1 = defineNode(nid++, baseE + 350, baseN + 280);
+        const h2 = defineNode(nid++, baseE + 350, baseN + 300);
+        const h3 = defineNode(nid++, baseE + 330, baseN + 300);
+        const adjEnd = defineNode(nid++, baseE + 440, baseN + 250);
+
+        defineWay(2012, [p0, p1, p2, p3, p0], { highway: 'pedestrian', area: 'yes', name: 'Stationsplein' });
+        defineWay(2013, [h0, h1, h2, h3, h0], {});
+        // Adjacent linear road sharing p1
+        defineWay(2014, [p1, adjEnd], { highway: 'residential', name: 'Stationsstraat' });
+
+        defineRelation(
+          7001,
+          [
+            { type: 'way', ref: 2012, role: 'outer' },
+            { type: 'way', ref: 2013, role: 'inner' },
+          ],
+          { type: 'multipolygon', highway: 'pedestrian', name: 'Stationsplein' },
+          [baseE + 295, baseN + 245, baseE + 385, baseN + 335]
+        );
+      });
+
+      buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmDbPath,
+        outPath: packPath,
+        preset: 'twente-pilot',
+      });
+
+      const store = new RegionalVectorMapSqliteStore(packPath);
+      try {
+        const primary = store.readDecodedLayerFeatures('transport_primary');
+        const local = store.readDecodedLayerFeatures('transport_local');
+
+        const roundabout = primary.find((f) => f.id === 'osm:way:2001');
+        assert.ok(roundabout, 'Roundabout must be emitted in transport_primary');
+        assert.equal(roundabout.geomType, 'LineString');
+        assert.ok((roundabout.coords as [number, number][]).length >= 4);
+
+        const turningLoop = local.find((f) => f.id === 'osm:way:2002');
+        assert.ok(turningLoop, 'Unmarked closed turning loop must be emitted');
+        assert.equal(turningLoop.geomType, 'LineString');
+        assert.ok((turningLoop.coords as [number, number][]).length >= 4);
+
+        const areaNoLoop = local.find((f) => f.id === 'osm:way:2003');
+        assert.ok(areaNoLoop, 'Closed pedestrian way with area=no must be emitted');
+        assert.equal(areaNoLoop.geomType, 'LineString');
+
+        const plazaA = local.find((f) => f.id === 'osm:way:2010');
+        assert.ok(plazaA && plazaA.geomType === 'Polygon' && plazaA.kind === 'pedestrian_area');
+
+        const yardFeat = local.find((f) => f.id === 'osm:way:2011');
+        assert.ok(yardFeat && yardFeat.geomType === 'Polygon' && yardFeat.kind === 'service_area');
+
+        const mpPlaza = local.find((f) => f.id === 'osm:relation:7001');
+        assert.ok(mpPlaza && mpPlaza.geomType === 'Polygon' && mpPlaza.kind === 'pedestrian_area');
+        const mpRings = mpPlaza.coords as [number, number][][];
+        assert.equal(mpRings.length, 2, 'Multipolygon pedestrian plaza must preserve its inner planter hole');
+        assert.ok(computeRingSignedAreaSqMeters(mpRings[0]) > 0);
+        assert.ok(computeRingSignedAreaSqMeters(mpRings[1]) < 0);
+
+        assert.equal(
+          local.some((f) => f.id === 'osm:way:2012'),
+          false,
+          'Duplicate outer way 2012 of highway_area multipolygon must be deduplicated'
+        );
+        assert.ok(
+          local.some((f) => f.id === 'osm:way:2014' && f.geomType === 'LineString'),
+          'Adjacent linear road 2014 sharing boundary node with plaza must NOT be suppressed'
+        );
+      } finally {
+        store.close();
+      }
+
+      const transportAudit = auditRegionalTransportCompleteness(osmDbPath, packPath);
+      assert.equal(transportAudit.reconciliation.reconciledCleanly, true);
+      assert.equal(transportAudit.reconciliation.unexplainedMissingTransport.count, 0);
+      assert.equal(transportAudit.reconciliation.unexplainedExtraTransport.count, 0);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers Scenarios 8 & 9: pins cross-tier shared OSM junction nodes across road/rail/path and preserves grade separation through pack, OL decode, and styling', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt049-junction-grade-'));
+    try {
+      const osmDbPath = path.join(tmpDir, 'osm.sqlite');
+      const packPath = path.join(tmpDir, 'tkt049-junction-grade.rvmap.sqlite');
+      let junctionUtm: [number, number] = [0, 0];
+      let railCrossUtm: [number, number] = [0, 0];
+
+      createTransportFixtureOsmStore(osmDbPath, ({ baseE, baseN, defineNode, defineWay }) => {
+        // Primary road with nearly collinear intermediate junction node (0.4m offset, smaller than 3m tolerance)
+        // shared with a residential road AND a footway, plus a rail crossing shared with a cycleway!
+        const pStart = defineNode(301, baseE, baseN);
+        const pJunc = defineNode(302, baseE + 250, baseN + 0.4);
+        const pEnd = defineNode(303, baseE + 500, baseN);
+        junctionUtm = [baseE + 250, baseN + 0.4];
+
+        const resEnd = defineNode(304, baseE + 250, baseN + 160);
+        const fwEnd = defineNode(305, baseE + 250, baseN - 90);
+
+        defineWay(3001, [pStart, pJunc, pEnd], { highway: 'primary', name: 'N35 Main' });
+        defineWay(3002, [pJunc, resEnd], { highway: 'residential', name: 'Junction Street' });
+        defineWay(3003, [pJunc, fwEnd], { highway: 'footway' });
+
+        // Rail line with nearly collinear level crossing node shared with a cycleway
+        const railA = defineNode(311, baseE, baseN + 300);
+        const railCross = defineNode(312, baseE + 300, baseN + 300.5);
+        const railB = defineNode(313, baseE + 600, baseN + 300);
+        railCrossUtm = [baseE + 300, baseN + 300.5];
+        const cycA = defineNode(314, baseE + 300, baseN + 220);
+        const cycB = defineNode(315, baseE + 300, baseN + 380);
+        defineWay(3004, [railA, railCross, railB], { railway: 'rail', name: 'Spoorlijn' });
+        defineWay(3005, [cycA, railCross, cycB], { highway: 'cycleway', name: 'Overweg Pad' });
+
+        // Grade-separated infrastructure: bridge, tunnel, covered passage, open cutting
+        const g0 = defineNode(320, baseE, baseN + 450);
+        const g1 = defineNode(321, baseE + 120, baseN + 450);
+        defineWay(3010, [g0, g1], { highway: 'residential', bridge: 'yes', layer: '1', name: 'Kanaalbrug' });
+
+        const g2 = defineNode(322, baseE + 200, baseN + 450);
+        const g3 = defineNode(323, baseE + 310, baseN + 450);
+        defineWay(3011, [g2, g3], { highway: 'cycleway', tunnel: 'yes', layer: '-1', name: 'Fietstunnel' });
+
+        const g4 = defineNode(324, baseE + 360, baseN + 450);
+        const g5 = defineNode(325, baseE + 420, baseN + 450);
+        defineWay(3012, [g4, g5], { highway: 'footway', covered: 'yes', name: 'Arcade Passage' });
+
+        const g6 = defineNode(326, baseE + 460, baseN + 450);
+        const g7 = defineNode(327, baseE + 560, baseN + 450);
+        defineWay(3013, [g6, g7], { highway: 'service', cutting: 'yes', name: 'Sunken Access' });
+      });
+
+      buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmDbPath,
+        outPath: packPath,
+        preset: 'twente-pilot',
+      });
+
+      const store = new RegionalVectorMapSqliteStore(packPath);
+      try {
+        const primary = store.readDecodedLayerFeatures('transport_primary');
+        const local = store.readDecodedLayerFeatures('transport_local');
+        const paths = store.readDecodedLayerFeatures('transport_paths');
+
+        // Scenario 8: Pinned junction vertices survive simplification on all intersecting tiers
+        const pRoad = primary.find((f) => f.id === 'osm:way:3001')!;
+        const pCoords = pRoad.coords as [number, number][];
+        assert.equal(pCoords.length, 3, 'Primary road must keep pinned intermediate junction node');
+        assert.ok(
+          Math.hypot(pCoords[1][0] - junctionUtm[0], pCoords[1][1] - junctionUtm[1]) <=
+            RVMAP_QUANTIZED_ANCHOR_TOLERANCE_METERS
+        );
+
+        const railLine = primary.find((f) => f.id === 'osm:way:3004')!;
+        const rCoords = railLine.coords as [number, number][];
+        assert.equal(rCoords.length, 3, 'Rail line must keep pinned crossing node shared with cycleway');
+        assert.ok(
+          Math.hypot(rCoords[1][0] - railCrossUtm[0], rCoords[1][1] - railCrossUtm[1]) <=
+            RVMAP_QUANTIZED_ANCHOR_TOLERANCE_METERS
+        );
+
+        // Scenario 9: Grade separation metadata preserved in decoded pack AND compact OL features
+        const bridge = local.find((f) => f.id === 'osm:way:3010')!;
+        assert.equal(bridge.tags?.placement, 'elevated');
+        assert.equal(bridge.tags?.layer, '1');
+
+        const tunnel = paths.find((f) => f.id === 'osm:way:3011')!;
+        assert.equal(tunnel.tags?.placement, 'underground_tunnel');
+        assert.equal(tunnel.tags?.layer, '-1');
+
+        const covered = paths.find((f) => f.id === 'osm:way:3012')!;
+        assert.equal(covered.tags?.placement, 'covered_passage');
+
+        const cutting = local.find((f) => f.id === 'osm:way:3013')!;
+        assert.equal(cutting.tags?.placement, 'open_cutting');
+
+        // Verify compact OL decode exposes placement & numeric layer
+        ensureUtm32NOlProjection();
+        const localChunks = store.listLayerChunks('transport_local');
+        const olLocalFeats = localChunks.flatMap((c) => {
+          const enc = store.readEncodedLayerChunkPayload('transport_local', c[0], c[1]);
+          return decodeEncodedPayloadToOlFeatures(enc, { compact: true }).features;
+        });
+        const olBridge = olLocalFeats.find((f) => f.getId() === 'osm:way:3010');
+        assert.ok(olBridge, 'Bridge OL feature decoded');
+        assert.equal(olBridge.get('placement'), 'elevated');
+        assert.equal(olBridge.get('layer'), 1);
+
+        const pathChunks = store.listLayerChunks('transport_paths');
+        const olPathFeats = pathChunks.flatMap((c) => {
+          const enc = store.readEncodedLayerChunkPayload('transport_paths', c[0], c[1]);
+          return decodeEncodedPayloadToOlFeatures(enc, { compact: true }).features;
+        });
+        const olTunnel = olPathFeats.find((f) => f.getId() === 'osm:way:3011');
+        assert.ok(olTunnel, 'Tunnel OL feature decoded');
+        assert.equal(olTunnel.get('placement'), 'underground_tunnel');
+        assert.equal(olTunnel.get('layer'), -1);
+
+        // Verify OL styling differentiates bridge > surface > tunnel in zIndex & stroke casing/dashing
+        const surfaceRes = new Feature({
+          geometry: new LineString([[0, 0], [100, 0]]),
+          kind: 'residential',
+        });
+        const bridgeStyle = styleTransportFeature(olBridge, 3);
+        const surfaceStyle = styleTransportFeature(surfaceRes, 3);
+        const tunnelStyle = styleTransportFeature(olTunnel, 3);
+
+        assert.ok(Array.isArray(bridgeStyle) && bridgeStyle.length === 2, 'Bridge must render with abutment casing + deck');
+        const bridgeDeckZ = bridgeStyle[1].getZIndex() ?? 0;
+        const surfaceZ = (Array.isArray(surfaceStyle) ? surfaceStyle[0] : surfaceStyle)!.getZIndex() ?? 0;
+        const tunnelZ = (Array.isArray(tunnelStyle) ? tunnelStyle[0] : tunnelStyle)!.getZIndex() ?? 0;
+        assert.ok(bridgeDeckZ > surfaceZ, `Bridge zIndex (${bridgeDeckZ}) must exceed surface (${surfaceZ})`);
+        assert.ok(tunnelZ < surfaceZ, `Tunnel zIndex (${tunnelZ}) must be lower than surface (${surfaceZ})`);
+        const tunnelLineDash = (Array.isArray(tunnelStyle) ? tunnelStyle[0] : tunnelStyle)!.getStroke()?.getLineDash();
+        assert.ok(Array.isArray(tunnelLineDash) && tunnelLineDash.length > 0, 'Tunnel must use dashed stroke');
+
+        // Verify style memoization
+        assert.strictEqual(styleTransportFeature(olBridge, 3), bridgeStyle);
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers Scenarios 10, 11 & 12: extent-aware chunked transport seams, progressive 4-tier zoom thresholds (buildings unchanged), combined cross-layer residency eviction, and zoom-out release', async () => {
+    // Scenario 11: verify layer resolution thresholds & unchanged building thresholds
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_primary.maxResolutionMetersPerPx, null);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_secondary.maxResolutionMetersPerPx, 28);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_local.maxResolutionMetersPerPx, 14);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_paths.maxResolutionMetersPerPx, 6);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_major.maxResolutionMetersPerPx, 14);
+    assert.equal(REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_detail.maxResolutionMetersPerPx, 6);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt049-chunk-lifecycle-'));
+    try {
+      const osmDbPath = path.join(tmpDir, 'osm.sqlite');
+      const packPath = path.join(tmpDir, 'tkt049-chunk-lifecycle.rvmap.sqlite');
+      let seamEVal = 0;
+      let seamNVal = 0;
+
+      createTransportFixtureOsmStore(osmDbPath, ({ seamE, seamN, defineNode, defineWay }) => {
+        seamEVal = seamE;
+        seamNVal = seamN;
+        // Scenario 10: Long residential road & cycleway straddling the exact 4,096 m chunk seam
+        // Anchor is east of seam (seamE + 150), while tail extends 350 m west into the neighbor chunk!
+        const r0 = defineNode(401, seamE - 350, seamN + 500);
+        const r1 = defineNode(402, seamE + 150, seamN + 500);
+        const r2 = defineNode(403, seamE + 650, seamN + 500);
+        defineWay(4001, [r0, r1, r2], { highway: 'residential', name: 'Boundary Boulevard' });
+
+        const c0 = defineNode(404, seamE - 320, seamN + 540);
+        const c1 = defineNode(405, seamE + 140, seamN + 540);
+        const c2 = defineNode(406, seamE + 620, seamN + 540);
+        defineWay(4002, [c0, c1, c2], { highway: 'cycleway', name: 'Boundary Bikeway' });
+
+        // Additional distinct chunks (east + north) across all 3 chunked layers to test combined cross-layer eviction!
+        let nid = 500;
+        let wid = 4100;
+        const offsets: Array<[number, number]> = [
+          [500, 500],
+          [4600, 500],
+          [500, 4600],
+          [4600, 4600],
+        ];
+        for (const [dx, dy] of offsets) {
+          const b0 = defineNode(nid++, seamE + dx, seamN + dy);
+          const b1 = defineNode(nid++, seamE + dx + 14, seamN + dy);
+          const b2 = defineNode(nid++, seamE + dx + 14, seamN + dy + 10);
+          const b3 = defineNode(nid++, seamE + dx, seamN + dy + 10);
+          defineWay(wid++, [b0, b1, b2, b3, b0], { building: 'house' });
+
+          const s0 = defineNode(nid++, seamE + dx + 30, seamN + dy);
+          const s1 = defineNode(nid++, seamE + dx + 110, seamN + dy);
+          defineWay(wid++, [s0, s1], { highway: 'residential' });
+
+          const p0 = defineNode(nid++, seamE + dx + 30, seamN + dy + 25);
+          const p1 = defineNode(nid++, seamE + dx + 90, seamN + dy + 25);
+          defineWay(wid++, [p0, p1], { highway: 'footway' });
+        }
+      });
+
+      buildRegionalVectorMapFromOsmStore({
+        spatialIndexPath: osmDbPath,
+        outPath: packPath,
+        preset: 'twente-pilot',
+      });
+
+      const store = new RegionalVectorMapSqliteStore(packPath);
+      try {
+        const localFeats = store.readDecodedLayerFeatures('transport_local');
+        const pathFeats = store.readDecodedLayerFeatures('transport_paths');
+        // Single chunk ownership -> zero duplication
+        assert.equal(localFeats.filter((f) => f.id === 'osm:way:4001').length, 1);
+        assert.equal(pathFeats.filter((f) => f.id === 'osm:way:4002').length, 1);
+
+        const manifest: RegionalVectorMapManifest = {
+          available: true,
+          sourceKind: 'sqlite_pack',
+          packPath,
+          fileSizeBytes: store.getFileSizeBytes(),
+          metadata: store.getMetadata(),
+          layers: store.listManifestLayers('/api/regional-map'),
+        };
+
+        // Verify 8-tuple extent bounds cover the straddling west tail
+        const localManifest = manifest.layers.find((l) => l.layerId === 'transport_local')!;
+        const ownerChunk = utmToRegionalChunkCoord(seamEVal + 150, seamNVal + 500);
+        const ownerTuple = localManifest.availableChunks?.find(
+          (t) => t[0] === ownerChunk.cx && t[1] === ownerChunk.cy
+        );
+        assert.ok(ownerTuple && ownerTuple.length === 8, 'transport_local chunk descriptor must be an 8-tuple');
+        const parsedOwner = parseRegionalChunkIndexTuple(ownerTuple, RVMAP_DEFAULT_CHUNK_SIZE_METERS);
+        assert.equal(parsedOwner.hasActualBounds, true);
+        assert.ok(parsedOwner.bounds.minEasting <= seamEVal - 349, 'Extent-aware chunk minEasting must cover west tail');
+
+        // Lifecycle test: viewport touching ONLY the straddling tail west of seamE discovers ownerChunk!
+        const residentByLayer = new Map<RegionalVectorLayerId, Set<string>>([
+          ['buildings_detail', new Set()],
+          ['transport_local', new Set()],
+          ['transport_paths', new Set()],
+        ]);
+        const ctrl = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+          manifest,
+          maxLoadedChunksPerLayer: 12,
+          maxTotalLoadedChunks: 5,
+          maxTotalLoadedFeatures: 5000,
+          maxTotalEstimatedBytes: 10 * 1024 * 1024,
+          inactiveChunkReleaseGraceMs: 25,
+          fetchLayerPayload: async (url, layerId) => {
+            const m = /chunks\/(-?\d+)\/(-?\d+)$/.exec(url);
+            if (m) {
+              return store.readEncodedLayerChunkPayload(layerId, Number(m[1]), Number(m[2]));
+            }
+            return store.readEncodedLayerPayload(layerId);
+          },
+          convertFeatures: (decoded) => decoded,
+          commitLayer: () => {},
+          commitLayerChunk: (layerId, key) => {
+            residentByLayer.get(layerId)?.add(key);
+          },
+          evictLayerChunk: (layerId, key) => {
+            residentByLayer.get(layerId)?.delete(key);
+          },
+        });
+
+        try {
+          const tailBox = {
+            minEasting: seamEVal - 340,
+            maxEasting: seamEVal - 200,
+            minNorthing: seamNVal + 480,
+            maxNorthing: seamNVal + 560,
+          };
+
+          // Resolution 20 m/px (municipality): transport_local & transport_paths stay unloaded!
+          await ctrl.ensureForViewport(20, tailBox);
+          assert.equal(residentByLayer.get('transport_local')!.size, 0);
+          assert.equal(residentByLayer.get('transport_paths')!.size, 0);
+          assert.equal(residentByLayer.get('buildings_detail')!.size, 0);
+
+          // Resolution 10 m/px (neighbourhood): transport_local loads ownerChunk via extent bounds; transport_paths & buildings_detail stay unloaded!
+          await ctrl.ensureForViewport(10, tailBox);
+          const ownerKey = formatRegionalChunkKey(ownerChunk.cx, ownerChunk.cy);
+          assert.ok(residentByLayer.get('transport_local')!.has(ownerKey), 'Straddling residential street chunk discovered at <= 14 m/px');
+          assert.equal(residentByLayer.get('transport_paths')!.size, 0, 'transport_paths stays unloaded at 10 m/px');
+          assert.equal(residentByLayer.get('buildings_detail')!.size, 0, 'buildings_detail stays unloaded at 10 m/px');
+
+          // Resolution 3 m/px (close neighbourhood): transport_paths ALSO discovers straddling ownerChunk!
+          await ctrl.ensureForViewport(3, tailBox);
+          assert.ok(residentByLayer.get('transport_paths')!.has(ownerKey), 'Straddling cycleway chunk discovered at <= 6 m/px');
+
+          // Scenario 12: Visit 4 separate chunks at 3 m/px (3 layers × 4 chunks = 12 chunks total if unbounded),
+          // verifying combined budget `maxTotalLoadedChunks: 5` evicts LRU chunks while strictly protecting all 3 active chunks!
+          const visitCenters: Array<[number, number]> = [
+            [seamEVal + 500, seamNVal + 500],
+            [seamEVal + 4600, seamNVal + 500],
+            [seamEVal + 500, seamNVal + 4600],
+            [seamEVal + 4600, seamNVal + 4600],
+          ];
+          for (const [cxE, cyN] of visitCenters) {
+            await ctrl.ensureForViewport(3, {
+              minEasting: cxE - 80,
+              maxEasting: cxE + 80,
+              minNorthing: cyN - 80,
+              maxNorthing: cyN + 80,
+            });
+            const totalLoaded =
+              residentByLayer.get('buildings_detail')!.size +
+              residentByLayer.get('transport_local')!.size +
+              residentByLayer.get('transport_paths')!.size;
+            assert.ok(totalLoaded <= 5, `Combined loaded chunks (${totalLoaded}) must respect maxTotalLoadedChunks=5`);
+            const activeCoord = utmToRegionalChunkCoord(cxE, cyN);
+            const activeKey = formatRegionalChunkKey(activeCoord.cx, activeCoord.cy);
+            assert.ok(residentByLayer.get('buildings_detail')!.has(activeKey), 'Active buildings_detail chunk protected');
+            assert.ok(residentByLayer.get('transport_local')!.has(activeKey), 'Active transport_local chunk protected');
+            assert.ok(residentByLayer.get('transport_paths')!.has(activeKey), 'Active transport_paths chunk protected');
+          }
+
+          // Zoom out to overview (> 14 m/px) and wait past release grace period -> ALL 3 chunked layers release to 0!
+          await ctrl.ensureForViewport(35, {
+            minEasting: seamEVal - 1000,
+            maxEasting: seamEVal + 6000,
+            minNorthing: seamNVal - 1000,
+            maxNorthing: seamNVal + 6000,
+          });
+          await new Promise((r) => setTimeout(r, 60));
+          assert.equal(residentByLayer.get('buildings_detail')!.size, 0, 'buildings_detail released on zoom-out');
+          assert.equal(residentByLayer.get('transport_local')!.size, 0, 'transport_local released on zoom-out');
+          assert.equal(residentByLayer.get('transport_paths')!.size, 0, 'transport_paths released on zoom-out');
+        } finally {
+          ctrl.dispose();
+        }
+      } finally {
+        store.close();
+      }
+
+      // Completeness check confirms 0 chunk extent violations on both buildings and transport
+      const transportAudit = auditRegionalTransportCompleteness(osmDbPath, packPath);
+      assert.equal(transportAudit.reconciliation.reconciledCleanly, true);
+      assert.equal(transportAudit.reconciliation.chunkExtentViolations.count, 0);
+      const bldgAudit = auditRegionalBuildingCompleteness(osmDbPath, packPath);
+      assert.equal(bldgAudit.reconciliation.reconciledCleanly, true);
+      assert.equal(bldgAudit.reconciliation.chunkExtentViolations.count, 0);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers Scenario 14: maintains full read, integrity, HTTP, and lifecycle compatibility with authentic 8-layer RVMAP1 v1.3.0 packs', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tkt049-v13-compat-'));
+    try {
+      const legacyPackPath = path.join(tmpDir, 'legacy-v13.rvmap.sqlite');
+      const { metadata, featuresByLayer } = buildSyntheticRegionalVectorMapDataset('twente-pilot');
+      const v13Meta = {
+        ...metadata,
+        schemaVersion: '1.3.0',
+        builderVersion: '1.3.0-tkt048',
+      };
+      const v13LayerIds: RegionalVectorLayerId[] = REGIONAL_VECTOR_LAYER_IDS.filter(
+        (id) => id !== 'transport_local' && id !== 'transport_paths'
+      );
+
+      const db = new DatabaseSync(legacyPackPath);
+      try {
+        db.exec(`
+          CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE TABLE layers (
+            layer_id TEXT PRIMARY KEY,
+            tier TEXT NOT NULL,
+            encoding TEXT NOT NULL,
+            feature_count INTEGER NOT NULL,
+            vertex_count INTEGER NOT NULL,
+            raw_bytes INTEGER NOT NULL,
+            compressed_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            payload BLOB NOT NULL
+          );
+          CREATE TABLE layer_chunks (
+            layer_id TEXT NOT NULL,
+            cx INTEGER NOT NULL,
+            cy INTEGER NOT NULL,
+            encoding TEXT NOT NULL,
+            feature_count INTEGER NOT NULL,
+            vertex_count INTEGER NOT NULL,
+            raw_bytes INTEGER NOT NULL,
+            compressed_bytes INTEGER NOT NULL,
+            sha256 TEXT NOT NULL,
+            min_easting REAL,
+            min_northing REAL,
+            max_easting REAL,
+            max_northing REAL,
+            payload BLOB NOT NULL,
+            PRIMARY KEY (layer_id, cx, cy)
+          );
+        `);
+
+        const insLayer = db.prepare(
+          `INSERT INTO layers (layer_id, tier, encoding, feature_count, vertex_count, raw_bytes, compressed_bytes, sha256, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        const insChunk = db.prepare(
+          `INSERT INTO layer_chunks (layer_id, cx, cy, encoding, feature_count, vertex_count, raw_bytes, compressed_bytes, sha256, min_easting, min_northing, max_easting, max_northing, payload)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+
+        const layerStats: Array<Record<string, unknown>> = [];
+        for (const layerId of v13LayerIds) {
+          const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
+          const feats = featuresByLayer[layerId] ?? [];
+          if (spec.deliveryMode === 'chunked') {
+            const chunkSize = spec.chunkSizeMeters ?? RVMAP_DEFAULT_CHUNK_SIZE_METERS;
+            const byChunk = new Map<string, { cx: number; cy: number; feats: RegionalVectorFeature[] }>();
+            for (const f of feats) {
+              const { cx, cy } = utmToRegionalChunkCoord(f.anchorUtm[0], f.anchorUtm[1], chunkSize);
+              const k = `${cx}:${cy}`;
+              let bucket = byChunk.get(k);
+              if (!bucket) {
+                bucket = { cx, cy, feats: [] };
+                byChunk.set(k, bucket);
+              }
+              bucket.feats.push(f);
+            }
+            let totalRaw = 0;
+            let totalComp = 0;
+            let totalVerts = 0;
+            const hash = crypto.createHash('sha256');
+            for (const bucket of byChunk.values()) {
+              const enc = encodeRegionalLayerPayload({
+                layerId,
+                originEasting: v13Meta.originEasting,
+                originNorthing: v13Meta.originNorthing,
+                features: bucket.feats,
+                chunk: { cx: bucket.cx, cy: bucket.cy, chunkSizeMeters: chunkSize },
+              });
+              const v13Payload = { ...enc.payload, schemaVersion: '1.3.0' };
+              const rawBuf = Buffer.from(JSON.stringify(v13Payload), 'utf-8');
+              const compBuf = deflateSync(rawBuf);
+              const sha = crypto.createHash('sha256').update(rawBuf).digest('hex');
+              insChunk.run(
+                layerId,
+                bucket.cx,
+                bucket.cy,
+                'json+deflate',
+                bucket.feats.length,
+                enc.vertexCount,
+                rawBuf.byteLength,
+                compBuf.byteLength,
+                sha,
+                bucket.cx * chunkSize,
+                bucket.cy * chunkSize,
+                (bucket.cx + 1) * chunkSize,
+                (bucket.cy + 1) * chunkSize,
+                compBuf
+              );
+              totalRaw += rawBuf.byteLength;
+              totalComp += compBuf.byteLength;
+              totalVerts += enc.vertexCount;
+              hash.update(sha);
+            }
+            layerStats.push({
+              layerId,
+              tier: spec.tier,
+              deliveryMode: 'chunked',
+              chunkSizeMeters: chunkSize,
+              chunkCount: byChunk.size,
+              featureCount: feats.length,
+              vertexCount: totalVerts,
+              rawBytes: totalRaw,
+              compressedBytes: totalComp,
+              sha256: hash.digest('hex'),
+            });
+          } else {
+            const enc = encodeRegionalLayerPayload({
+              layerId,
+              originEasting: v13Meta.originEasting,
+              originNorthing: v13Meta.originNorthing,
+              features: feats,
+            });
+            const v13Payload = { ...enc.payload, schemaVersion: '1.3.0' };
+            const rawBuf = Buffer.from(JSON.stringify(v13Payload), 'utf-8');
+            const compBuf = deflateSync(rawBuf);
+            const sha = crypto.createHash('sha256').update(rawBuf).digest('hex');
+            insLayer.run(
+              layerId,
+              spec.tier,
+              'json+deflate',
+              feats.length,
+              enc.vertexCount,
+              rawBuf.byteLength,
+              compBuf.byteLength,
+              sha,
+              compBuf
+            );
+            layerStats.push({
+              layerId,
+              tier: spec.tier,
+              deliveryMode: 'monolithic',
+              chunkSizeMeters: null,
+              chunkCount: 0,
+              featureCount: feats.length,
+              vertexCount: enc.vertexCount,
+              rawBytes: rawBuf.byteLength,
+              compressedBytes: compBuf.byteLength,
+              sha256: sha,
+            });
+          }
+        }
+
+        const insMeta = db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)');
+        for (const [k, v] of [
+          ['format', v13Meta.format],
+          ['schema_version', '1.3.0'],
+          ['region_id', v13Meta.regionId],
+          ['snapshot_id', v13Meta.snapshotId],
+          ['source_sha256', v13Meta.sourceSha256],
+          ['metadata_json', JSON.stringify(v13Meta)],
+          ['layer_stats_json', JSON.stringify(layerStats)],
+        ] as const) {
+          insMeta.run(k, v);
+        }
+      } finally {
+        db.close();
+      }
+
+      const store = new RegionalVectorMapSqliteStore(legacyPackPath, { allowSynthetic: true });
+      try {
+        assert.equal(store.getMetadata().schemaVersion, '1.3.0');
+        const integrity = store.verifyAllLayersIntegrity();
+        assert.equal(integrity.valid, true, `8-layer v1.3.0 pack must verify cleanly: ${integrity.errors.join('; ')}`);
+        assert.equal(integrity.verifiedLayers, 8);
+
+        const manifest: RegionalVectorMapManifest = {
+          available: true,
+          sourceKind: 'sqlite_pack',
+          packPath: legacyPackPath,
+          fileSizeBytes: store.getFileSizeBytes(),
+          metadata: store.getMetadata(),
+          layers: store.listManifestLayers('/api/regional-map'),
+        };
+        assert.equal(manifest.layers.length, 8);
+        const detailLayer = manifest.layers.find((l) => l.layerId === 'buildings_detail')!;
+        assert.equal(detailLayer.availableChunks![0].length, 8, 'v1.3.0 chunk descriptor must be 8-tuple');
+
+        // Lifecycle controller never fetches missing transport_local / transport_paths on 8-layer v1.3.0 pack
+        const fetchedLayers: RegionalVectorLayerId[] = [];
+        const ctrl = new RegionalLayerLifecycleController<RegionalVectorFeature[]>({
+          manifest,
+          fetchLayerPayload: async (url, layerId) => {
+            fetchedLayers.push(layerId);
+            const m = /chunks\/(-?\d+)\/(-?\d+)$/.exec(url);
+            if (m) return store.readEncodedLayerChunkPayload(layerId, Number(m[1]), Number(m[2]));
+            return store.readEncodedLayerPayload(layerId);
+          },
+          convertFeatures: (decoded) => decoded,
+          commitLayer: () => {},
+          commitLayerChunk: () => {},
+        });
+        const [cx0, cy0] = detailLayer.availableChunks![0];
+        await ctrl.ensureForViewport(3, {
+          minEasting: cx0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50,
+          maxEasting: cx0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 250,
+          minNorthing: cy0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 50,
+          maxNorthing: cy0 * RVMAP_DEFAULT_CHUNK_SIZE_METERS + 250,
+        });
+        assert.equal(fetchedLayers.includes('transport_local'), false);
+        assert.equal(fetchedLayers.includes('transport_paths'), false);
+        assert.equal(fetchedLayers.includes('buildings_detail'), true);
+        ctrl.dispose();
+      } finally {
+        store.close();
+      }
+
+      // HTTP handler serves v1.3.0 cleanly with matching header
+      const httpCtrl = createRegionalVectorMapHttpHandler({
+        packPath: legacyPackPath,
+        allowSyntheticFallback: false,
+        allowSyntheticPack: true,
+      });
+      try {
+        const headers: Record<string, string> = {};
+        let status = 200;
+        let body: any = null;
+        const mockRes: any = {
+          setHeader: (k: string, v: string) => {
+            headers[k.toLowerCase()] = String(v);
+          },
+          status: (s: number) => {
+            status = s;
+            return mockRes;
+          },
+          json: (j: any) => {
+            body = j;
+            return mockRes;
+          },
+        };
+        await httpCtrl.manifestHandler({ headers: {}, query: {} } as any, mockRes);
+        assert.equal(status, 200);
+        assert.equal(headers['x-rvmap-schema-version'], '1.3.0');
+        assert.equal(body.metadata.schemaVersion, '1.3.0');
+      } finally {
+        httpCtrl.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
 
 

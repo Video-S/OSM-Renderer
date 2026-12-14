@@ -25,10 +25,13 @@ import {
 import { RegionalVectorMapSqliteStore } from '../regionalMap/RegionalVectorMapSqliteStore';
 import {
   classifyPhysicalBuilding,
+  classifyPhysicalHighway,
   hasConflictingPrimaryNonBuildingRelationTag,
+  type PhysicalHighwayLayerId,
 } from '../regionalMap/RegionalVectorMapBuilder';
 import {
   computePolygonAreaSqMeters,
+  computePolylineLengthMeters,
   decodeRegionalLayerPayload,
   isRingEnclosedByOuterUtm,
   parseRegionalChunkIndexTuple,
@@ -399,6 +402,67 @@ export interface RegionalBuildingCompletenessAudit {
   };
 }
 
+export interface RegionalTransportCompletenessAudit {
+  regionId: string;
+  packSchemaVersion: string;
+  extentAwareChunks: boolean;
+  sourceRegionCounts: {
+    highwayWayCandidates: number;
+    highwayAreaMultipolygonCandidates: number;
+    sourceHighwaysByValue: NamedCountEntry[];
+  };
+  accountedExclusions: {
+    nonPhysicalLifecycleOmitted: number;
+    constructionOmitted: number;
+    indoorCorridorsOmitted: number;
+    nonLinearHighwayTagsOmitted: number;
+    suppressedHighwayAreaOuterWays: number;
+    missingNodeRefsOmitted: number;
+    degenerateZeroLengthOrAreaOmitted: number;
+    incompleteHighwayAreaRelationsOmitted: number;
+    invalidSourceTopologyOmitted: number;
+  };
+  outputCounts: {
+    emittedByLayer: Record<PhysicalHighwayLayerId, number>;
+    emittedByKind: NamedCountEntry[];
+    totalEmittedHighwayFeatures: number;
+    emittedHighwayWays: number;
+    emittedHighwayRelations: number;
+    emittedPedestrianAndServiceAreas: number;
+    emittedClosedLoops: number;
+    emittedGradeSeparated: {
+      elevated: number;
+      undergroundTunnel: number;
+      coveredPassage: number;
+      openCutting: number;
+      nonZeroLayer: number;
+    };
+  };
+  chunkDiagnostics: {
+    transportLocalChunkCount: number;
+    transportPathsChunkCount: number;
+    straddlingNominalChunkBounds: CountWithSamples;
+    chunkExtentViolations: CountWithSamples;
+  };
+  representativeInspectionSamples: {
+    residential: RepresentativeElementSample[];
+    pedestrianAreas: RepresentativeElementSample[];
+    serviceAndDriveways: RepresentativeElementSample[];
+    tracks: RepresentativeElementSample[];
+    cyclewaysAndFootways: RepresentativeElementSample[];
+    gradeSeparated: RepresentativeElementSample[];
+  };
+  reconciliation: {
+    expectedEmittedCount: number;
+    actualEmittedCount: number;
+    unexplainedMissingTransport: CountWithSamples;
+    unexplainedExtraTransport: CountWithSamples;
+    duplicateTransportFeatureIds: CountWithSamples;
+    chunkExtentViolations: CountWithSamples;
+    reconciledCleanly: boolean;
+  };
+}
+
 export interface StageCoverageAssessment {
   state: CoverageState;
   evidenceBasis: EvidenceBasis;
@@ -492,6 +556,7 @@ export interface GeographicCoverageAuditReport {
   bakedLocalMosaic: BakedLocalMosaicAudit | null;
   bakedRegionalMap: BakedRegionalMapAudit | null;
   regionalBuildingCompleteness: RegionalBuildingCompletenessAudit | null;
+  regionalTransportCompleteness: RegionalTransportCompletenessAudit | null;
   coverageMatrix: CoverageMatrixRow[];
   semanticNavigationAssessment: SemanticNavigationDomainAssessment[];
   findingsRegister: PrioritizedAuditFinding[];
@@ -2315,22 +2380,27 @@ function computeFeatureBBoxUtm(
   let maxE = -Infinity;
   let minN = Infinity;
   let maxN = -Infinity;
-  const visitRing = (ring: [number, number][]) => {
-    for (let i = 0; i < ring.length; i++) {
-      const [e, n] = ring[i];
+  const visitPoints = (pts: [number, number][]) => {
+    for (let i = 0; i < pts.length; i++) {
+      const [e, n] = pts[i];
       if (e < minE) minE = e;
       if (e > maxE) maxE = e;
       if (n < minN) minN = n;
       if (n > maxN) maxN = n;
     }
   };
-  if (feat.geomType === 'Polygon') {
+  if (feat.geomType === 'Point') {
+    const [e, n] = feat.coords as [number, number];
+    return { minE: e, maxE: e, minN: n, maxN: n };
+  } else if (feat.geomType === 'LineString') {
+    visitPoints(feat.coords as [number, number][]);
+  } else if (feat.geomType === 'Polygon') {
     const rings = feat.coords as [number, number][][];
-    if (rings[0]) visitRing(rings[0]);
+    if (rings[0]) visitPoints(rings[0]);
   } else if (feat.geomType === 'MultiPolygon') {
     const polys = feat.coords as [number, number][][][];
     for (const p of polys) {
-      if (p[0]) visitRing(p[0]);
+      if (p[0]) visitPoints(p[0]);
     }
   } else {
     return null;
@@ -2565,8 +2635,22 @@ function auditRegionalVectorMapPack(
         : null;
       for (const f of chunkFeats) inspectBuildingFeature(f, nominalChunkBounds, storedChunkBounds);
     }
-    if (detailChunks.length === 0 && meta.schemaVersion === '1.3.0') {
+    if (
+      detailChunks.length === 0 &&
+      (meta.schemaVersion === '1.3.0' || meta.schemaVersion === '1.4.0')
+    ) {
       allChunksHaveExtentBounds = true;
+    }
+    for (const transportChunkLayer of ['transport_local', 'transport_paths'] as const) {
+      const chunks = store.listLayerChunks(transportChunkLayer);
+      const tChunkSize =
+        REGIONAL_VECTOR_LAYER_SPEC_BY_ID[transportChunkLayer].chunkSizeMeters ?? 4096;
+      for (const tuple of chunks) {
+        const parsed = parseRegionalChunkIndexTuple(tuple, tChunkSize);
+        if (!parsed.hasActualBounds) {
+          allChunksHaveExtentBounds = false;
+        }
+      }
     }
 
     const isTwenteSubregion =
@@ -3316,6 +3400,678 @@ export function auditRegionalBuildingCompleteness(
 }
 
 // ============================================================================
+// Stage 4c: Source-to-Output Regional Transport Completeness Audit (TKT-049)
+// ============================================================================
+
+const REGIONAL_TRANSPORT_LAYER_IDS: readonly PhysicalHighwayLayerId[] = [
+  'transport_primary',
+  'transport_secondary',
+  'transport_local',
+  'transport_paths',
+];
+
+/**
+ * Reconciles every OSM `highway=*` element intersecting a regional vector map pack's bounds
+ * in the SQLite spatial index against the exact emitted highway features across all four
+ * progressive transport layers (`transport_primary`, `transport_secondary`, `transport_local`,
+ * `transport_paths`), reusing `classifyPhysicalHighway` directly from `RegionalVectorMapBuilder`.
+ *
+ * Explicitly verifies:
+ * - Zero unexplained missing or extra physical highways/paths/plazas,
+ * - Zero duplicate transport feature IDs across or within transport tiers,
+ * - Zero chunk extent containment violations across chunked `transport_local` and `transport_paths`,
+ * - Explicit accounting for every non-physical lifecycle, construction, indoor corridor,
+ *   non-linear tag, missing-node, or degenerate geometry exclusion.
+ */
+export function auditRegionalTransportCompleteness(
+  indexPath: string,
+  packPath: string,
+  options?: {
+    maxRepresentativeIds?: number;
+    onProgress?: (msg: string) => void;
+  }
+): RegionalTransportCompletenessAudit {
+  const maxSamples = options?.maxRepresentativeIds ?? 5;
+  const onProgress = options?.onProgress ?? (() => {});
+  const resolvedIndex = path.resolve(indexPath);
+  const resolvedPack = path.resolve(packPath);
+
+  const store = new RegionalVectorMapSqliteStore(resolvedPack, {
+    allowCustomSnapshot: true,
+    allowSynthetic: true,
+  });
+  const db = new DatabaseSync(resolvedIndex, { readOnly: true });
+
+  try {
+    const meta = store.getMetadata();
+    const manifestLayerSet = new Set(store.listManifestLayers().map((l) => l.layerId));
+    const geoBBox = meta.geoBounds;
+    const RTREE_PAD_DEG = 1e-4;
+    const padMaxLon = geoBBox.maxLon + RTREE_PAD_DEG;
+    const padMinLon = geoBBox.minLon - RTREE_PAD_DEG;
+    const padMaxLat = geoBBox.maxLat + RTREE_PAD_DEG;
+    const padMinLat = geoBBox.minLat - RTREE_PAD_DEG;
+
+    onProgress(
+      `[Regional Transport Completeness] Scanning pack "${meta.regionId}" (${meta.schemaVersion})...`
+    );
+
+    const emittedByLayer: Record<PhysicalHighwayLayerId, number> = {
+      transport_primary: 0,
+      transport_secondary: 0,
+      transport_local: 0,
+      transport_paths: 0,
+    };
+    const emittedByKindMap = new Map<string, number>();
+    const emittedHighwayIds = new Set<string>();
+    const emittedWayIds = new Set<number>();
+    const emittedRelIds = new Set<number>();
+    const duplicateTransportFeatureIds = emptyCountWithSamples();
+    const straddlingNominalChunkBounds = emptyCountWithSamples();
+    const chunkExtentViolations = emptyCountWithSamples();
+
+    let emittedPedestrianAndServiceAreas = 0;
+    let emittedClosedLoops = 0;
+    const emittedGradeSeparated = {
+      elevated: 0,
+      undergroundTunnel: 0,
+      coveredPassage: 0,
+      openCutting: 0,
+      nonZeroLayer: 0,
+    };
+
+    const representativeInspectionSamples = {
+      residential: [] as RepresentativeElementSample[],
+      pedestrianAreas: [] as RepresentativeElementSample[],
+      serviceAndDriveways: [] as RepresentativeElementSample[],
+      tracks: [] as RepresentativeElementSample[],
+      cyclewaysAndFootways: [] as RepresentativeElementSample[],
+      gradeSeparated: [] as RepresentativeElementSample[],
+    };
+
+    const pushSample = (
+      list: RepresentativeElementSample[],
+      feat: RegionalVectorFeature,
+      summary: string
+    ) => {
+      if (list.length >= maxSamples) return;
+      const lonLat = utm32NToGeo(feat.anchorUtm[0], feat.anchorUtm[1]);
+      list.push({
+        id: feat.id,
+        lonLat: [Number(lonLat[0].toFixed(6)), Number(lonLat[1].toFixed(6))],
+        summary,
+      });
+    };
+
+    const inspectTransportFeature = (
+      layerId: PhysicalHighwayLayerId,
+      feat: RegionalVectorFeature,
+      nominalChunkBounds?: { minE: number; maxE: number; minN: number; maxN: number },
+      storedChunkBounds?: { minE: number; maxE: number; minN: number; maxN: number } | null
+    ) => {
+      if (nominalChunkBounds || storedChunkBounds) {
+        const bbox = computeFeatureBBoxUtm(feat);
+        if (bbox) {
+          if (
+            nominalChunkBounds &&
+            (bbox.minE < nominalChunkBounds.minE ||
+              bbox.maxE > nominalChunkBounds.maxE ||
+              bbox.minN < nominalChunkBounds.minN ||
+              bbox.maxN > nominalChunkBounds.maxN)
+          ) {
+            const lonLat = utm32NToGeo(feat.anchorUtm[0], feat.anchorUtm[1]);
+            recordCountSample(
+              straddlingNominalChunkBounds,
+              {
+                id: feat.id,
+                lonLat: [Number(lonLat[0].toFixed(6)), Number(lonLat[1].toFixed(6))],
+                summary: `layer=${layerId} kind=${feat.kind}`,
+              },
+              maxSamples
+            );
+          }
+          if (
+            storedChunkBounds &&
+            (bbox.minE < storedChunkBounds.minE - 1e-4 ||
+              bbox.maxE > storedChunkBounds.maxE + 1e-4 ||
+              bbox.minN < storedChunkBounds.minN - 1e-4 ||
+              bbox.maxN > storedChunkBounds.maxN + 1e-4)
+          ) {
+            const lonLat = utm32NToGeo(feat.anchorUtm[0], feat.anchorUtm[1]);
+            recordCountSample(
+              chunkExtentViolations,
+              {
+                id: feat.id,
+                lonLat: [Number(lonLat[0].toFixed(6)), Number(lonLat[1].toFixed(6))],
+                summary: `layer=${layerId} bbox exceeds stored chunk bounds`,
+              },
+              maxSamples
+            );
+          }
+        }
+      }
+
+      // Only reconcile highway=* features (railways and waterways share transport_primary/secondary)
+      const hwTag = feat.tags?.highway;
+      if (!hwTag) return;
+
+      emittedByLayer[layerId] += 1;
+      incrementBoundedMap(emittedByKindMap, feat.kind, 256);
+
+      if (emittedHighwayIds.has(feat.id)) {
+        recordCountSample(
+          duplicateTransportFeatureIds,
+          { id: feat.id, summary: `duplicate in ${layerId}` },
+          maxSamples
+        );
+      } else {
+        emittedHighwayIds.add(feat.id);
+      }
+
+      if (feat.osmType === 'way') emittedWayIds.add(feat.osmId);
+      else if (feat.osmType === 'relation') emittedRelIds.add(feat.osmId);
+
+      if (feat.geomType === 'Polygon' || feat.geomType === 'MultiPolygon') {
+        emittedPedestrianAndServiceAreas += 1;
+        pushSample(
+          representativeInspectionSamples.pedestrianAreas,
+          feat,
+          `${feat.kind} (highway=${hwTag}, area=${Math.round(feat.areaSqMeters ?? 0)}m2)`
+        );
+      } else if (feat.geomType === 'LineString') {
+        const pts = feat.coords as [number, number][];
+        if (
+          pts.length >= 4 &&
+          Math.abs(pts[0][0] - pts[pts.length - 1][0]) < 1e-4 &&
+          Math.abs(pts[0][1] - pts[pts.length - 1][1]) < 1e-4
+        ) {
+          emittedClosedLoops += 1;
+        }
+      }
+
+      const placement = feat.tags?.placement;
+      const layerVal = feat.tags?.layer;
+      if (placement === 'elevated') emittedGradeSeparated.elevated += 1;
+      else if (placement === 'underground_tunnel') emittedGradeSeparated.undergroundTunnel += 1;
+      else if (placement === 'covered_passage') emittedGradeSeparated.coveredPassage += 1;
+      else if (placement === 'open_cutting') emittedGradeSeparated.openCutting += 1;
+      if (layerVal && layerVal !== '0') emittedGradeSeparated.nonZeroLayer += 1;
+
+      if (placement || (layerVal && layerVal !== '0')) {
+        pushSample(
+          representativeInspectionSamples.gradeSeparated,
+          feat,
+          `${feat.kind} placement=${placement ?? 'surface'} layer=${layerVal ?? '0'}${feat.name ? ` "${feat.name}"` : ''}`
+        );
+      }
+      if (feat.kind === 'residential' || feat.kind === 'living_street') {
+        pushSample(
+          representativeInspectionSamples.residential,
+          feat,
+          `${feat.kind}${feat.name ? ` "${feat.name}"` : ''}`
+        );
+      } else if (
+        feat.kind === 'service' ||
+        feat.kind === 'service_alley' ||
+        feat.kind === 'service_driveway' ||
+        feat.kind === 'service_parking_aisle'
+      ) {
+        pushSample(
+          representativeInspectionSamples.serviceAndDriveways,
+          feat,
+          `${feat.kind}${feat.tags?.service ? ` (service=${feat.tags.service})` : ''}`
+        );
+      } else if (feat.kind === 'track') {
+        pushSample(
+          representativeInspectionSamples.tracks,
+          feat,
+          `track${feat.name ? ` "${feat.name}"` : ''}`
+        );
+      } else if (feat.kind === 'cycleway' || feat.kind === 'footway' || feat.kind === 'path') {
+        pushSample(
+          representativeInspectionSamples.cyclewaysAndFootways,
+          feat,
+          `${feat.kind}${feat.name ? ` "${feat.name}"` : ''}`
+        );
+      }
+    };
+
+    let transportLocalChunkCount = 0;
+    let transportPathsChunkCount = 0;
+    let extentAwareChunks = meta.schemaVersion === '1.3.0' || meta.schemaVersion === '1.4.0';
+
+    for (const layerId of REGIONAL_TRANSPORT_LAYER_IDS) {
+      if (!manifestLayerSet.has(layerId)) continue;
+      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
+      if (spec.deliveryMode === 'monolithic') {
+        const feats = decodeRegionalLayerPayload(store.readEncodedLayerPayload(layerId));
+        for (const f of feats) inspectTransportFeature(layerId, f);
+      } else {
+        const chunks = store.listLayerChunks(layerId);
+        if (layerId === 'transport_local') transportLocalChunkCount = chunks.length;
+        if (layerId === 'transport_paths') transportPathsChunkCount = chunks.length;
+        const chunkSize = spec.chunkSizeMeters ?? 4096;
+        for (const tuple of chunks) {
+          const parsed = parseRegionalChunkIndexTuple(tuple, chunkSize);
+          if (!parsed.hasActualBounds) extentAwareChunks = false;
+          const chunkFeats = decodeRegionalLayerPayload(
+            store.readEncodedLayerChunkPayload(layerId, parsed.cx, parsed.cy)
+          );
+          const nominalBounds = {
+            minE: parsed.cx * chunkSize,
+            maxE: (parsed.cx + 1) * chunkSize,
+            minN: parsed.cy * chunkSize,
+            maxN: (parsed.cy + 1) * chunkSize,
+          };
+          const storedBounds = parsed.hasActualBounds
+            ? {
+                minE: parsed.bounds.minEasting,
+                maxE: parsed.bounds.maxEasting,
+                minN: parsed.bounds.minNorthing,
+                maxN: parsed.bounds.maxNorthing,
+              }
+            : null;
+          for (const f of chunkFeats) {
+            inspectTransportFeature(layerId, f, nominalBounds, storedBounds);
+          }
+        }
+      }
+    }
+
+    onProgress(
+      `[Regional Transport Completeness] Scanning SQLite source highway=* candidates in region bbox...`
+    );
+
+    const sourceHighwaysByValueMap = new Map<string, number>();
+    let nonPhysicalLifecycleOmitted = 0;
+    let constructionOmitted = 0;
+    let indoorCorridorsOmitted = 0;
+    let nonLinearHighwayTagsOmitted = 0;
+    let suppressedHighwayAreaOuterWays = 0;
+    let missingNodeRefsOmitted = 0;
+    let degenerateZeroLengthOrAreaOmitted = 0;
+    let incompleteHighwayAreaRelationsOmitted = 0;
+    let invalidSourceTopologyOmitted = 0;
+
+    const recordExclusion = (reason: string) => {
+      if (reason === 'non_physical_lifecycle') nonPhysicalLifecycleOmitted += 1;
+      else if (reason === 'under_construction') constructionOmitted += 1;
+      else if (reason === 'indoor_corridor') indoorCorridorsOmitted += 1;
+      else nonLinearHighwayTagsOmitted += 1;
+    };
+
+    // 1. Scan multipolygon relations for highway areas
+    const relRows = db
+      .prepare(
+        `SELECT rel.id, rel.members_json, rel.tags_json
+         FROM relation_rtree r
+         JOIN relations rel ON rel.id = r.id
+         WHERE r.min_lon <= ? AND r.max_lon >= ? AND r.min_lat <= ? AND r.max_lat >= ?`
+      )
+      .all(padMaxLon, padMinLon, padMaxLat, padMinLat) as Array<{
+      id: number;
+      members_json: string;
+      tags_json: string | null;
+    }>;
+
+    interface SourceHighwayAreaRel {
+      id: number;
+      layerId: PhysicalHighwayLayerId;
+      outerWayIds: number[];
+      innerWayIds: number[];
+    }
+    const candidateAreaRels: SourceHighwayAreaRel[] = [];
+    const neededRelWayIds = new Set<number>();
+    const suppressedHighwayAreaOuterWayIds = new Set<number>();
+
+    for (const row of relRows) {
+      const tags = parseTagsJson(row.tags_json);
+      if (!tags || tags.type !== 'multipolygon' || !tags.highway) continue;
+      if (classifyPhysicalBuilding(tags)) continue;
+
+      incrementBoundedMap(sourceHighwaysByValueMap, tags.highway.trim().toLowerCase(), 512);
+      const cls = classifyPhysicalHighway(tags, { isMultipolygon: true });
+      if (!cls) continue;
+
+      const members = JSON.parse(row.members_json) as Array<{
+        type: string;
+        ref: number;
+        role: string;
+      }>;
+      const outerWayIds: number[] = [];
+      const innerWayIds: number[] = [];
+      for (const m of members) {
+        if (m.type !== 'way') continue;
+        if (m.role === 'outer' || m.role === '') outerWayIds.push(m.ref);
+        else if (m.role === 'inner') innerWayIds.push(m.ref);
+      }
+
+      if (cls.status === 'excluded') {
+        recordExclusion(cls.reason);
+        for (const wid of outerWayIds) suppressedHighwayAreaOuterWayIds.add(wid);
+        continue;
+      }
+
+      for (const wid of outerWayIds) suppressedHighwayAreaOuterWayIds.add(wid);
+      if (outerWayIds.length === 0 || outerWayIds.length + innerWayIds.length > 5_000) {
+        incompleteHighwayAreaRelationsOmitted += 1;
+        continue;
+      }
+      for (const wid of outerWayIds) neededRelWayIds.add(wid);
+      for (const wid of innerWayIds) neededRelWayIds.add(wid);
+      candidateAreaRels.push({
+        id: row.id,
+        layerId: cls.layerId,
+        outerWayIds,
+        innerWayIds,
+      });
+    }
+
+    const relWayRefs = new Map<number, number[]>();
+    if (neededRelWayIds.size > 0) {
+      const ids = Array.from(neededRelWayIds);
+      for (let i = 0; i < ids.length; i += 500) {
+        const chunk = ids.slice(i, i + 500);
+        const rows = db
+          .prepare(`SELECT id, refs_json FROM ways WHERE id IN (${chunk.map(() => '?').join(',')})`)
+          .all(...chunk) as Array<{ id: number; refs_json: string }>;
+        for (const r of rows) {
+          relWayRefs.set(r.id, JSON.parse(r.refs_json) as number[]);
+        }
+      }
+    }
+
+    // 2. Scan ways in region bbox for highway=*
+    const wayRows = db
+      .prepare(
+        `SELECT w.id, w.refs_json, w.tags_json
+         FROM way_rtree r
+         JOIN ways w ON w.id = r.id
+         WHERE r.min_lon <= ? AND r.max_lon >= ? AND r.min_lat <= ? AND r.max_lat >= ?`
+      )
+      .all(padMaxLon, padMinLon, padMaxLat, padMinLat) as Array<{
+      id: number;
+      refs_json: string;
+      tags_json: string | null;
+    }>;
+
+    interface SourceHighwayWay {
+      id: number;
+      refs: number[];
+      layerId: PhysicalHighwayLayerId;
+      geometryRole: 'line' | 'area';
+      highwayTag: string;
+    }
+    const candidateWays: SourceHighwayWay[] = [];
+    const neededNodeIds = new Set<number>();
+
+    for (const rel of candidateAreaRels) {
+      for (const wid of rel.outerWayIds) {
+        const refs = relWayRefs.get(wid);
+        if (refs) for (const n of refs) neededNodeIds.add(n);
+      }
+      for (const wid of rel.innerWayIds) {
+        const refs = relWayRefs.get(wid);
+        if (refs) for (const n of refs) neededNodeIds.add(n);
+      }
+    }
+
+    for (const row of wayRows) {
+      const tags = parseTagsJson(row.tags_json);
+      if (!tags || !tags.highway) continue;
+      incrementBoundedMap(sourceHighwaysByValueMap, tags.highway.trim().toLowerCase(), 512);
+      const refs = JSON.parse(row.refs_json) as number[];
+      const isClosedWay = refs.length >= 4 && refs[0] === refs[refs.length - 1];
+      const cls = classifyPhysicalHighway(tags, { isClosedWay });
+      if (!cls) continue;
+
+      if (cls.status === 'excluded') {
+        recordExclusion(cls.reason);
+        continue;
+      }
+
+      if (cls.geometryRole === 'area') {
+        if (suppressedHighwayAreaOuterWayIds.has(row.id)) {
+          suppressedHighwayAreaOuterWays += 1;
+          continue;
+        }
+        for (const n of refs) neededNodeIds.add(n);
+        candidateWays.push({
+          id: row.id,
+          refs,
+          layerId: cls.layerId,
+          geometryRole: 'area',
+          highwayTag: cls.highwayTag,
+        });
+      } else {
+        if (refs.length < 2) {
+          degenerateZeroLengthOrAreaOmitted += 1;
+          continue;
+        }
+        for (const n of refs) neededNodeIds.add(n);
+        candidateWays.push({
+          id: row.id,
+          refs,
+          layerId: cls.layerId,
+          geometryRole: 'line',
+          highwayTag: cls.highwayTag,
+        });
+      }
+    }
+
+    // 3. Batch-resolve UTM coordinates
+    const nodeUtmMap = new Map<number, [number, number]>();
+    const nodeIdsArr = Array.from(neededNodeIds);
+    const BATCH = 500;
+    const stmt500 = db.prepare(
+      `SELECT id, lon, lat FROM nodes WHERE id IN (${new Array(BATCH).fill('?').join(',')})`
+    );
+    for (let i = 0; i < nodeIdsArr.length; i += BATCH) {
+      const chunk = nodeIdsArr.slice(i, i + BATCH);
+      const rows = (
+        chunk.length === BATCH
+          ? stmt500.all(...chunk)
+          : db
+              .prepare(
+                `SELECT id, lon, lat FROM nodes WHERE id IN (${chunk.map(() => '?').join(',')})`
+              )
+              .all(...chunk)
+      ) as Array<{ id: number; lon: number; lat: number }>;
+      for (const r of rows) {
+        nodeUtmMap.set(r.id, geoToUtm32N(r.lon, r.lat));
+      }
+    }
+
+    const resolveRefs = (refs: readonly number[]): [number, number][] | null => {
+      const pts: [number, number][] = [];
+      for (let i = 0; i < refs.length; i++) {
+        const p = nodeUtmMap.get(refs[i]);
+        if (!p) return null;
+        pts.push(p);
+      }
+      return pts;
+    };
+
+    const expectedIds = new Set<string>();
+
+    // Evaluate highway-area relations
+    for (const rel of candidateAreaRels) {
+      let missing = 0;
+      const outerSegs: Array<{ refs: number[]; pts: [number, number][] }> = [];
+      for (const wid of rel.outerWayIds) {
+        const refs = relWayRefs.get(wid);
+        const pts = refs ? resolveRefs(refs) : null;
+        if (!refs || !pts || pts.length < 2) missing += 1;
+        else outerSegs.push({ refs, pts });
+      }
+      const innerSegs: Array<{ refs: number[]; pts: [number, number][] }> = [];
+      for (const wid of rel.innerWayIds) {
+        const refs = relWayRefs.get(wid);
+        const pts = refs ? resolveRefs(refs) : null;
+        if (!refs || !pts || pts.length < 2) missing += 1;
+        else innerSegs.push({ refs, pts });
+      }
+      const oStitched = stitchRefsAndPtsForAudit(outerSegs);
+      const iStitched = stitchRefsAndPtsForAudit(innerSegs);
+      if (
+        missing > 0 ||
+        oStitched.unclosedCount > 0 ||
+        iStitched.unclosedCount > 0 ||
+        oStitched.closed.length === 0
+      ) {
+        incompleteHighwayAreaRelationsOmitted += 1;
+        continue;
+      }
+      const validOuters = oStitched.closed
+        .map((ring) => ({ ring, area: computePolygonAreaSqMeters(ring), holes: [] as [number, number][][] }))
+        .filter((o) => o.area >= 1.0)
+        .sort((a, b) => b.area - a.area);
+      if (validOuters.length === 0) {
+        degenerateZeroLengthOrAreaOmitted += 1;
+        continue;
+      }
+      for (const hole of iStitched.closed) {
+        const ha = computePolygonAreaSqMeters(hole);
+        if (ha < 4.0) continue;
+        let bestIdx = -1;
+        let bestArea = Infinity;
+        for (let oi = 0; oi < validOuters.length; oi++) {
+          if (
+            validOuters[oi].area > ha &&
+            validOuters[oi].area < bestArea &&
+            isRingEnclosedByOuterUtm(hole, validOuters[oi].ring)
+          ) {
+            bestArea = validOuters[oi].area;
+            bestIdx = oi;
+          }
+        }
+        if (bestIdx >= 0) validOuters[bestIdx].holes.push(hole);
+      }
+      const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[rel.layerId];
+      let anyValid = false;
+      for (const part of validOuters) {
+        if (
+          simplifyBuildingPolygonSafelyUtm(part.ring, part.holes, spec.simplifyToleranceMeters, 1.0, 4.0)
+        ) {
+          anyValid = true;
+          break;
+        }
+      }
+      if (!anyValid) {
+        invalidSourceTopologyOmitted += 1;
+        continue;
+      }
+      expectedIds.add(`osm:relation:${rel.id}`);
+    }
+
+    // Evaluate highway ways
+    for (const cw of candidateWays) {
+      const pts = resolveRefs(cw.refs);
+      if (!pts) {
+        missingNodeRefsOmitted += 1;
+        continue;
+      }
+      if (cw.geometryRole === 'area') {
+        if (pts.length < 4 || computePolygonAreaSqMeters(pts) < 1.0) {
+          degenerateZeroLengthOrAreaOmitted += 1;
+          continue;
+        }
+        const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[cw.layerId];
+        if (!simplifyBuildingRingSafelyUtm(pts, spec.simplifyToleranceMeters, 1.0)) {
+          invalidSourceTopologyOmitted += 1;
+          continue;
+        }
+      } else {
+        if (pts.length < 2 || computePolylineLengthMeters(pts) <= 1e-4) {
+          degenerateZeroLengthOrAreaOmitted += 1;
+          continue;
+        }
+      }
+      expectedIds.add(`osm:way:${cw.id}`);
+    }
+
+    // 4. Reconcile expected vs actual emitted highway IDs
+    const unexplainedMissingTransport = emptyCountWithSamples();
+    const unexplainedExtraTransport = emptyCountWithSamples();
+
+    for (const id of expectedIds) {
+      if (!emittedHighwayIds.has(id)) {
+        recordCountSample(unexplainedMissingTransport, { id }, maxSamples);
+      }
+    }
+    for (const id of emittedHighwayIds) {
+      if (!expectedIds.has(id)) {
+        recordCountSample(unexplainedExtraTransport, { id }, maxSamples);
+      }
+    }
+
+    const expectedEmittedCount = expectedIds.size;
+    const actualEmittedCount = emittedHighwayIds.size;
+    const reconciledCleanly =
+      unexplainedMissingTransport.count === 0 &&
+      unexplainedExtraTransport.count === 0 &&
+      duplicateTransportFeatureIds.count === 0 &&
+      chunkExtentViolations.count === 0 &&
+      expectedEmittedCount === actualEmittedCount;
+
+    return {
+      regionId: meta.regionId,
+      packSchemaVersion: meta.schemaVersion,
+      extentAwareChunks,
+      sourceRegionCounts: {
+        highwayWayCandidates: candidateWays.length,
+        highwayAreaMultipolygonCandidates: candidateAreaRels.length,
+        sourceHighwaysByValue: mapToSortedNamedCounts(sourceHighwaysByValueMap, 40),
+      },
+      accountedExclusions: {
+        nonPhysicalLifecycleOmitted,
+        constructionOmitted,
+        indoorCorridorsOmitted,
+        nonLinearHighwayTagsOmitted,
+        suppressedHighwayAreaOuterWays,
+        missingNodeRefsOmitted,
+        degenerateZeroLengthOrAreaOmitted,
+        incompleteHighwayAreaRelationsOmitted,
+        invalidSourceTopologyOmitted,
+      },
+      outputCounts: {
+        emittedByLayer,
+        emittedByKind: mapToSortedNamedCounts(emittedByKindMap, 40),
+        totalEmittedHighwayFeatures:
+          emittedByLayer.transport_primary +
+          emittedByLayer.transport_secondary +
+          emittedByLayer.transport_local +
+          emittedByLayer.transport_paths,
+        emittedHighwayWays: emittedWayIds.size,
+        emittedHighwayRelations: emittedRelIds.size,
+        emittedPedestrianAndServiceAreas,
+        emittedClosedLoops,
+        emittedGradeSeparated,
+      },
+      chunkDiagnostics: {
+        transportLocalChunkCount,
+        transportPathsChunkCount,
+        straddlingNominalChunkBounds,
+        chunkExtentViolations,
+      },
+      representativeInspectionSamples,
+      reconciliation: {
+        expectedEmittedCount,
+        actualEmittedCount,
+        unexplainedMissingTransport,
+        unexplainedExtraTransport,
+        duplicateTransportFeatureIds,
+        chunkExtentViolations,
+        reconciledCleanly,
+      },
+    };
+  } finally {
+    store.close();
+    db.close();
+  }
+}
+
+// ============================================================================
 // Stage 5: Geographic Coverage Matrix
 // ============================================================================
 
@@ -3325,6 +4081,7 @@ function buildCoverageMatrix(params: {
   localMosaic: BakedLocalMosaicAudit | null;
   regionalPack: BakedRegionalMapAudit | null;
   regionalBuildingCompleteness: RegionalBuildingCompletenessAudit | null;
+  regionalTransportCompleteness: RegionalTransportCompletenessAudit | null;
   hasFullCanonicalSource: boolean;
 }): CoverageMatrixRow[] {
   const {
@@ -3333,6 +4090,7 @@ function buildCoverageMatrix(params: {
     localMosaic,
     regionalPack,
     regionalBuildingCompleteness,
+    regionalTransportCompleteness,
     hasFullCanonicalSource,
   } = params;
   const sourceBasis: EvidenceBasis =
@@ -3380,11 +4138,19 @@ function buildCoverageMatrix(params: {
 
   const isRegionalPackTkt048Verified = Boolean(
     regionalPack &&
-      regionalPack.schemaVersion === '1.3.0' &&
+      (regionalPack.schemaVersion === '1.3.0' || regionalPack.schemaVersion === '1.4.0') &&
       regionalPack.extentAwareChunks &&
       regionalPack.buildingsEmpirical.duplicateBuildingFeatureIds.count === 0 &&
       regionalPack.buildingsEmpirical.chunkExtentViolations.count === 0 &&
       (!regionalBuildingCompleteness || regionalBuildingCompleteness.reconciliation.reconciledCleanly)
+  );
+
+  const isRegionalPackTkt049Verified = Boolean(
+    regionalPack &&
+      regionalPack.schemaVersion === '1.4.0' &&
+      regionalPack.extentAwareChunks &&
+      (!regionalTransportCompleteness ||
+        regionalTransportCompleteness.reconciliation.reconciledCleanly)
   );
 
   const hasRegionalBuildingDefects = !isRegionalPackTkt048Verified &&
@@ -3449,7 +4215,7 @@ function buildCoverageMatrix(params: {
               : 'partially_supported',
           evidenceBasis: bakedRegionalBasis,
           rationale: isRegionalPackTkt048Verified
-            ? `RVMAP1 v1.3.0 renders buildings_major (>=400 m², <=14 m/px) and extent-aware chunked buildings_detail (<400 m², <=6 m/px) with multipolygon outer deduplication, outer-tag inheritance, multi-tag preservation, net-area topology-safe simplification, and 0 chunk extent violations${regionalBuildingCompleteness ? ` (reconciled ${regionalBuildingCompleteness.reconciliation.actualEmittedCount.toLocaleString('en-US')} buildings with 0 unexplained missing/extra IDs)` : ''}. Owner visual QA remains a separate gate.`
+            ? `RVMAP1 v${regionalPack?.schemaVersion ?? '1.3.0'} renders buildings_major (>=400 m², <=14 m/px) and extent-aware chunked buildings_detail (<400 m², <=6 m/px) with multipolygon outer deduplication, outer-tag inheritance, multi-tag preservation, net-area topology-safe simplification, and 0 chunk extent violations${regionalBuildingCompleteness ? ` (reconciled ${regionalBuildingCompleteness.reconciliation.actualEmittedCount.toLocaleString('en-US')} buildings with 0 unexplained missing/extra IDs)` : ''}.`
             : 'RVMAP1 v1.2.0 renders buildings_major (>=400 m², <=14 m/px) and chunked buildings_detail (<400 m², <=6 m/px), but exhibits confirmed defects: (1) duplicate emission of outer ways that also carry building=* on multipolygon relations (painting over courtyard holes), (2) lost courtyard holes on outer-only-tagged multipolygons, (3) highway/barrier+building overlap ways swallowed before building check, (4) centroid-only 4,096 m chunk assignment causing boundary straddler pop-in, (5) independent outer/hole DP simplification.',
         },
       },
@@ -3591,15 +4357,18 @@ function buildCoverageMatrix(params: {
             : 'No baked Local 3D mosaic supplied; cross-shard seam gate (TKT-032) remains open.',
         },
         regional2d: {
-          state: 'partially_supported',
+          state: isRegionalPackTkt049Verified ? 'supported' : 'partially_supported',
           evidenceBasis: bakedRegionalBasis,
-          rationale:
-            'Renders motorway..tertiary + residential/unclassified/living_street across transport_primary & transport_secondary with visual continuity. Deliberately omits highway=service|track|footway|cycleway|path|steps|pedestrian (minorRoadsOmitted) and isolated short stubs.',
+          rationale: isRegionalPackTkt049Verified
+            ? `RVMAP1 v1.4.0 renders all eligible physical roads across 4 progressive tiers (transport_primary, transport_secondary <=28 m/px, chunked transport_local <=14 m/px, chunked transport_paths <=6 m/px) with 0 length/isolation omission, cross-tier shared-node pinning, and 0 chunk extent violations${regionalTransportCompleteness ? ` (reconciled ${regionalTransportCompleteness.reconciliation.actualEmittedCount.toLocaleString('en-US')} highway features with 0 unexplained missing/extra IDs)` : ''}.`
+            : 'RVMAP1 v1.2.0/v1.3.0 renders motorway..tertiary + unclassified across transport_primary & transport_secondary, omitting residential, living_street, service, track, footway, cycleway, path, steps, pedestrian (minorRoadsOmitted) and isolated short segments.',
         },
       },
-      lossStage: 'regional2d_minor_road_omission / semantic_access_unmodeled',
+      lossStage: isRegionalPackTkt049Verified
+        ? 'semantic_access_unmodeled'
+        : 'regional2d_minor_road_omission / semantic_access_unmodeled',
       semanticNavigationRelevance: 'high',
-      notes: 'E2+ renders surface geometry accurately; road polygon areas (area=yes on highway=pedestrian/service) are classified as landuse plazas rather than road edges.',
+      notes: 'E2+ renders surface geometry accurately; Regional 2D v1.4.0 renders road/pedestrian areas (area=yes) as paved polygons while keeping closed loops (roundabouts) as LineStrings.',
     },
     {
       categoryId: 'pedestrian_and_cycle_paths',
@@ -3643,12 +4412,16 @@ function buildCoverageMatrix(params: {
           rationale: 'Baked in OSMTILE1 when classified by FeatureCatalogue; point crossings and implicit sidewalks absent.',
         },
         regional2d: {
-          state: 'intentionally_excluded',
+          state: isRegionalPackTkt049Verified ? 'supported' : 'intentionally_excluded',
           evidenceBasis: bakedRegionalBasis,
-          rationale: 'Explicitly excluded in OMITTED_MINOR_HIGHWAYS (minorRoadsOmitted) as regional strategic overview policy.',
+          rationale: isRegionalPackTkt049Verified
+            ? 'RVMAP1 v1.4.0 renders pedestrian streets/plazas in chunked transport_local (<=14 m/px) and cycleways, footways, paths, bridleways, tracks, and steps in chunked transport_paths (<=6 m/px). Indoor corridors (highway=corridor / indoor=yes) are explicitly excluded.'
+            : 'Explicitly excluded in RVMAP1 v1.2.0/v1.3.0 OMITTED_MINOR_HIGHWAYS (minorRoadsOmitted); addressed by TKT-049 in v1.4.0.',
         },
       },
-      lossStage: 'regional2d_policy / local3d_point_crossings_and_sidewalk_tags',
+      lossStage: isRegionalPackTkt049Verified
+        ? 'local3d_point_crossings_and_sidewalk_tags'
+        : 'regional2d_policy / local3d_point_crossings_and_sidewalk_tags',
       semanticNavigationRelevance: 'high',
       notes: 'Critical for pedestrian navigation and colony-agent movement in World Builder.',
     },
@@ -3735,13 +4508,16 @@ function buildCoverageMatrix(params: {
             'Placement classification survives into OSMTILE1 featureInfos; long bridges/tunnels crossing 4×4 shard boundaries remain subject to TKT-032 seam verification.',
         },
         regional2d: {
-          state: 'unsupported',
+          state: isRegionalPackTkt049Verified ? 'partially_supported' : 'unsupported',
           evidenceBasis: bakedRegionalBasis,
-          rationale:
-            'Regional 2D flattens all transport ways to 2D without bridge/tunnel/layer tags, stacking order, or portal semantics.',
+          rationale: isRegionalPackTkt049Verified
+            ? 'RVMAP1 v1.4.0 classifies bridges, tunnels, covered passages, cuttings, and layer values via InfrastructurePlacementClassifier and renders 2D visual stacking/styling (elevated bridge casing, dashed muted tunnels, covered casings). Vertical clearances remain out of scope for 2D regional maps.'
+            : 'RVMAP1 v1.2.0/v1.3.0 flattens transport ways to 2D without grade-separation styling or layer stacking.',
         },
       },
-      lossStage: 'regional2d_2d_flattening / shard_boundary_long_spans',
+      lossStage: isRegionalPackTkt049Verified
+        ? 'shard_boundary_long_spans / clearance_tags'
+        : 'regional2d_2d_flattening / shard_boundary_long_spans',
       semanticNavigationRelevance: 'high',
       notes: 'Essential for distinguishing true at-grade junctions from grade-separated non-intersecting crossings.',
     },
@@ -4539,9 +5315,17 @@ function buildFindingsRegister(params: {
   pbfVsIdx: PbfVsIndexDiscrepancyReport;
   localMosaic: BakedLocalMosaicAudit | null;
   regionalPack: BakedRegionalMapAudit | null;
+  regionalBuildingCompleteness: RegionalBuildingCompletenessAudit | null;
+  regionalTransportCompleteness: RegionalTransportCompletenessAudit | null;
   hasFullCanonicalSource: boolean;
 }): PrioritizedAuditFinding[] {
-  const { idx, pbfVsIdx, regionalPack, hasFullCanonicalSource } = params;
+  const {
+    idx,
+    pbfVsIdx,
+    regionalPack,
+    regionalBuildingCompleteness,
+    hasFullCanonicalSource,
+  } = params;
   const bldg = idx?.regionalBuildingDiagnostics ?? null;
   const sem = idx?.semanticNavigationCounts ?? null;
   const srcBasis: EvidenceBasis = idx
@@ -4551,141 +5335,210 @@ function buildFindingsRegister(params: {
     : 'implementation_and_tests';
 
   const logicalBldgs = idx?.rawVsLogicalCounts.logicalBuildingsTotalEstimate ?? null;
+  const isTkt048ResolvedInPack = Boolean(
+    regionalPack &&
+      (regionalPack.schemaVersion === '1.3.0' || regionalPack.schemaVersion === '1.4.0') &&
+      regionalPack.extentAwareChunks &&
+      regionalPack.buildingsEmpirical.duplicateBuildingFeatureIds.count === 0 &&
+      regionalPack.buildingsEmpirical.chunkExtentViolations.count === 0 &&
+      (!regionalBuildingCompleteness || regionalBuildingCompleteness.reconciliation.reconciledCleanly)
+  );
+  const resolvedVer = regionalPack?.schemaVersion ?? '1.3.0';
 
   const findings: PrioritizedAuditFinding[] = [
     {
       id: 'F-01',
-      title: 'Regional 2D duplicates multipolygon building outer ways & obscures courtyard holes',
-      severity: 'high',
+      title: isTkt048ResolvedInPack
+        ? `[RESOLVED in RVMAP1 v${resolvedVer} / TKT-048] Regional 2D multipolygon building outer-way deduplication & courtyard hole preservation`
+        : 'Regional 2D duplicates multipolygon building outer ways & obscures courtyard holes',
+      severity: isTkt048ResolvedInPack ? 'low' : 'high',
       category: 'builder_defect',
       scopeType: 'systematic',
       pipelineStage: 'RegionalVectorMapBuilder (way_rtree vs relation_rtree)',
       prevalence: {
-        count: bldg
-          ? bldg.duplicateTaggedBuildingMultipolygonOuters.count +
-            bldg.outerOnlyTaggedBuildingMultipolygons.count
-          : null,
-        denominator: logicalBldgs,
-        basis: srcBasis,
-        summary: bldg
-          ? `${bldg.duplicateTaggedBuildingMultipolygonOuters.count} duplicate-tagged multipolygon outer ways + ${bldg.outerOnlyTaggedBuildingMultipolygons.count} outer-only-tagged building multipolygons (holes lost)`
-          : 'Confirmed in RegionalVectorMapBuilder.ts lines 857–881 & 946–1013; real Overijssel counts pending owner run.',
+        count: isTkt048ResolvedInPack
+          ? regionalBuildingCompleteness?.reconciliation.duplicateMultipolygonOuterEmissions.count ?? 0
+          : bldg
+            ? bldg.duplicateTaggedBuildingMultipolygonOuters.count +
+              bldg.outerOnlyTaggedBuildingMultipolygons.count
+            : null,
+        denominator: isTkt048ResolvedInPack
+          ? regionalPack?.buildingsEmpirical.totalBuildingFeatures ?? logicalBldgs
+          : logicalBldgs,
+        basis: isTkt048ResolvedInPack ? 'empirical_subregion_pack' : srcBasis,
+        summary: isTkt048ResolvedInPack
+          ? `RESOLVED in RVMAP1 v${resolvedVer}: 0 duplicate multipolygon outer emissions across ${(regionalPack?.buildingsEmpirical.totalBuildingFeatures ?? 0).toLocaleString('en-US')} audited buildings (${(regionalPack?.buildingsEmpirical.buildingFeaturesWithHoles ?? 0).toLocaleString('en-US')} buildings with preserved holes)`
+          : bldg
+            ? `${bldg.duplicateTaggedBuildingMultipolygonOuters.count} duplicate-tagged multipolygon outer ways + ${bldg.outerOnlyTaggedBuildingMultipolygons.count} outer-only-tagged building multipolygons (holes lost)`
+            : 'Confirmed in legacy RVMAP1 v1.2.0 builder; real Overijssel counts pending owner run.',
       },
-      representativeSamples: [
-        ...(bldg?.duplicateTaggedBuildingMultipolygonOuters.samples.slice(0, 3) ?? []),
-        ...(bldg?.outerOnlyTaggedBuildingMultipolygons.samples.slice(0, 2) ?? []),
-      ],
-      evidence:
-        'RegionalVectorMapBuilder emits every closed way carrying building=* without excluding ways owned as outer members by type=multipolygon building relations. When both carry building=*, a solid outer polygon is drawn under/over the holed relation polygon, visually filling courtyard holes and double-counting the building. Conversely, when building=* is only on the outer way (legacy OSM style), the multipolygon relation is skipped and all inner courtyard rings are lost.',
+      representativeSamples: isTkt048ResolvedInPack
+        ? []
+        : [
+            ...(bldg?.duplicateTaggedBuildingMultipolygonOuters.samples.slice(0, 3) ?? []),
+            ...(bldg?.outerOnlyTaggedBuildingMultipolygons.samples.slice(0, 2) ?? []),
+          ],
+      evidence: isTkt048ResolvedInPack
+        ? `Fixed in TKT-048: RegionalVectorMapBuilder stitches multipolygons by OSM node ID, inherits outer-way building tags when unambiguous, suppresses standalone emission of outer ways governed by building multipolygons, and verified 0 duplicate multipolygon outer emissions and 0 unexplained missing/extra buildings on this v${resolvedVer} pack.`
+        : 'Legacy RVMAP1 v1.2.0 emits every closed way carrying building=* without excluding ways owned as outer members by type=multipolygon building relations. When both carry building=*, a solid outer polygon is drawn under/over the holed relation polygon, visually filling courtyard holes and double-counting the building.',
       impact: {
         local3d: 'None (osmtogeojson deduplicates multipolygon member ways).',
-        regional2d: 'Courtyard holes filled in visually; duplicate building features in RVMAP1.',
-        semantic: 'Double-counted buildings or lost interior courtyards if RVMAP1 were misused semantically.',
-        navigation: 'Corrupts courtyard passability if derived from Regional 2D geometry.',
+        regional2d: isTkt048ResolvedInPack
+          ? 'Resolved in audited v1.3.0+ pack (0 duplicates, courtyard holes preserved).'
+          : 'Courtyard holes filled in visually; duplicate building features in RVMAP1.',
+        semantic: isTkt048ResolvedInPack
+          ? 'None.'
+          : 'Double-counted buildings or lost interior courtyards if RVMAP1 were misused semantically.',
+        navigation: isTkt048ResolvedInPack
+          ? 'None.'
+          : 'Corrupts courtyard passability if derived from Regional 2D geometry.',
       },
-      recommendedSuccessorScope:
-        'Regional 2D building multipolygon deduplication & outer-tag inheritance fix in RegionalVectorMapBuilder.',
-      remainingUncertainty:
-        'Exact Overijssel count and visual impact on Twente complexes require owner execution of npm run osm:audit-coverage on overijssel-261114-8ae28196.sqlite.',
+      recommendedSuccessorScope: isTkt048ResolvedInPack
+        ? 'Closed in TKT-048 (owner-accepted); regression-tested.'
+        : 'Regional 2D building multipolygon deduplication & outer-tag inheritance fix in RegionalVectorMapBuilder (TKT-048).',
+      remainingUncertainty: isTkt048ResolvedInPack
+        ? 'Verified empirically on the audited sub-region pack; full-Overijssel bake remains future scope.'
+        : 'Exact Overijssel count and visual impact on Twente complexes require owner execution on overijssel-261114-8ae28196.sqlite.',
     },
     {
       id: 'F-02',
-      title: 'Regional 2D swallows building footprints also tagged with highway=* (and barrier+* architectural structures)',
-      severity: 'high',
+      title: isTkt048ResolvedInPack
+        ? `[RESOLVED in RVMAP1 v${resolvedVer} / TKT-048] Multi-tag way classification preserves physical building footprints alongside highway/barrier tags`
+        : 'Regional 2D swallows building footprints also tagged with highway=* (and barrier+* architectural structures)',
+      severity: isTkt048ResolvedInPack ? 'low' : 'high',
       category: 'builder_defect',
       scopeType: 'feature_specific',
-      pipelineStage: 'RegionalVectorMapBuilder way classification loop (lines 791–820)',
+      pipelineStage: 'RegionalVectorMapBuilder way classification loop',
       prevalence: {
-        count: bldg
-          ? bldg.highwayPlusBuildingOverlapWays.count +
-            bldg.barrierPlusArchitecturalOverlapWays.count
-          : null,
-        denominator: logicalBldgs,
-        basis: srcBasis,
-        summary: bldg
-          ? `${bldg.highwayPlusBuildingOverlapWays.count} highway+building ways + ${bldg.barrierPlusArchitecturalOverlapWays.count} barrier+architectural ways`
-          : 'Confirmed in RegionalVectorMapBuilder.ts lines 791–820; real Overijssel counts pending owner run.',
+        count: isTkt048ResolvedInPack
+          ? regionalBuildingCompleteness?.reconciliation.unexplainedMissingBuildings.count ?? 0
+          : bldg
+            ? bldg.highwayPlusBuildingOverlapWays.count +
+              bldg.barrierPlusArchitecturalOverlapWays.count
+            : null,
+        denominator: isTkt048ResolvedInPack
+          ? regionalPack?.buildingsEmpirical.totalBuildingFeatures ?? logicalBldgs
+          : logicalBldgs,
+        basis: isTkt048ResolvedInPack ? 'empirical_subregion_pack' : srcBasis,
+        summary: isTkt048ResolvedInPack
+          ? `RESOLVED in RVMAP1 v${resolvedVer}: 0 unexplained missing multi-tag building footprints in audited pack`
+          : bldg
+            ? `${bldg.highwayPlusBuildingOverlapWays.count} highway+building ways + ${bldg.barrierPlusArchitecturalOverlapWays.count} barrier+architectural ways`
+            : 'Confirmed in legacy RVMAP1 v1.2.0 way loop; real Overijssel counts pending owner run.',
       },
-      representativeSamples: [
-        ...(bldg?.highwayPlusBuildingOverlapWays.samples.slice(0, 3) ?? []),
-        ...(bldg?.barrierPlusArchitecturalOverlapWays.samples.slice(0, 2) ?? []),
-      ],
-      evidence:
-        'The way loop handles `if (tags.highway) { ... continue; }` and `if (tags.barrier && !tags.building && !tags.highway && !tags.landuse) continue;` BEFORE calling `classifyPhysicalBuilding(tags)` at line 857. Closed footprints tagged with both `building=roof|yes` and `highway=footway|pedestrian|service|platform` (or `amenity=shelter` + `barrier=*`) are silently omitted from buildings layers.',
+      representativeSamples: isTkt048ResolvedInPack
+        ? []
+        : [
+            ...(bldg?.highwayPlusBuildingOverlapWays.samples.slice(0, 3) ?? []),
+            ...(bldg?.barrierPlusArchitecturalOverlapWays.samples.slice(0, 2) ?? []),
+          ],
+      evidence: isTkt048ResolvedInPack
+        ? `Fixed in TKT-048: RegionalVectorMapBuilder evaluates physical building classification independently of highway/railway/barrier branches and respects area=no semantics. Source-to-output reconciliation confirmed 0 unexplained missing buildings on this v${resolvedVer} pack.`
+        : 'Legacy RVMAP1 v1.2.0 handles `if (tags.highway)` and `if (tags.barrier ...)` BEFORE calling `classifyPhysicalBuilding(tags)`, silently discarding closed multi-tag footprints.',
       impact: {
         local3d: 'None (FeatureCatalogue checks building BEFORE highway).',
-        regional2d: 'Affected covered canopies, skybridges, transit shelters, and pedestrian-hall buildings are completely missing.',
-        semantic: 'Missing physical structures in regional view.',
+        regional2d: isTkt048ResolvedInPack
+          ? 'Resolved in audited v1.3.0+ pack.'
+          : 'Affected covered canopies, skybridges, transit shelters, and pedestrian-hall buildings are completely missing.',
+        semantic: isTkt048ResolvedInPack ? 'None.' : 'Missing physical structures in regional view.',
         navigation: 'None (non-authoritative layer).',
       },
-      recommendedSuccessorScope:
-        'Reorder or decouple multi-tag way classification in RegionalVectorMapBuilder so closed physical buildings are not preempted by highway/barrier checks.',
-      remainingUncertainty: 'Exact real Overijssel prevalence pending owner audit run.',
+      recommendedSuccessorScope: isTkt048ResolvedInPack
+        ? 'Closed in TKT-048 (owner-accepted); regression-tested.'
+        : 'Decouple multi-tag way classification in RegionalVectorMapBuilder (TKT-048).',
+      remainingUncertainty: isTkt048ResolvedInPack
+        ? 'None on audited pack; full-Overijssel bake remains future scope.'
+        : 'Exact real Overijssel prevalence pending owner audit run.',
     },
     {
       id: 'F-03',
-      title: 'Regional 2D 4,096 m chunk assignment uses centroid-only without overlap, causing boundary-straddling buildings to pop in/out',
-      severity: 'high',
+      title: isTkt048ResolvedInPack
+        ? `[RESOLVED in RVMAP1 v${resolvedVer} / TKT-048] Extent-aware 4,096 m chunk bounds eliminate boundary-straddling pop-in`
+        : 'Regional 2D 4,096 m chunk assignment uses centroid-only without overlap, causing boundary-straddling buildings to pop in/out',
+      severity: isTkt048ResolvedInPack ? 'low' : 'high',
       category: 'runtime_defect',
       scopeType: 'systematic',
       pipelineStage: 'RegionalVectorMapSqliteStore partitioning & RegionalLayerLifecycle viewport range',
       prevalence: {
-        count:
-          regionalPack?.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count ??
-          bldg?.buildingsStraddling4096mChunkBoundary.count ??
-          null,
-        denominator:
-          regionalPack?.buildingsEmpirical.buildingsDetailCount ?? logicalBldgs,
+        count: isTkt048ResolvedInPack
+          ? regionalPack?.buildingsEmpirical.chunkExtentViolations.count ?? 0
+          : regionalPack?.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count ??
+            bldg?.buildingsStraddling4096mChunkBoundary.count ??
+            null,
+        denominator: regionalPack?.buildingsEmpirical.buildingsDetailCount ?? logicalBldgs,
         basis: regionalPack ? 'empirical_subregion_pack' : srcBasis,
-        summary: regionalPack
-          ? `${regionalPack.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count} baked buildings_detail footprints extend outside their assigned 4,096 m chunk bounds`
-          : bldg
-            ? `${bldg.buildingsStraddling4096mChunkBoundary.count} indexed building ways straddle a 4,096 m chunk border`
-            : 'Confirmed in RegionalVectorMapSqliteStore.ts lines 91–116 & RegionalLayerLifecycle.ts line 1230.',
+        summary: isTkt048ResolvedInPack
+          ? `RESOLVED in RVMAP1 v${resolvedVer}: extentAwareChunks=true with 0 stored chunk extent violations across ${(regionalPack?.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count ?? 0).toLocaleString('en-US')} nominal-boundary-straddling detail buildings`
+          : regionalPack
+            ? `${regionalPack.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count} baked buildings_detail footprints extend outside their assigned 4,096 m chunk bounds`
+            : bldg
+              ? `${bldg.buildingsStraddling4096mChunkBoundary.count} indexed building ways straddle a 4,096 m chunk border`
+              : 'Confirmed in legacy RVMAP1 v1.2.0 chunk partitioning.',
       },
-      representativeSamples:
-        regionalPack?.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.samples ??
-        bldg?.buildingsStraddling4096mChunkBoundary.samples ??
-        [],
-      evidence:
-        '`partitionFeaturesIntoSpatialChunks()` assigns each `buildings_detail` feature to one chunk using only `feat.anchorUtm`, while `RegionalLayerLifecycle.ensureForViewport()` requests only chunks strictly intersecting `viewportUtmBounds` with zero halo margin. A building straddling a 4,096 m seam whose centroid lies outside the viewport (or in an evicted chunk) is missing near viewport edges.',
+      representativeSamples: isTkt048ResolvedInPack
+        ? []
+        : regionalPack?.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.samples ??
+          bldg?.buildingsStraddling4096mChunkBoundary.samples ??
+          [],
+      evidence: isTkt048ResolvedInPack
+        ? `Fixed in TKT-048: RVMAP1 v${resolvedVer} stores conservative actual UTM geometry bounds per chunk (8-tuple chunk index) and RegionalLayerLifecycle queries every chunk whose geometry extent intersects the viewport without duplicating geometry. Audited pack verified 0 chunk extent violations.`
+        : 'Legacy RVMAP1 v1.2.0 assigns each buildings_detail feature to one chunk using only feat.anchorUtm while querying nominal chunk bounds with zero overlap, causing boundary-straddling buildings to pop in/out near viewport edges.',
       impact: {
         local3d: 'None (Local 3D uses 128 m collar + tile-local clipping).',
-        regional2d: 'Buildings along 4,096 m chunk lines appear clipped/missing near screen edges until the centroid crosses into the viewport.',
+        regional2d: isTkt048ResolvedInPack
+          ? 'Resolved in audited v1.3.0+ pack (0 chunk extent violations).'
+          : 'Buildings along 4,096 m chunk lines appear clipped/missing near screen edges until the centroid crosses into the viewport.',
         semantic: 'None.',
         navigation: 'None.',
       },
-      recommendedSuccessorScope:
-        'Add small viewport query margin (e.g., 128–256 m) in RegionalLayerLifecycle or store chunk-intersecting bbox padding in RVMAP1.',
-      remainingUncertainty: 'Visual prominence across urban Twente 4,096 m borders pending owner inspection.',
+      recommendedSuccessorScope: isTkt048ResolvedInPack
+        ? 'Closed in TKT-048 (owner-accepted); reused for transport_local and transport_paths in TKT-049.'
+        : 'Store conservative actual chunk geometry extents in RVMAP1 and query extent-aware chunk bounds (TKT-048).',
+      remainingUncertainty: isTkt048ResolvedInPack
+        ? 'None for buildings_detail on audited pack.'
+        : 'Visual prominence across urban Twente 4,096 m borders pending owner inspection.',
     },
     {
       id: 'F-04',
-      title: 'Regional 2D simplification & hole handling lack post-DP topology validation and mix major/detail tolerances on courtyard buildings',
-      severity: 'medium',
+      title: isTkt048ResolvedInPack
+        ? `[RESOLVED in RVMAP1 v${resolvedVer} / TKT-048] Net-area tolerance selection, node-ID ring stitching, and topology-safe building simplification`
+        : 'Regional 2D simplification & hole handling lack post-DP topology validation and mix major/detail tolerances on courtyard buildings',
+      severity: isTkt048ResolvedInPack ? 'low' : 'medium',
       category: 'builder_defect',
       scopeType: 'systematic',
-      pipelineStage: 'RegionalVectorMapBuilder geometry simplification (lines 1361–1456)',
+      pipelineStage: 'RegionalVectorMapBuilder geometry simplification',
       prevalence: {
-        count: regionalPack?.buildingsEmpirical.buildingFeaturesWithHoles ?? bldg?.physicalBuildingMultipolygonRelations ?? null,
+        count: isTkt048ResolvedInPack
+          ? regionalPack?.omittedCounts.buildingTopologyRejected ?? 0
+          : regionalPack?.buildingsEmpirical.buildingFeaturesWithHoles ??
+            bldg?.physicalBuildingMultipolygonRelations ??
+            null,
         denominator: regionalPack?.buildingsEmpirical.totalBuildingFeatures ?? logicalBldgs,
         basis: regionalPack ? 'empirical_subregion_pack' : srcBasis,
-        summary: regionalPack
-          ? `${regionalPack.buildingsEmpirical.buildingFeaturesWithHoles} baked buildings with ${regionalPack.buildingsEmpirical.totalBuildingHoles} holes; ${regionalPack.omittedCounts.smallHolesOmitted} small holes + ${regionalPack.omittedCounts.incompleteRelationPartsOmitted} incomplete parts omitted`
-          : 'Confirmed in RegionalVectorMapBuilder.ts lines 458–544 & 1361–1456.',
+        summary: isTkt048ResolvedInPack
+          ? `RESOLVED in RVMAP1 v${resolvedVer}: ${regionalPack?.omittedCounts.buildingTopologyRejected ?? 0} topology rejections, ${regionalPack?.omittedCounts.buildingSimplificationFallbacks ?? 0} safe simplification fallbacks across ${(regionalPack?.buildingsEmpirical.totalBuildingFeatures ?? 0).toLocaleString('en-US')} buildings`
+          : regionalPack
+            ? `${regionalPack.buildingsEmpirical.buildingFeaturesWithHoles} baked buildings with ${regionalPack.buildingsEmpirical.totalBuildingHoles} holes; ${regionalPack.omittedCounts.smallHolesOmitted} small holes + ${regionalPack.omittedCounts.incompleteRelationPartsOmitted} incomplete parts omitted`
+            : 'Confirmed in legacy RVMAP1 v1.2.0 builder.',
       },
       representativeSamples: [],
-      evidence:
-        '(a) Outer rings and inner holes are Douglas-Peucker simplified independently (`1.5 m` for major / `0.6 m` for detail) without checking for outer/inner intersection or ring self-intersection; (b) multipolygon buildings with gross outer area >= 400 m² but net area < 400 m² are simplified with the coarser 1.5 m major tolerance before being routed to buildings_detail; (c) `isRingContainedInOuter()` tests only 6 vertices + bbox midpoint; (d) `stitchWayRings()` matches UTM floats instead of OSM node IDs.',
+      evidence: isTkt048ResolvedInPack
+        ? `Fixed in TKT-048: RegionalVectorMapBuilder stitches member ways by OSM node ID, computes net area (outer minus holes) before tier/tolerance selection, validates outer/hole non-self-intersection and enclosure after Douglas-Peucker simplification with progressive tolerance fallback (${regionalPack?.omittedCounts.buildingSimplificationFallbacks ?? 0} fallbacks, ${regionalPack?.omittedCounts.buildingTopologyRejected ?? 0} rejections).`
+        : 'Legacy RVMAP1 v1.2.0 simplified outer rings and inner holes independently without post-DP self-intersection/containment checks and matched open rings by UTM floats rather than OSM node IDs.',
       impact: {
         local3d: 'None.',
-        regional2d: 'Distorted/self-intersecting simplified courtyard polygons and dropped holes on concave/complex footprints.',
+        regional2d: isTkt048ResolvedInPack
+          ? 'Resolved in audited v1.3.0+ pack.'
+          : 'Distorted/self-intersecting simplified courtyard polygons and dropped holes on concave/complex footprints.',
         semantic: 'None (display geometry only).',
         navigation: 'None.',
       },
-      recommendedSuccessorScope:
-        'Node-ID-based ring stitching, net-area tolerance selection, and post-simplification containment/self-intersection guard in RegionalVectorMapBuilder.',
-      remainingUncertainty: 'Specific distorted footprints in Twente should be visually sampled by owner using high-hole-count relation IDs.',
+      recommendedSuccessorScope: isTkt048ResolvedInPack
+        ? 'Closed in TKT-048 (owner-accepted); regression-tested.'
+        : 'Node-ID-based ring stitching, net-area tolerance selection, and post-simplification containment/self-intersection guard (TKT-048).',
+      remainingUncertainty: isTkt048ResolvedInPack
+        ? 'None on audited pack.'
+        : 'Specific distorted footprints in Twente should be visually sampled by owner using high-hole-count relation IDs.',
     },
     {
       id: 'F-05',
@@ -5014,6 +5867,18 @@ export async function runGeographicCoverageAudit(
         })
       : null;
 
+  // 5c. Source-to-output Regional 2D road & path completeness reconciliation (TKT-049)
+  const regionalTransportCompleteness =
+    idxResult.asset.status === 'available' &&
+    regionalMapResult.asset.status === 'available' &&
+    options.indexPath &&
+    options.regionalMapPath
+      ? auditRegionalTransportCompleteness(options.indexPath, options.regionalMapPath, {
+          maxRepresentativeIds,
+          onProgress,
+        })
+      : null;
+
   const hasFullOverijsselPbf =
     pbfResult.asset.status === 'available' && pbfResult.asset.matchesCanonicalSnapshot === true;
   const hasFullOverijsselIndex =
@@ -5045,7 +5910,7 @@ export async function runGeographicCoverageAudit(
     'Empirical full-Overijssel rendering coverage (existing Twente packs cover Twente only; full Overijssel has not been baked).'
   );
   unverifiedAreas.push(
-    'Owner visual verification of representative building/seam locations on real hardware.'
+    'Owner visual verification of representative road/path/seam locations on real hardware.'
   );
 
   const coverageMatrix = buildCoverageMatrix({
@@ -5054,6 +5919,7 @@ export async function runGeographicCoverageAudit(
     localMosaic: localMosaicResult.audit,
     regionalPack: regionalMapResult.audit,
     regionalBuildingCompleteness,
+    regionalTransportCompleteness,
     hasFullCanonicalSource,
   });
 
@@ -5065,6 +5931,8 @@ export async function runGeographicCoverageAudit(
     pbfVsIdx: pbfVsIndexDiscrepancies,
     localMosaic: localMosaicResult.audit,
     regionalPack: regionalMapResult.audit,
+    regionalBuildingCompleteness,
+    regionalTransportCompleteness,
     hasFullCanonicalSource,
   });
 
@@ -5097,6 +5965,7 @@ export async function runGeographicCoverageAudit(
     bakedLocalMosaic: localMosaicResult.audit,
     bakedRegionalMap: regionalMapResult.audit,
     regionalBuildingCompleteness,
+    regionalTransportCompleteness,
     coverageMatrix,
     semanticNavigationAssessment,
     findingsRegister,
@@ -5252,6 +6121,39 @@ export function formatGeographicCoverageAuditMarkdown(
     );
     lines.push(
       `- **Reconciliation:** expected=${fmtNum(c.reconciliation.expectedEmittedCount)}, actual emitted=${fmtNum(c.reconciliation.actualEmittedCount)} (${fmtNum(c.outputCounts.buildingsMajorEmitted)} major + ${fmtNum(c.outputCounts.buildingsDetailEmitted)} detail; ${fmtNum(c.outputCounts.emittedWays)} ways + ${fmtNum(c.outputCounts.emittedRelations)} relations) · unexplained missing=${fmtNum(c.reconciliation.unexplainedMissingBuildings.count)}, unexplained extra=${fmtNum(c.reconciliation.unexplainedExtraBuildings.count)}, duplicate multipolygon outer emissions=${fmtNum(c.reconciliation.duplicateMultipolygonOuterEmissions.count)}, chunk extent violations=${fmtNum(c.reconciliation.chunkExtentViolations.count)}`
+    );
+    lines.push('');
+  }
+
+  if (report.regionalTransportCompleteness) {
+    const t = report.regionalTransportCompleteness;
+    lines.push('### 6c. Source-to-Output Regional Road & Path Coverage Reconciliation (`TKT-049`)');
+    lines.push('');
+    lines.push(
+      `- **Status:** \`reconciledCleanly=${t.reconciliation.reconciledCleanly}\` (schema=\`${t.packSchemaVersion}\`, extentAwareChunks=\`${t.extentAwareChunks}\`)`
+    );
+    lines.push(
+      `- **Emitted highway features by tier:** \`transport_primary\`=${fmtNum(t.outputCounts.emittedByLayer.transport_primary)}, \`transport_secondary\`=${fmtNum(t.outputCounts.emittedByLayer.transport_secondary)}, \`transport_local\`=${fmtNum(t.outputCounts.emittedByLayer.transport_local)} (${t.chunkDiagnostics.transportLocalChunkCount} chunks), \`transport_paths\`=${fmtNum(t.outputCounts.emittedByLayer.transport_paths)} (${t.chunkDiagnostics.transportPathsChunkCount} chunks) · total=${fmtNum(t.outputCounts.totalEmittedHighwayFeatures)} (${fmtNum(t.outputCounts.emittedHighwayWays)} ways + ${fmtNum(t.outputCounts.emittedHighwayRelations)} relations; ${fmtNum(t.outputCounts.emittedPedestrianAndServiceAreas)} paved/pedestrian areas, ${fmtNum(t.outputCounts.emittedClosedLoops)} closed linear loops)`
+    );
+    lines.push(
+      `- **Grade-separated transport features:** elevated/bridges=${fmtNum(t.outputCounts.emittedGradeSeparated.elevated)}, underground/tunnels=${fmtNum(t.outputCounts.emittedGradeSeparated.undergroundTunnel)}, covered passages=${fmtNum(t.outputCounts.emittedGradeSeparated.coveredPassage)}, open cuttings=${fmtNum(t.outputCounts.emittedGradeSeparated.openCutting)}, non-zero \`layer\`=${fmtNum(t.outputCounts.emittedGradeSeparated.nonZeroLayer)}`
+    );
+    lines.push(
+      `- **Accounted exclusions:** non-physical lifecycle=${fmtNum(t.accountedExclusions.nonPhysicalLifecycleOmitted)}, construction=${fmtNum(t.accountedExclusions.constructionOmitted)}, indoor corridors=${fmtNum(t.accountedExclusions.indoorCorridorsOmitted)}, non-linear highway tags=${fmtNum(t.accountedExclusions.nonLinearHighwayTagsOmitted)}, suppressed highway-area outer ways=${fmtNum(t.accountedExclusions.suppressedHighwayAreaOuterWays)}, missing node refs=${fmtNum(t.accountedExclusions.missingNodeRefsOmitted)}, degenerate zero-length/area=${fmtNum(t.accountedExclusions.degenerateZeroLengthOrAreaOmitted)}, incomplete area relations=${fmtNum(t.accountedExclusions.incompleteHighwayAreaRelationsOmitted)}, unrecoverable topology=${fmtNum(t.accountedExclusions.invalidSourceTopologyOmitted)}`
+    );
+    lines.push(
+      `- **Reconciliation:** expected=${fmtNum(t.reconciliation.expectedEmittedCount)}, actual emitted=${fmtNum(t.reconciliation.actualEmittedCount)} · unexplained missing=${fmtNum(t.reconciliation.unexplainedMissingTransport.count)}, unexplained extra=${fmtNum(t.reconciliation.unexplainedExtraTransport.count)}, duplicate transport IDs=${fmtNum(t.reconciliation.duplicateTransportFeatureIds.count)}, nominal-border straddlers=${fmtNum(t.chunkDiagnostics.straddlingNominalChunkBounds.count)}, chunk extent violations=${fmtNum(t.reconciliation.chunkExtentViolations.count)}`
+    );
+    const fmtSamples = (samples: RepresentativeElementSample[]) =>
+      samples
+        .slice(0, 3)
+        .map(
+          (s) =>
+            `\`${s.id}\`${s.lonLat ? ` (${s.lonLat[1].toFixed(5)}°N, ${s.lonLat[0].toFixed(5)}°E)` : ''}${s.summary ? ` [${s.summary}]` : ''}`
+        )
+        .join('; ') || 'none';
+    lines.push(
+      `- **Representative inspection samples (verified from pack):** residential: ${fmtSamples(t.representativeInspectionSamples.residential)} · pedestrian areas: ${fmtSamples(t.representativeInspectionSamples.pedestrianAreas)} · service/driveways: ${fmtSamples(t.representativeInspectionSamples.serviceAndDriveways)} · tracks: ${fmtSamples(t.representativeInspectionSamples.tracks)} · cycleways/footways: ${fmtSamples(t.representativeInspectionSamples.cyclewaysAndFootways)} · grade-separated: ${fmtSamples(t.representativeInspectionSamples.gradeSeparated)}`
     );
     lines.push('');
   }

@@ -745,9 +745,9 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     );
 
     // 6. Empirical baked Regional 2D pack detected chunk-boundary straddler (way 5009)
-    //    AND verified v1.3.0 extent-aware chunk bounds with zero chunk-extent violations
+    //    AND verified v1.4.0 extent-aware chunk bounds with zero chunk-extent violations
     assert.ok(report1.bakedRegionalMap);
-    assert.equal(report1.bakedRegionalMap!.schemaVersion, '1.3.0');
+    assert.equal(report1.bakedRegionalMap!.schemaVersion, '1.4.0');
     assert.equal(report1.bakedRegionalMap!.extentAwareChunks, true);
     assert.equal(
       report1.bakedRegionalMap!.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count,
@@ -761,7 +761,7 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     assert.equal(
       report1.bakedRegionalMap!.buildingsEmpirical.chunkExtentViolations.count,
       0,
-      'v1.3.0 extent-aware chunk bounds must cover every feature geometry with zero violations'
+      'v1.4.0 extent-aware chunk bounds must cover every feature geometry with zero violations'
     );
 
     // 6b. Source-to-output Regional 2D building completeness reconciliation
@@ -775,6 +775,31 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     assert.equal(report1.regionalBuildingCompleteness!.reconciliation.unexplainedExtraBuildings.count, 0);
     assert.equal(report1.regionalBuildingCompleteness!.reconciliation.duplicateMultipolygonOuterEmissions.count, 0);
     assert.equal(report1.regionalBuildingCompleteness!.reconciliation.chunkExtentViolations.count, 0);
+
+    // 6c. Source-to-output Regional 2D transport completeness reconciliation (TKT-049)
+    assert.ok(report1.regionalTransportCompleteness, 'Regional transport completeness reconciliation must run when both index and RVMAP1 pack are present');
+    assert.equal(
+      report1.regionalTransportCompleteness!.reconciliation.reconciledCleanly,
+      true,
+      `Expected clean source-to-output transport reconciliation, got missing=${JSON.stringify(report1.regionalTransportCompleteness!.reconciliation.unexplainedMissingTransport.samples)}, extra=${JSON.stringify(report1.regionalTransportCompleteness!.reconciliation.unexplainedExtraTransport.samples)}`
+    );
+    assert.equal(report1.regionalTransportCompleteness!.reconciliation.unexplainedMissingTransport.count, 0);
+    assert.equal(report1.regionalTransportCompleteness!.reconciliation.unexplainedExtraTransport.count, 0);
+    assert.equal(report1.regionalTransportCompleteness!.reconciliation.duplicateTransportFeatureIds.count, 0);
+    assert.equal(report1.regionalTransportCompleteness!.reconciliation.chunkExtentViolations.count, 0);
+    const md1 = formatGeographicCoverageAuditMarkdown(report1);
+    assert.ok(
+      md1.includes('### 6c. Source-to-Output Regional Road & Path Coverage Reconciliation'),
+      'Markdown report must include Section 6c'
+    );
+
+    // 6d. Stale F-01..F-04 findings must be reconciled as RESOLVED on clean v1.3.0+/v1.4.0 packs
+    for (const fid of ['F-01', 'F-02', 'F-03', 'F-04']) {
+      const finding = report1.findingsRegister.find((f) => f.id === fid);
+      assert.ok(finding, `Expected finding ${fid} in register`);
+      assert.equal(finding.severity, 'low', `${fid} must be downgraded to low when verified resolved on v1.4.0 pack`);
+      assert.ok(finding.title.includes('[RESOLVED'), `${fid} title must explicitly mark resolved status on v1.4.0 pack`);
+    }
 
     // 7. Empirical baked Local 3D mosaic decoded sample tiles and inspected featureInfos
     assert.ok(report1.bakedLocalMosaic);

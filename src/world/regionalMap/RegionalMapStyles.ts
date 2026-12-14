@@ -144,12 +144,245 @@ export function styleBuildingFootprintFeature(
   return BUILDING_STROKED_STYLES[kind] ?? DEFAULT_BUILDING_STROKED;
 }
 
+interface BaseLinearTransportSpec {
+  color: string;
+  tunnelColor?: string;
+  width: number;
+  zIndex: number;
+  lineDash?: number[];
+  lineCap?: CanvasLineCap;
+  casingColor?: string;
+  casingWidth?: number;
+}
+
+function getLinearTransportBaseSpec(kind: string, scale: number): BaseLinearTransportSpec | null {
+  switch (kind) {
+    case 'motorway':
+      return {
+        color: '#d97706',
+        tunnelColor: 'rgba(217, 119, 6, 0.55)',
+        width: 2.4 * scale,
+        casingColor: '#78350f',
+        casingWidth: 4.2 * scale,
+        zIndex: 40,
+        lineCap: 'round',
+      };
+    case 'trunk':
+      return {
+        color: '#b45309',
+        tunnelColor: 'rgba(180, 83, 9, 0.55)',
+        width: 2.1 * scale,
+        zIndex: 36,
+        lineCap: 'round',
+      };
+    case 'primary':
+      return {
+        color: '#94a3b8',
+        tunnelColor: 'rgba(148, 163, 184, 0.52)',
+        width: 1.8 * scale,
+        zIndex: 32,
+        lineCap: 'round',
+      };
+    case 'secondary':
+      return {
+        color: '#64748b',
+        tunnelColor: 'rgba(100, 116, 139, 0.52)',
+        width: 1.35 * scale,
+        zIndex: 28,
+        lineCap: 'round',
+      };
+    case 'tertiary':
+      return {
+        color: '#526277',
+        tunnelColor: 'rgba(82, 98, 119, 0.52)',
+        width: 1.12 * scale,
+        zIndex: 24,
+        lineCap: 'round',
+      };
+    case 'busway':
+      return {
+        color: '#8f6b5c',
+        tunnelColor: 'rgba(143, 107, 92, 0.52)',
+        width: 1.05 * scale,
+        zIndex: 23,
+        lineCap: 'round',
+      };
+    case 'unclassified':
+      return {
+        color: '#465467',
+        tunnelColor: 'rgba(70, 84, 103, 0.52)',
+        width: 0.95 * scale,
+        zIndex: 21,
+        lineCap: 'round',
+      };
+    // Neighbourhood tier (`transport_local`, <= 14 m/px)
+    case 'residential':
+      return {
+        color: '#5d6b7d',
+        tunnelColor: 'rgba(93, 107, 125, 0.5)',
+        width: 1.15 * scale,
+        zIndex: 18,
+        lineCap: 'round',
+      };
+    case 'living_street':
+      return {
+        color: '#55687a',
+        tunnelColor: 'rgba(85, 104, 122, 0.5)',
+        width: 1.0 * scale,
+        zIndex: 17,
+        lineCap: 'round',
+      };
+    case 'road':
+      return {
+        color: '#566373',
+        tunnelColor: 'rgba(86, 99, 115, 0.5)',
+        width: 1.0 * scale,
+        zIndex: 17,
+        lineCap: 'round',
+      };
+    case 'pedestrian':
+      return {
+        color: '#827b6f',
+        tunnelColor: 'rgba(130, 123, 111, 0.5)',
+        width: 1.0 * scale,
+        zIndex: 16,
+        lineCap: 'round',
+      };
+    case 'service':
+      return {
+        color: '#4a5666',
+        tunnelColor: 'rgba(74, 86, 102, 0.48)',
+        width: 0.88 * scale,
+        zIndex: 15,
+        lineCap: 'round',
+      };
+    case 'service_alley':
+      return {
+        color: '#455160',
+        tunnelColor: 'rgba(69, 81, 96, 0.48)',
+        width: 0.8 * scale,
+        zIndex: 14,
+        lineCap: 'round',
+      };
+    // Close neighbourhood tier (`transport_paths`, <= 6 m/px)
+    case 'cycleway':
+      return {
+        color: '#3e8e8e',
+        tunnelColor: 'rgba(62, 142, 142, 0.5)',
+        width: 0.88 * scale,
+        zIndex: 13,
+        lineCap: 'round',
+      };
+    case 'track':
+      return {
+        color: '#7a6850',
+        tunnelColor: 'rgba(122, 104, 80, 0.48)',
+        width: 0.88 * scale,
+        lineDash: [6, 3],
+        zIndex: 12,
+        lineCap: 'butt',
+      };
+    case 'footway':
+      return {
+        color: '#867e70',
+        tunnelColor: 'rgba(134, 126, 112, 0.48)',
+        width: 0.78 * scale,
+        lineDash: [3, 3],
+        zIndex: 11,
+        lineCap: 'butt',
+      };
+    case 'path':
+      return {
+        color: '#7b7e68',
+        tunnelColor: 'rgba(123, 126, 104, 0.48)',
+        width: 0.74 * scale,
+        lineDash: [4, 3],
+        zIndex: 10,
+        lineCap: 'butt',
+      };
+    case 'bridleway':
+      return {
+        color: '#7d5f52',
+        tunnelColor: 'rgba(125, 95, 82, 0.48)',
+        width: 0.8 * scale,
+        lineDash: [5, 4],
+        zIndex: 10,
+        lineCap: 'butt',
+      };
+    case 'steps':
+      return {
+        color: '#a89d8a',
+        tunnelColor: 'rgba(168, 157, 138, 0.5)',
+        width: 1.05 * scale,
+        lineDash: [1.5, 2.5],
+        zIndex: 11,
+        lineCap: 'butt',
+      };
+    case 'service_driveway':
+      return {
+        color: '#424d5c',
+        tunnelColor: 'rgba(66, 77, 92, 0.45)',
+        width: 0.72 * scale,
+        zIndex: 9,
+        lineCap: 'round',
+      };
+    case 'service_parking_aisle':
+      return {
+        color: '#3c4756',
+        tunnelColor: 'rgba(60, 71, 86, 0.45)',
+        width: 0.68 * scale,
+        zIndex: 9,
+        lineCap: 'round',
+      };
+    case 'rail_siding':
+      return {
+        color: '#64748b',
+        tunnelColor: 'rgba(100, 116, 139, 0.48)',
+        width: 0.9 * scale,
+        lineDash: [3, 4],
+        zIndex: 20,
+      };
+    case 'waterway_canal':
+      return {
+        color: '#2272a8',
+        tunnelColor: 'rgba(34, 114, 168, 0.48)',
+        width: 2.4 * scale,
+        zIndex: 26,
+        lineCap: 'round',
+      };
+    case 'waterway_river':
+      return {
+        color: '#2272a8',
+        tunnelColor: 'rgba(34, 114, 168, 0.48)',
+        width: 1.9 * scale,
+        zIndex: 26,
+        lineCap: 'round',
+      };
+    case 'waterway_stream':
+      return {
+        color: '#1b5882',
+        tunnelColor: 'rgba(27, 88, 130, 0.45)',
+        width: 1.0 * scale,
+        zIndex: 16,
+      };
+    default:
+      return null;
+  }
+}
+
 export function styleTransportFeature(
   feature: FeatureLike,
   resolution: number
 ): Style | Style[] {
   const kind = String(feature.get('kind') ?? 'secondary');
-  const zoomBucket = resolution > 45 ? 0 : resolution > 18 ? 1 : resolution > 7 ? 2 : 3;
+  const zoomBucket =
+    resolution > 45 ? 0 : resolution > 18 ? 1 : resolution > 7 ? 2 : resolution > 2.5 ? 3 : 4;
+  const placement = String(feature.get('placement') ?? '');
+  const rawLayer = feature.get('layer');
+  const clampedLayer =
+    typeof rawLayer === 'number' && Number.isFinite(rawLayer)
+      ? Math.max(-5, Math.min(5, Math.round(rawLayer)))
+      : 0;
   const ref = feature.get('ref') as string | null;
   const lengthMeters = Number(feature.get('lengthMeters') ?? 0);
   // Restrict expensive curved line-placement route shields to substantial highway segments
@@ -159,105 +392,242 @@ export function styleTransportFeature(
     lengthMeters >= 600 &&
     (kind === 'motorway' || kind === 'trunk' || (kind === 'primary' && zoomBucket >= 2));
 
-  const cacheKey = `${kind}:${zoomBucket}:${showShield ? ref : ''}`;
+  const cacheKey = `${kind}:${zoomBucket}:${placement}:${clampedLayer}:${showShield ? ref : ''}`;
   const cached = transportStyleCache.get(cacheKey);
   if (cached) return cached;
 
-  const scale = zoomBucket === 0 ? 0.85 : zoomBucket === 1 ? 1.0 : zoomBucket === 2 ? 1.25 : 1.5;
+  const scale =
+    zoomBucket === 0
+      ? 0.85
+      : zoomBucket === 1
+        ? 1.0
+        : zoomBucket === 2
+          ? 1.25
+          : zoomBucket === 3
+            ? 1.55
+            : 2.05;
+
+  // Paved pedestrian & service plaza areas (Polygon / MultiPolygon — rendered as surface fill,
+  // never as a thick perimeter road stroke)
+  if (kind === 'pedestrian_area' || kind === 'service_area') {
+    const isPed = kind === 'pedestrian_area';
+    const isElevated = placement === 'elevated';
+    const isTunnel = placement === 'underground_tunnel';
+    const zBase = (isPed ? 5 : 4) + (isElevated ? 18 : isTunnel ? -10 : 0) + clampedLayer * 3;
+    const style = new Style({
+      fill: new Fill({
+        color: isPed
+          ? isTunnel
+            ? 'rgba(124, 118, 107, 0.16)'
+            : 'rgba(124, 118, 107, 0.28)'
+          : isTunnel
+            ? 'rgba(74, 86, 102, 0.15)'
+            : 'rgba(74, 86, 102, 0.26)',
+      }),
+      stroke: new Stroke({
+        color: isPed ? 'rgba(148, 140, 126, 0.55)' : 'rgba(94, 109, 128, 0.5)',
+        width: isElevated ? 1.2 : 0.75,
+        ...(isTunnel ? { lineDash: [4, 4] } : {}),
+      }),
+      zIndex: zBase,
+    });
+    return setBoundedCache(transportStyleCache, cacheKey, style);
+  }
 
   let style: Style | Style[];
-  if (kind === 'motorway') {
-    style = [
+  const layerZDelta = clampedLayer * 4;
+
+  if (kind === 'rail_main') {
+    const isBridge = placement === 'elevated';
+    const isTunnel = placement === 'underground_tunnel';
+    const zBase = 34 + (isBridge ? 22 : isTunnel ? -18 : 0) + layerZDelta;
+    const styles: Style[] = [];
+    if (isBridge) {
+      styles.push(
+        new Style({
+          stroke: new Stroke({ color: '#0b111c', width: 2.2 * scale + 2.6, lineCap: 'butt' }),
+          zIndex: zBase - 1,
+        })
+      );
+    }
+    styles.push(
       new Style({
-        stroke: new Stroke({ color: '#78350f', width: 4.2 * scale, lineCap: 'round' }),
-        zIndex: 40,
-      }),
-      new Style({
-        stroke: new Stroke({ color: '#d97706', width: 2.4 * scale, lineCap: 'round' }),
-        zIndex: 41,
-        ...(showShield
-          ? {
-              text: new Text({
-                text: String(ref),
-                font: `600 10px ${MONO_FONT}`,
-                fill: new Fill({ color: '#fef3c7' }),
-                backgroundFill: new Fill({ color: '#92400e' }),
-                backgroundStroke: new Stroke({ color: '#f59e0b', width: 1 }),
-                padding: [1, 4, 1, 4],
-                placement: 'line',
-                maxAngle: 0.4,
-              }),
-            }
-          : {}),
-      }),
-    ];
-  } else if (kind === 'trunk') {
-    style = new Style({
-      stroke: new Stroke({ color: '#b45309', width: 2.1 * scale, lineCap: 'round' }),
-      zIndex: 36,
-    });
-  } else if (kind === 'primary') {
-    style = new Style({
-      stroke: new Stroke({ color: '#94a3b8', width: 1.8 * scale, lineCap: 'round' }),
-      zIndex: 32,
-    });
-  } else if (kind === 'secondary') {
-    style = new Style({
-      stroke: new Stroke({ color: '#64748b', width: 1.3 * scale, lineCap: 'round' }),
-      zIndex: 28,
-    });
-  } else if (kind === 'tertiary') {
-    style = new Style({
-      stroke: new Stroke({ color: '#475569', width: 1.05 * scale, lineCap: 'round' }),
-      zIndex: 22,
-    });
-  } else if (kind === 'unclassified') {
-    style = new Style({
-      stroke: new Stroke({ color: '#334155', width: 0.85 * scale, lineCap: 'round' }),
-      zIndex: 18,
-    });
-  } else if (kind === 'rail_main') {
-    style = [
-      new Style({
-        stroke: new Stroke({ color: '#334155', width: 2.2 * scale }),
-        zIndex: 34,
+        stroke: new Stroke({
+          color: isTunnel ? 'rgba(51, 65, 85, 0.5)' : '#334155',
+          width: 2.2 * scale,
+        }),
+        zIndex: zBase,
       }),
       new Style({
         stroke: new Stroke({
-          color: '#cbd5e1',
+          color: isTunnel ? 'rgba(203, 213, 225, 0.45)' : '#cbd5e1',
           width: 1.15 * scale,
-          lineDash: [5, 5],
+          lineDash: isTunnel ? [4, 6] : [5, 5],
         }),
-        zIndex: 35,
-      }),
-    ];
-  } else if (kind === 'rail_siding') {
-    style = new Style({
-      stroke: new Stroke({
-        color: '#64748b',
-        width: 0.9 * scale,
-        lineDash: [3, 4],
-      }),
-      zIndex: 20,
-    });
-  } else if (kind === 'waterway_canal' || kind === 'waterway_river') {
-    style = new Style({
-      stroke: new Stroke({
-        color: '#2272a8',
-        width: (kind === 'waterway_canal' ? 2.4 : 1.9) * scale,
-        lineCap: 'round',
-      }),
-      zIndex: 26,
-    });
-  } else if (kind === 'waterway_stream') {
-    style = new Style({
-      stroke: new Stroke({ color: '#1b5882', width: 1.0 * scale }),
-      zIndex: 16,
-    });
-  } else {
+        zIndex: zBase + 1,
+      })
+    );
+    style = styles;
+    return setBoundedCache(transportStyleCache, cacheKey, style);
+  }
+
+  const base = getLinearTransportBaseSpec(kind, scale);
+  if (!base) {
     style = new Style({
       stroke: new Stroke({ color: '#475569', width: 1.0 }),
-      zIndex: 15,
+      zIndex: 15 + layerZDelta,
+    });
+    return setBoundedCache(transportStyleCache, cacheKey, style);
+  }
+
+  const isBridge = placement === 'elevated';
+  const isTunnel = placement === 'underground_tunnel';
+  const isCovered = placement === 'covered_passage';
+  const isCutting = placement === 'open_cutting';
+  const zBase =
+    base.zIndex +
+    (isBridge ? 22 : isTunnel ? -18 : isCovered ? 2 : 0) +
+    layerZDelta;
+
+  const shieldText =
+    showShield && kind === 'motorway'
+      ? new Text({
+          text: String(ref),
+          font: `600 10px ${MONO_FONT}`,
+          fill: new Fill({ color: '#fef3c7' }),
+          backgroundFill: new Fill({ color: '#92400e' }),
+          backgroundStroke: new Stroke({ color: '#f59e0b', width: 1 }),
+          padding: [1, 4, 1, 4],
+          placement: 'line',
+          maxAngle: 0.4,
+        })
+      : undefined;
+
+  if (isBridge) {
+    // Elevated bridge: dark abutment casing beneath the deck + raised zIndex
+    const bridgeCasingWidth = Math.max(base.casingWidth ?? 0, base.width + 2.4);
+    const styles: Style[] = [
+      new Style({
+        stroke: new Stroke({
+          color: '#0b111c',
+          width: bridgeCasingWidth + (base.casingColor ? 1.2 : 0),
+          lineCap: 'butt',
+        }),
+        zIndex: zBase - 1,
+      }),
+    ];
+    if (base.casingColor && base.casingWidth) {
+      styles.push(
+        new Style({
+          stroke: new Stroke({
+            color: base.casingColor,
+            width: base.casingWidth,
+            lineCap: base.lineCap ?? 'round',
+          }),
+          zIndex: zBase,
+        })
+      );
+    }
+    styles.push(
+      new Style({
+        stroke: new Stroke({
+          color: base.color,
+          width: base.width,
+          ...(base.lineDash ? { lineDash: base.lineDash } : {}),
+          lineCap: base.lineCap ?? 'round',
+        }),
+        zIndex: zBase + 1,
+        ...(shieldText ? { text: shieldText } : {}),
+      })
+    );
+    style = styles;
+  } else if (isTunnel) {
+    // Underground tunnel: muted translucent dashed line + lowered zIndex beneath surface roads
+    style = new Style({
+      stroke: new Stroke({
+        color: base.tunnelColor ?? 'rgba(100, 116, 139, 0.48)',
+        width: Math.max(0.8, base.width * 0.92),
+        lineDash: base.lineDash ? [3, 4] : [5, 4],
+        lineCap: 'butt',
+      }),
+      zIndex: zBase,
+      ...(shieldText ? { text: shieldText } : {}),
+    });
+  } else if (isCovered) {
+    // Covered passage / arcade: subtle dashed dark structural casing
+    style = [
+      new Style({
+        stroke: new Stroke({
+          color: '#1b2434',
+          width: base.width + 1.8,
+          lineDash: [4, 3],
+          lineCap: 'butt',
+        }),
+        zIndex: zBase - 1,
+      }),
+      new Style({
+        stroke: new Stroke({
+          color: base.color,
+          width: base.width,
+          ...(base.lineDash ? { lineDash: base.lineDash } : {}),
+          lineCap: base.lineCap ?? 'round',
+        }),
+        zIndex: zBase,
+        ...(shieldText ? { text: shieldText } : {}),
+      }),
+    ];
+  } else if (isCutting) {
+    style = [
+      new Style({
+        stroke: new Stroke({
+          color: '#1e293b',
+          width: base.width + 1.4,
+          lineCap: base.lineCap ?? 'round',
+        }),
+        zIndex: zBase - 1,
+      }),
+      new Style({
+        stroke: new Stroke({
+          color: base.color,
+          width: base.width,
+          ...(base.lineDash ? { lineDash: base.lineDash } : {}),
+          lineCap: base.lineCap ?? 'round',
+        }),
+        zIndex: zBase,
+        ...(shieldText ? { text: shieldText } : {}),
+      }),
+    ];
+  } else if (base.casingColor && base.casingWidth) {
+    style = [
+      new Style({
+        stroke: new Stroke({
+          color: base.casingColor,
+          width: base.casingWidth,
+          lineCap: base.lineCap ?? 'round',
+        }),
+        zIndex: zBase,
+      }),
+      new Style({
+        stroke: new Stroke({
+          color: base.color,
+          width: base.width,
+          ...(base.lineDash ? { lineDash: base.lineDash } : {}),
+          lineCap: base.lineCap ?? 'round',
+        }),
+        zIndex: zBase + 1,
+        ...(shieldText ? { text: shieldText } : {}),
+      }),
+    ];
+  } else {
+    style = new Style({
+      stroke: new Stroke({
+        color: base.color,
+        width: base.width,
+        ...(base.lineDash ? { lineDash: base.lineDash } : {}),
+        lineCap: base.lineCap ?? 'round',
+      }),
+      zIndex: zBase,
+      ...(shieldText ? { text: shieldText } : {}),
     });
   }
 

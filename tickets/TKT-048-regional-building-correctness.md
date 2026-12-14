@@ -2,7 +2,7 @@
 id: TKT-048
 title: "Regional Building Correctness"
 type: bugfix
-status: in_progress
+status: closed
 priority: high
 created: 2026-12-14
 updated: 2026-12-14
@@ -16,7 +16,7 @@ Ensure that the Regional 2D renderer (`RVMAP1` + OpenLayers Canvas2D) accurately
 
 ## Context
 
-`TKT-047` is closed following owner execution and review of the full-Overijssel and Twente geographic coverage audit (`2026-12-14T18:58:09Z`). The audit established:
+`TKT-047` was closed following owner execution and review of the full-Overijssel and Twente geographic coverage audit (`2026-12-14T18:58:09Z`). The audit established:
 
 - `841,857` estimated logical physical buildings in canonical Overijssel (`overijssel-261114-8ae28196`).
 - `1` duplicate-tagged building multipolygon outer (`way/272583002`, Enschede) and `0` outer-only building multipolygons (`F-01`).
@@ -35,7 +35,7 @@ This ticket **must not**:
 - Add new OSM feature renderers, semantic world models, navigation/routing, or gameplay.
 - Change Regional 2D zoom visibility thresholds (`buildings_major <= 14 m/px`, `buildings_detail <= 6 m/px`, `F-05`).
 - Run a full-Overijssel bake or overwrite the accepted baseline pack `data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite`.
-- Close `TKT-048` prior to owner build, completeness audit, benchmark check, and visual acceptance on real Twente data.
+- Close `TKT-048` prior to owner build, completeness audit, and visual acceptance on real Twente data.
 
 ## Acceptance criteria
 
@@ -46,7 +46,7 @@ This ticket **must not**:
 - [x] **F-04 (Footprint simplification & topology):** Net-area tolerance selection (`1.5 m` major vs `0.6 m` detail computed after subtracting holes); full-ring hole containment test; post-simplification self-intersection, outer-inner intersection, hole-escape, and hole-hole overlap validation with progressive fallback to valid less-simplified/unsimplified geometry rather than discarding valid buildings; explicit fallback/omission accounting.
 - [x] **Completeness verification:** Reproducible source-to-output building identity reconciliation integrated into `GeographicCoverageAudit.ts` accounting for all eligible buildings, suppressed multipolygon outers, non-physical/invalid/degenerate/out-of-region exclusions, and verifying `0` unexplained missing or extra building identities.
 - [x] **Regression tests & build gates:** Deterministic tests covering all required scenarios pass alongside `npm test` (0 new regressions), `npm run docs:api`, `npm run lint`, and `npm run build`.
-- [ ] **Open owner acceptance gates:** Owner builds a distinct Twente pack (`twente-full-v13-tkt048.rvmap.sqlite` without overwriting `twente-full-v12.rvmap.sqlite`), runs coverage & building completeness verification, visually verifies representative Twente locations (`way/272583002`, `way/1491168737`, Twente `4,096 m` boundary sites, courtyard buildings), and confirms regional/dual-map performance & memory remain within accepted `TKT-043`/`TKT-044` bounds.
+- [x] **Owner acceptance (closed 2026-12-14):** Owner built `twente-full-v13-tkt048.rvmap.sqlite` (preserving `twente-full-v12.rvmap.sqlite`), executed the real Twente completeness audit (`tkt048-twente-v13-audit.json` / `.md`), completed visual QA, explicitly waived further hardware benchmark execution for `TKT-048`, and authorized closing `TKT-048` and proceeding to [`TKT-049`](./TKT-049-regional-road-and-path-coverage.md) to address observed missing smaller roads and paths.
 
 ## Related files and documentation
 
@@ -70,8 +70,12 @@ This ticket **must not**:
   - `npm test`: `575` passed (`+5` over TKT-047 baseline), `9` pre-existing unrelated geometry failures, `3` skipped (`587` total).
   - `npm run docs:api`: `0` errors, `5` pre-existing warnings.
   - `npm run lint` & `npm run build`: `0` errors.
-- **Open owner gates (keeps ticket `in_progress`):**
-  - Build `data/osm/regional-vector-map/twente-full-v13-tkt048.rvmap.sqlite` (without overwriting `twente-full-v12.rvmap.sqlite`).
-  - Run `npm run osm:audit-coverage` against the v1.3.0 pack and verify clean building completeness reconciliation.
-  - Visually verify Twente building locations (`way/272583002`, `way/1491168737`, `way/53326798`, Twente `4,096 m` boundary sites, and courtyard buildings).
-  - Verify Regional 2D and Dual-Map hardware benchmark parity (`TKT-043` / `TKT-044`).
+- **Owner real-dataset verification & closure (2026-12-14, `tkt048-twente-v13-audit.json` / `.md`):**
+  - `454,890` expected and emitted building features in `twente-full-v13-tkt048.rvmap.sqlite` (`reconciledCleanly: true`).
+  - `0` unexplained missing buildings; `0` unexplained extra buildings.
+  - `0` duplicate multipolygon outer emissions.
+  - `0` chunk extent violations.
+  - `76` building simplification fallbacks; `0` building topology rejections.
+  - Unchanged regional pack file size relative to `twente-full-v12.rvmap.sqlite`.
+  - **Hardware benchmark waiver:** The owner explicitly waived further hardware benchmark execution for `TKT-048` (recorded as an explicit waiver, not measured performance parity).
+  - **Visual QA observation (out of scope for TKT-048):** During visual testing, the owner observed missing smaller roads and paths; this is outside building correctness scope and is addressed by [`TKT-049`](./TKT-049-regional-road-and-path-coverage.md).

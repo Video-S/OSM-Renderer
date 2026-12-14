@@ -23,9 +23,9 @@ import { formatTileId, type GeoBBox, type UtmBox2D } from '../tiling/TileGrid';
  *   visual display simplification remains independent of future authoritative navigation graphs.
  */
 export const RVMAP_FORMAT_ID = 'RVMAP1';
-export const RVMAP_SCHEMA_VERSION = '1.3.0';
-export const RVMAP_BUILDER_VERSION = '1.3.0-tkt048';
-export const RVMAP_SUPPORTED_SCHEMA_VERSIONS = Object.freeze(['1.2.0', '1.3.0'] as const);
+export const RVMAP_SCHEMA_VERSION = '1.4.0';
+export const RVMAP_BUILDER_VERSION = '1.4.0-tkt049';
+export const RVMAP_SUPPORTED_SCHEMA_VERSIONS = Object.freeze(['1.2.0', '1.3.0', '1.4.0'] as const);
 export type RegionalVectorSchemaVersion = (typeof RVMAP_SUPPORTED_SCHEMA_VERSIONS)[number];
 
 export function isSupportedRvmapSchemaVersion(
@@ -71,7 +71,9 @@ export type RegionalVectorLayerId =
   | 'transport_secondary'
   | 'settlements_minor'
   | 'buildings_major'
-  | 'buildings_detail';
+  | 'transport_local'
+  | 'buildings_detail'
+  | 'transport_paths';
 
 export type RegionalVectorDetailTier = 'overview' | 'regional' | 'district' | 'local';
 
@@ -134,9 +136,9 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
     chunkSizeMeters: null,
     maxResolutionMetersPerPx: null,
     minResolutionMetersPerPx: null,
-    simplifyToleranceMeters: 14,
+    simplifyToleranceMeters: 3.0,
     minAreaSqMeters: 0,
-    minLengthMeters: 40,
+    minLengthMeters: 0,
   },
   {
     id: 'settlements_major',
@@ -158,9 +160,9 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
     chunkSizeMeters: null,
     maxResolutionMetersPerPx: 28,
     minResolutionMetersPerPx: null,
-    simplifyToleranceMeters: 6,
+    simplifyToleranceMeters: 2.0,
     minAreaSqMeters: 0,
-    minLengthMeters: 80,
+    minLengthMeters: 0,
   },
   {
     id: 'settlements_minor',
@@ -187,6 +189,18 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
     minLengthMeters: 0,
   },
   {
+    id: 'transport_local',
+    label: 'Local Streets & Service Roads',
+    tier: 'district',
+    deliveryMode: 'chunked',
+    chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
+    maxResolutionMetersPerPx: 14,
+    minResolutionMetersPerPx: null,
+    simplifyToleranceMeters: 1.0,
+    minAreaSqMeters: 0,
+    minLengthMeters: 0,
+  },
+  {
     id: 'buildings_detail',
     label: 'All Buildings (< 400 m²)',
     tier: 'local',
@@ -196,6 +210,18 @@ export const REGIONAL_VECTOR_LAYER_SPECS: readonly RegionalVectorLayerSpec[] = O
     minResolutionMetersPerPx: null,
     simplifyToleranceMeters: 0.6,
     minAreaSqMeters: RVMAP_MIN_PHYSICAL_BUILDING_AREA_SQM,
+    minLengthMeters: 0,
+  },
+  {
+    id: 'transport_paths',
+    label: 'Paths, Cycleways & Tracks',
+    tier: 'local',
+    deliveryMode: 'chunked',
+    chunkSizeMeters: RVMAP_DEFAULT_CHUNK_SIZE_METERS,
+    maxResolutionMetersPerPx: 6,
+    minResolutionMetersPerPx: null,
+    simplifyToleranceMeters: 0.7,
+    minAreaSqMeters: 0,
     minLengthMeters: 0,
   },
 ]);
@@ -262,6 +288,9 @@ export function computeGeneralizationPolicyHash(): string {
     buildingNetAreaTieringAndTolerance: true,
     buildingTopologyValidatedSimplification: true,
     multiTagPhysicalBuildingPreservation: true,
+    completePhysicalTransportRepresentation: true,
+    transportGradeSeparationMetadata: true,
+    transportLoopSafeSimplification: true,
     transportConnectedComponentContinuity: true,
     pinnedJunctionVertices: true,
     specs: REGIONAL_VECTOR_LAYER_SPECS,
@@ -390,6 +419,18 @@ export interface RegionalVectorOmittedCounts {
   buildingSimplificationFallbacks?: number;
   /** Count of source building polygons rejected due to invalid unrecoverable source topology (v1.3.0+). */
   buildingTopologyRejected?: number;
+  /** Explicit count of non-physical lifecycle highway ways omitted (`proposed`, `abandoned`, `disused`, `demolished`, `razed`, `removed`, `destroyed`, `no`) (v1.4.0+). */
+  nonPhysicalHighwaysOmitted?: number;
+  /** Explicit count of under-construction highway ways omitted (`highway=construction`) (v1.4.0+). */
+  constructionHighwaysOmitted?: number;
+  /** Explicit count of indoor corridor highway ways omitted (`highway=corridor` or `indoor=yes`) (v1.4.0+). */
+  indoorCorridorsOmitted?: number;
+  /** Explicit count of non-linear point-only or platform/rest-area highway tags on ways omitted from linear road/path layers (v1.4.0+). */
+  nonLinearHighwayTagsOmitted?: number;
+  /** Explicit count of degenerate highway ways (`< 2` resolved nodes, zero length, or unrecoverable polygon area) omitted (v1.4.0+). */
+  degenerateHighwaysOmitted?: number;
+  /** Count of transport polylines/loops that required progressive simplification fallback to avoid collapsing valid geometry (v1.4.0+). */
+  highwaySimplificationFallbacks?: number;
 }
 
 export interface RegionalVectorTileGridAlignment {
@@ -1768,4 +1809,101 @@ export function simplifyBuildingPolygonSafelyUtm(
   }
   return null;
 }
+
+export interface SafeSimplifiedTransportLineResult {
+  points: [number, number][];
+  appliedToleranceMeters: number;
+  fallbackUsed: boolean;
+}
+
+/**
+ * Simplifies an open or closed linear transport polyline (roads, roundabouts, turning loops,
+ * paths, tracks, railways) while preserving endpoints, shared OSM junction `pinnedIndices`,
+ * and valid non-collapsed loop geometry.
+ *
+ * For closed loops (`points[0] === points[last]` with `>= 4` vertices, e.g. roundabouts or
+ * cul-de-sac turning loops), pins the farthest antipodal vertex before Douglas-Peucker when
+ * no interior vertex is already pinned so small loops never collapse to a degenerate 2-point segment.
+ * Progressively falls back (`tol -> 0.5*tol -> 0.25*tol -> 0`) if simplification collapses
+ * a valid line or closed loop.
+ */
+export function simplifyTransportLineSafelyUtm(
+  points: readonly [number, number][],
+  toleranceMeters: number,
+  pinnedIndices?: ReadonlySet<number>
+): SafeSimplifiedTransportLineResult | null {
+  if (points.length < 2) return null;
+  const rawLength = computePolylineLengthMeters(points);
+  if (!Number.isFinite(rawLength) || rawLength <= 1e-4) {
+    return null;
+  }
+
+  const isClosedLoop =
+    points.length >= 4 &&
+    Math.abs(points[0][0] - points[points.length - 1][0]) <= 1e-6 &&
+    Math.abs(points[0][1] - points[points.length - 1][1]) <= 1e-6;
+
+  let effectivePinned = pinnedIndices;
+  if (isClosedLoop) {
+    let hasInteriorPin = false;
+    if (pinnedIndices) {
+      for (const idx of pinnedIndices) {
+        if (idx > 0 && idx < points.length - 1) {
+          hasInteriorPin = true;
+          break;
+        }
+      }
+    }
+    if (!hasInteriorPin) {
+      let farthestIdx = 1;
+      let farthestDistSq = -1;
+      const [sx, sy] = points[0];
+      for (let i = 1; i < points.length - 1; i++) {
+        const dx = points[i][0] - sx;
+        const dy = points[i][1] - sy;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > farthestDistSq) {
+          farthestDistSq = dSq;
+          farthestIdx = i;
+        }
+      }
+      const nextPinned = new Set<number>(pinnedIndices ? Array.from(pinnedIndices) : []);
+      nextPinned.add(farthestIdx);
+      effectivePinned = nextPinned;
+    }
+  }
+
+  const minVertices = isClosedLoop ? 4 : 2;
+  const minAcceptedLen = Math.min(rawLength * 0.5, 0.05);
+  const candidates =
+    toleranceMeters > 0
+      ? [toleranceMeters, toleranceMeters * 0.5, toleranceMeters * 0.25, 0]
+      : [0];
+
+  for (const tol of candidates) {
+    const simp = simplifyPolylineUtm(points, tol, effectivePinned);
+    if (simp.length < minVertices) continue;
+    const simpLen = computePolylineLengthMeters(simp);
+    if (simpLen <= minAcceptedLen) continue;
+    if (isClosedLoop) {
+      const first = simp[0];
+      const last = simp[simp.length - 1];
+      if (Math.abs(first[0] - last[0]) > 1e-6 || Math.abs(first[1] - last[1]) > 1e-6) {
+        continue;
+      }
+    }
+    return {
+      points: simp,
+      appliedToleranceMeters: tol,
+      fallbackUsed: tol < toleranceMeters,
+    };
+  }
+
+  return {
+    points: points.map((p): [number, number] => [p[0], p[1]]),
+    appliedToleranceMeters: 0,
+    fallbackUsed: toleranceMeters > 0,
+  };
+}
+
 

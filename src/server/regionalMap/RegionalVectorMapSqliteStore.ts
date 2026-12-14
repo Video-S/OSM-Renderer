@@ -435,7 +435,7 @@ export function writeRegionalVectorMapSqlite(params: {
 }
 
 /**
- * Read-only SQLite store for serving and verifying `RVMAP1` (v1.2.0 and v1.3.0) regional vector map packages.
+ * Read-only SQLite store for serving and verifying `RVMAP1` (`v1.2.0`, `v1.3.0`, and `v1.4.0`) regional vector map packages.
  */
 export class RegionalVectorMapSqliteStore {
   private readonly db: DatabaseSync;
@@ -863,7 +863,15 @@ export class RegionalVectorMapSqliteStore {
     const errors: string[] = [];
     let verifiedLayers = 0;
     let verifiedChunks = 0;
-    for (const layerId of REGIONAL_VECTOR_LAYER_IDS) {
+    const presentLayerIds = new Set<RegionalVectorLayerId>(
+      this.layerStats.map((s) => s.layerId)
+    );
+    const layersToVerify =
+      this.metadata.schemaVersion === '1.2.0' || this.metadata.schemaVersion === '1.3.0'
+        ? REGIONAL_VECTOR_LAYER_IDS.filter((id) => presentLayerIds.has(id))
+        : REGIONAL_VECTOR_LAYER_IDS;
+
+    for (const layerId of layersToVerify) {
       const spec = REGIONAL_VECTOR_LAYER_SPEC_BY_ID[layerId];
       try {
         if (spec.deliveryMode === 'chunked') {

@@ -342,6 +342,8 @@ const STATIC_LAYER_TOGGLES: ReadonlyArray<{ id: RegionalVectorLayerId; label: st
   { id: 'land_water_overview', label: 'Land & Water' },
   { id: 'transport_primary', label: 'Primary Roads & Rail' },
   { id: 'transport_secondary', label: 'Secondary Roads' },
+  { id: 'transport_local', label: 'Local Streets & Service' },
+  { id: 'transport_paths', label: 'Paths, Cycleways & Tracks' },
   { id: 'buildings_major', label: 'Buildings (≥ 400 m²)' },
   { id: 'buildings_detail', label: 'All Buildings (< 400 m²)' },
   { id: 'settlements_major', label: 'Settlements & Stations' },
@@ -406,6 +408,8 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
     transport_primary: true,
     settlements_major: true,
     transport_secondary: true,
+    transport_local: true,
+    transport_paths: true,
     settlements_minor: true,
     buildings_major: true,
     buildings_detail: true,
@@ -734,6 +738,32 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
           { label: 'Layer', value: layerLabel },
         ];
         if (ref) attrs.push({ label: 'Route Ref', value: ref });
+        const placement = feat.get('placement') as string | undefined;
+        const gradeLayer = feat.get('layer') as number | undefined;
+        if (placement) {
+          const placementLabel =
+            placement === 'elevated'
+              ? 'Bridge / Elevated'
+              : placement === 'underground_tunnel'
+                ? 'Tunnel / Underground'
+                : placement === 'covered_passage'
+                  ? 'Covered Passage'
+                  : placement === 'open_cutting'
+                    ? 'Open Cutting'
+                    : placement.replace(/_/g, ' ');
+          attrs.push({
+            label: 'Grade Separation',
+            value:
+              typeof gradeLayer === 'number' && gradeLayer !== 0
+                ? `${placementLabel} (layer ${gradeLayer > 0 ? `+${gradeLayer}` : gradeLayer})`
+                : placementLabel,
+          });
+        } else if (typeof gradeLayer === 'number' && gradeLayer !== 0) {
+          attrs.push({
+            label: 'OSM Layer',
+            value: gradeLayer > 0 ? `+${gradeLayer}` : String(gradeLayer),
+          });
+        }
         if (feat.get('areaSqMeters')) {
           attrs.push({
             label: 'Area',
@@ -881,6 +911,8 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       transport_primary: new VectorSource(),
       settlements_major: new VectorSource(),
       transport_secondary: new VectorSource(),
+      transport_local: new VectorSource(),
+      transport_paths: new VectorSource(),
       settlements_minor: new VectorSource(),
       buildings_major: new VectorSource(),
       buildings_detail: new VectorSource(),
@@ -915,12 +947,26 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       imageRatio: 1.25,
       zIndex: 19,
     });
+    const transportPathsLayer = new VectorImageLayer({
+      source: staticSources.transport_paths,
+      style: styleTransportFeature,
+      maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_paths.maxResolutionMetersPerPx ?? undefined,
+      imageRatio: 1.25,
+      zIndex: 22,
+    });
+    const transportLocalLayer = new VectorImageLayer({
+      source: staticSources.transport_local,
+      style: styleTransportFeature,
+      maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_local.maxResolutionMetersPerPx ?? undefined,
+      imageRatio: 1.25,
+      zIndex: 24,
+    });
     const transportSecondaryLayer = new VectorImageLayer({
       source: staticSources.transport_secondary,
       style: styleTransportFeature,
       maxResolution: REGIONAL_VECTOR_LAYER_SPEC_BY_ID.transport_secondary.maxResolutionMetersPerPx ?? undefined,
       imageRatio: 1.25,
-      zIndex: 25,
+      zIndex: 26,
     });
     const transportPrimaryLayer = new VectorImageLayer({
       source: staticSources.transport_primary,
@@ -951,6 +997,8 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
       transport_primary: transportPrimaryLayer,
       settlements_major: settlementsMajorLayer,
       transport_secondary: transportSecondaryLayer,
+      transport_local: transportLocalLayer,
+      transport_paths: transportPathsLayer,
       settlements_minor: settlementsMinorLayer,
       buildings_major: buildingsMajorLayer,
       buildings_detail: buildingsDetailLayer,
@@ -1021,6 +1069,8 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
         intelLayer,
         buildingsMajorLayer,
         buildingsDetailLayer,
+        transportPathsLayer,
+        transportLocalLayer,
         transportSecondaryLayer,
         transportPrimaryLayer,
         settlementsMinorLayer,
@@ -1187,6 +1237,9 @@ export const RegionalVectorMapView: React.FC<RegionalVectorMapViewProps> = ({
           maxLoadedChunksPerLayer: activePolicy.maxLoadedChunksPerLayer,
           maxLoadedFeaturesPerLayer: activePolicy.maxLoadedFeaturesPerLayer,
           maxEstimatedBytesPerLayer: activePolicy.maxEstimatedBytesPerLayer,
+          maxTotalLoadedChunks: activePolicy.maxTotalLoadedChunks,
+          maxTotalLoadedFeatures: activePolicy.maxTotalLoadedFeatures,
+          maxTotalEstimatedBytes: activePolicy.maxTotalEstimatedBytes,
           inactiveChunkReleaseGraceMs: activePolicy.inactiveChunkReleaseGraceMs,
           maxConcurrentChunkLoads: activePolicy.maxConcurrentChunkLoads,
           cancelStaleChunkRequests: activePolicy.cancelStaleChunkRequests,

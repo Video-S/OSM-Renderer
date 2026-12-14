@@ -44,7 +44,8 @@
     "osm:inspect-cycleway-seam": "tsx scripts/inspect-cycleway-seam.ts",
     "osm:inspect-cycleway-ownership": "tsx scripts/inspect-cycleway-ownership.ts",
     "osm:audit-tile-batching": "tsx scripts/audit-tile-batching.ts",
-    "osm:verify-hengelo-tiles": "tsx scripts/verify-hengelo-tiles.ts"
+    "osm:verify-hengelo-tiles": "tsx scripts/verify-hengelo-tiles.ts",
+    "osm:audit-coverage": "tsx scripts/audit-geographic-coverage.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

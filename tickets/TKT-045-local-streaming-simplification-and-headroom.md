@@ -2,15 +2,19 @@
 id: TKT-045
 title: "Local Streaming Simplification and Gameplay Headroom"
 type: tech_debt
-status: open
+status: cancelled
 priority: medium
 created: 2026-12-12
-updated: 2026-12-12
+updated: 2026-12-14
 ---
 
 # TKT-045 — Local Streaming Simplification and Gameplay Headroom
 
-## Summary
+## Cancellation rationale (2026-12-14)
+
+Explicitly **cancelled** by project owner decision on `2026-12-14` following closure of `TKT-044` and the updated World Builder architectural direction ([`docs/plans/colony-sim-design-discussion.md`](../docs/plans/colony-sim-design-discussion.md), sections 16–17). Further local streaming optimization and synthetic gameplay workload benchmarking should be driven by demonstrated requirements from real consuming systems rather than speculation. All historical implementations (`TKT-037`–`TKT-044`), assets, architectural decisions, and benchmark evidence are preserved intact. **Do not reuse ID `TKT-045`.**
+
+## Summary (historical — preserved)
 
 Use the integrated dual-map experience and representative dynamic workloads to choose an appropriate local streaming/batching policy, then simplify the gameplay path. Do not optimize the old full-detail hierarchy merely because it exists.
 
@@ -47,4 +51,4 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 
 ## Verification
 
-- Status: Unverified — ticket created; no implementation or benchmark run yet.
+- Status: Cancelled (`2026-12-14`) — no implementation executed; retired by owner decision before work began.

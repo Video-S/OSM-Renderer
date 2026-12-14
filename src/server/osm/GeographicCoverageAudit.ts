@@ -1,0 +1,4454 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  scanOsmPbfFile,
+  type DecodedOsmNode,
+  type DecodedOsmRelation,
+  type DecodedOsmWay,
+  type OsmPbfHeaderInfo,
+} from './OsmPbfReader';
+import { computePbfFileDigests } from './OverijsselIndexBuilder';
+import {
+  OVERIJSSEL_PBF_EXPECTED_BYTES,
+  OVERIJSSEL_PBF_EXPECTED_SHA256,
+  OVERIJSSEL_SNAPSHOT_ID,
+} from './overijsselConfig';
+import { isPointInOverijssel } from './overijsselBoundary';
+import { classifyGeoJsonFeature } from '../../world/FeatureCatalogue';
+import {
+  classifyInfrastructurePlacement,
+  createEmptyPlacementDiagnostics,
+  recordPlacementInDiagnostics,
+  type InfrastructurePlacementDiagnostics,
+} from '../../world/InfrastructurePlacementClassifier';
+import { RegionalVectorMapSqliteStore } from '../regionalMap/RegionalVectorMapSqliteStore';
+import {
+  decodeRegionalLayerPayload,
+  REGIONAL_VECTOR_LAYER_IDS,
+  REGIONAL_VECTOR_LAYER_SPEC_BY_ID,
+  type RegionalVectorFeature,
+  type RegionalVectorLayerId,
+  type RegionalVectorOmittedCounts,
+} from '../../world/regionalMap/RegionalVectorMapContract';
+import { TilePackSqliteStore } from '../tiles/TilePackSqliteStore';
+import type { RegionalMosaicIndex } from '../../world/tiling/RegionalMosaicPlan';
+import { geoToUtm32N } from '../../world/tiling/RegionalProjection';
+
+export const GEOGRAPHIC_AUDIT_SCHEMA_VERSION = '1.0.0';
+
+export type CoverageState =
+  | 'supported'
+  | 'partially_supported'
+  | 'unsupported'
+  | 'incorrect'
+  | 'intentionally_excluded'
+  | 'unverified';
+
+export type EvidenceBasis =
+  | 'empirical_full_dataset'
+  | 'empirical_subregion_pack'
+  | 'implementation_and_tests'
+  | 'unverified';
+
+export type SemanticDataState =
+  | 'available'
+  | 'preserved'
+  | 'transformed'
+  | 'discarded'
+  | 'missing_from_source'
+  | 'requires_inference';
+
+export type InputAvailabilityStatus = 'available' | 'unavailable' | 'incompatible' | 'error';
+
+export type FindingSeverity = 'critical' | 'high' | 'medium' | 'low';
+
+export type FindingCategory =
+  | 'builder_defect'
+  | 'runtime_defect'
+  | 'pipeline_gap'
+  | 'source_data_deficiency'
+  | 'deliberate_policy'
+  | 'topology_boundary_limitation';
+
+export interface RepresentativeElementSample {
+  id: string;
+  lonLat?: [number, number];
+  summary?: string;
+}
+
+export interface CountWithSamples {
+  count: number;
+  samples: RepresentativeElementSample[];
+}
+
+export interface InputAssetReport {
+  role: 'pbf_source' | 'sqlite_index' | 'local_3d_mosaic' | 'regional_2d_pack';
+  requestedPath: string | null;
+  resolvedPath: string | null;
+  status: InputAvailabilityStatus;
+  fileSizeBytes: number | null;
+  snapshotId: string | null;
+  sourceSha256: string | null;
+  matchesCanonicalSnapshot: boolean | null;
+  coverageScope: 'full_overijssel' | 'subregion_twente' | 'synthetic_or_custom' | 'unknown';
+  notes: string[];
+}
+
+export interface NamedCountEntry {
+  key: string;
+  count: number;
+  samples?: string[];
+}
+
+export interface GeographicBoundsSummary {
+  minLon: number;
+  maxLon: number;
+  minLat: number;
+  maxLat: number;
+}
+
+export interface PbfSourceInventory {
+  fileSizeBytes: number;
+  sha256: string;
+  md5: string;
+  matchesCanonicalBytes: boolean;
+  matchesCanonicalSha256: boolean;
+  header: OsmPbfHeaderInfo;
+  metadataDroppedByReader: string[];
+  rawElementCounts: {
+    nodesTotal: number;
+    taggedNodes: number;
+    untaggedNodes: number;
+    waysTotal: number;
+    taggedWays: number;
+    untaggedWays: number;
+    closedWays: number;
+    openWays: number;
+    degenerateWays: number;
+    relationsTotal: number;
+    taggedRelations: number;
+    untaggedRelations: number;
+  };
+  geometryBreakdown: Record<string, number>;
+  relationTypeCounts: NamedCountEntry[];
+  invalidElements: {
+    nonFiniteNodes: CountWithSamples;
+    degenerateWays: CountWithSamples;
+    emptyRelations: CountWithSamples;
+    multipolygonsWithoutOuter: CountWithSamples;
+    selfReferentialRelations: CountWithSamples;
+  };
+  geographicDistribution: {
+    bounds: GeographicBoundsSummary | null;
+    taggedNodesInsideOverijssel: number;
+    taggedNodesOutsideOverijssel: number;
+    gridCellResolutionDeg: number;
+    populatedGridCells: number;
+  };
+  tagKeysTotalObserved: number;
+  topTagKeys: NamedCountEntry[];
+  topTagValues: NamedCountEntry[];
+  topFeatureCombinations: NamedCountEntry[];
+  primaryKeyCounts: Record<string, number>;
+}
+
+export interface RegionalBuildingRiskDiagnostics {
+  physicalBuildingClosedWays: number;
+  physicalBuildingMultipolygonRelations: number;
+  logicalPhysicalBuildingsEstimate: number;
+  duplicateTaggedBuildingMultipolygonOuters: CountWithSamples;
+  outerOnlyTaggedBuildingMultipolygons: CountWithSamples;
+  highwayPlusBuildingOverlapWays: CountWithSamples;
+  barrierPlusArchitecturalOverlapWays: CountWithSamples;
+  standaloneBuildingParts: CountWithSamples;
+  typeBuildingRelations: CountWithSamples;
+  nonPhysicalBuildingWays: CountWithSamples;
+  nonPhysicalBuildingRelations: CountWithSamples;
+  chimneyOrObeliskWaysWithoutBuildingTag: CountWithSamples;
+  openOrDegenerateBuildingWays: CountWithSamples;
+  unindexedBuildingWays: CountWithSamples;
+  waysWithMissingNodeRefs: CountWithSamples;
+  buildingsStraddling4096mChunkBoundary: CountWithSamples;
+}
+
+export interface SemanticNavigationObservedCounts {
+  entranceNodes: number;
+  doorNodes: number;
+  barrierNodes: number;
+  barrierOpenWays: number;
+  barrierClosedWays: number;
+  accessTaggedElements: number;
+  footTaggedElements: number;
+  bicycleTaggedElements: number;
+  motorVehicleTaggedElements: number;
+  hgvTaggedElements: number;
+  onewayTaggedWays: number;
+  turnLanesTaggedWays: number;
+  turnRestrictionRelations: number;
+  surfaceTaggedWays: number;
+  smoothnessTaggedWays: number;
+  inclineTaggedWays: number;
+  widthTaggedWays: number;
+  lanesTaggedWays: number;
+  maxspeedTaggedWays: number;
+  maxheightTaggedWays: number;
+  maxweightTaggedWays: number;
+  bridgeTaggedWays: number;
+  tunnelTaggedWays: number;
+  layerTaggedElements: number;
+  coveredTaggedWays: number;
+  cuttingTaggedWays: number;
+  sidewalkTaggedWays: number;
+  cyclewayTaggedWays: number;
+  highwayCrossingNodes: number;
+  railwayLevelCrossingNodes: number;
+  railwaySwitchNodes: number;
+  parkingAreas: number;
+  parkingNodes: number;
+  serviceRoads: number;
+  addressHousenumberElements: number;
+  roofShapeTaggedBuildings: number;
+  buildingLevelsTaggedBuildings: number;
+  heightTaggedBuildings: number;
+  minHeightTaggedBuildings: number;
+  indoorOrLevelTaggedElements: number;
+}
+
+export interface SqliteIndexInventory {
+  metadata: Record<string, string>;
+  tableRowCounts: {
+    nodes: number;
+    taggedNodeRtree: number;
+    ways: number;
+    wayRtree: number;
+    relations: number;
+    relationRtree: number;
+  };
+  unindexedElements: {
+    taggedNodesMissingFromRtree: CountWithSamples;
+    waysMissingFromRtree: CountWithSamples;
+    relationsMissingFromRtree: CountWithSamples;
+    relationsWithUnresolvedMembers: CountWithSamples;
+    waysWithMissingNodeRefs: CountWithSamples;
+  };
+  rawVsLogicalCounts: {
+    rawTaggedNodes: number;
+    rawWays: number;
+    rawTaggedWays: number;
+    rawUntaggedWays: number;
+    rawRelations: number;
+    multipolygonRelations: number;
+    multipolygonMemberWayRefsUnique: number;
+    untaggedMultipolygonMemberWays: number;
+    buildingRelations: number;
+    logicalStandaloneBuildingWays: number;
+    logicalMultipolygonBuildings: number;
+    logicalBuildingsTotalEstimate: number;
+  };
+  local3dCatalogueSimulation: {
+    byCategory: Record<string, number>;
+    unsupportedTotal: number;
+    unsupportedCollapsedAsUntaggedCount: number;
+    unsupportedCollapsedAsUntaggedTopKeys: NamedCountEntry[];
+    topUnsupportedTags: NamedCountEntry[];
+    placementDiagnostics: InfrastructurePlacementDiagnostics;
+  };
+  regionalBuildingDiagnostics: RegionalBuildingRiskDiagnostics;
+  semanticNavigationCounts: SemanticNavigationObservedCounts;
+  tagKeysTotalObserved: number;
+  topTagKeys: NamedCountEntry[];
+  topTagValues: NamedCountEntry[];
+  topFeatureCombinations: NamedCountEntry[];
+  primaryKeyCounts: Record<string, number>;
+  geographicDistribution: {
+    bounds: GeographicBoundsSummary | null;
+    taggedNodesInsideOverijssel: number;
+    taggedNodesOutsideOverijssel: number;
+    gridCellResolutionDeg: number;
+    populatedGridCells: number;
+  };
+}
+
+export interface PbfVsIndexDiscrepancyReport {
+  compared: boolean;
+  reasonIfNotCompared: string | null;
+  snapshotShaMatches: boolean | null;
+  nodeCountDelta: number;
+  taggedNodeCountDelta: number;
+  wayCountDelta: number;
+  relationCountDelta: number;
+  waysDroppedFromSpatialRtree: number;
+  relationsDroppedFromSpatialRtree: number;
+  metadataDroppedAtIngestion: string[];
+  queryBBoxLimitations: string[];
+  discrepancies: string[];
+}
+
+export interface BakedLocalMosaicAudit {
+  mosaicPath: string;
+  snapshotId: string;
+  sourceSha256: string;
+  regionName: string;
+  tileSizeMeters: number;
+  gridCols: number;
+  gridRows: number;
+  shardCount: number;
+  totalTiles: number;
+  nonEmptyTiles: number;
+  emptyTiles: number;
+  totalFeaturesInManifest: number;
+  totalTriangles: number;
+  totalVertices: number;
+  totalCompressedBytes: number;
+  totalRawBytes: number;
+  sampledTilesDecoded: number;
+  sampledFeatureInfosTotal: number;
+  sampledFeaturesByCategory: Record<string, number>;
+  sampledFeaturesWithOsmTags: number;
+  sampledFeaturesWithPlacementClassification: number;
+  sampledFeaturesWithExplicitSourceId: number;
+  sampledTopOsmTagKeys: NamedCountEntry[];
+  coverageNote: string;
+}
+
+export interface BakedRegionalMapAudit {
+  packPath: string;
+  regionId: string;
+  regionName: string;
+  snapshotId: string;
+  sourceSha256: string;
+  snapshotMode: string;
+  fileSizeBytes: number;
+  totalFeatures: number;
+  totalVertices: number;
+  layerFeatureCounts: Record<string, number>;
+  omittedCounts: RegionalVectorOmittedCounts;
+  buildingsEmpirical: {
+    buildingsMajorCount: number;
+    buildingsDetailCount: number;
+    buildingsDetailChunkCount: number;
+    totalBuildingFeatures: number;
+    wayBuildingFeatures: number;
+    relationBuildingFeatures: number;
+    multipolygonBuildingFeatures: number;
+    buildingFeaturesWithHoles: number;
+    totalBuildingHoles: number;
+    incompleteBuildingRelations: number;
+    duplicateBuildingFeatureIds: CountWithSamples;
+    buildingsDetailStraddlingChunkBounds: CountWithSamples;
+    areaBucketsSqMeters: {
+      lt10: number;
+      b10to100: number;
+      b100to400: number;
+      b400to2000: number;
+      gte2000: number;
+    };
+    buildingTagKeysPreserved: NamedCountEntry[];
+    nonPositiveAreaFeatures: number;
+  };
+  coverageNote: string;
+}
+
+export interface StageCoverageAssessment {
+  state: CoverageState;
+  evidenceBasis: EvidenceBasis;
+  rationale: string;
+}
+
+export interface CoverageMatrixRow {
+  categoryId: string;
+  categoryLabel: string;
+  osmTagSummary: string;
+  rawElementCount: number | null;
+  logicalFeatureCount: number | null;
+  representativeIds: string[];
+  stages: {
+    source: StageCoverageAssessment;
+    indexed: StageCoverageAssessment;
+    semanticPreservation: StageCoverageAssessment;
+    local3dLive: StageCoverageAssessment;
+    local3dBaked: StageCoverageAssessment;
+    regional2d: StageCoverageAssessment;
+  };
+  lossStage: string;
+  semanticNavigationRelevance: 'high' | 'medium' | 'low' | 'none';
+  notes: string;
+}
+
+export interface SemanticNavigationDomainAssessment {
+  domainId: string;
+  label: string;
+  sourceDataState: SemanticDataState;
+  indexedState: SemanticDataState;
+  local3dPipelineState: SemanticDataState;
+  regional2dState: SemanticDataState;
+  mappedFacts: string;
+  processingAssumptions: string;
+  observedCounts: Record<string, number> | null;
+  worldBuilderImplications: string;
+}
+
+export interface PrioritizedAuditFinding {
+  id: string;
+  title: string;
+  severity: FindingSeverity;
+  category: FindingCategory;
+  scopeType: 'systematic' | 'feature_specific';
+  pipelineStage: string;
+  prevalence: {
+    count: number | null;
+    denominator: number | null;
+    basis: EvidenceBasis;
+    summary: string;
+  };
+  representativeSamples: RepresentativeElementSample[];
+  evidence: string;
+  impact: {
+    local3d: string;
+    regional2d: string;
+    semantic: string;
+    navigation: string;
+  };
+  recommendedSuccessorScope: string;
+  remainingUncertainty: string;
+}
+
+export interface GeographicCoverageAuditReport {
+  schemaVersion: string;
+  ticketId: 'TKT-047';
+  generatedAtIso: string;
+  canonicalTarget: {
+    snapshotId: string;
+    expectedPbfSha256: string;
+    expectedPbfBytes: number;
+  };
+  inputs: {
+    pbfSource: InputAssetReport;
+    sqliteIndex: InputAssetReport;
+    local3dMosaic: InputAssetReport;
+    regional2dPack: InputAssetReport;
+  };
+  evidenceSummary: {
+    hasFullOverijsselPbf: boolean;
+    hasFullOverijsselIndex: boolean;
+    hasBakedLocal3dMosaic: boolean;
+    hasBakedRegional2dPack: boolean;
+    empiricalFullOverijsselRenderingVerified: boolean;
+    unverifiedAreas: string[];
+  };
+  pbfInventory: PbfSourceInventory | null;
+  sqliteInventory: SqliteIndexInventory | null;
+  pbfVsIndexDiscrepancies: PbfVsIndexDiscrepancyReport;
+  bakedLocalMosaic: BakedLocalMosaicAudit | null;
+  bakedRegionalMap: BakedRegionalMapAudit | null;
+  coverageMatrix: CoverageMatrixRow[];
+  semanticNavigationAssessment: SemanticNavigationDomainAssessment[];
+  findingsRegister: PrioritizedAuditFinding[];
+}
+
+export interface GeographicCoverageAuditOptions {
+  pbfPath?: string | null;
+  indexPath?: string | null;
+  localMosaicPath?: string | null;
+  regionalMapPath?: string | null;
+  allowCustomSnapshot?: boolean;
+  maxRepresentativeIds?: number;
+  topTagKeysLimit?: number;
+  topTagValuesLimit?: number;
+  topCombinationsLimit?: number;
+  localMosaicMaxSampleTiles?: number;
+  generatedAtIso?: string;
+  onProgress?: (message: string) => void;
+}
+
+// ============================================================================
+// Constants & Shared Feature-Classification Helpers
+// ============================================================================
+
+const MAX_TRACKED_TAG_KEYS = 4096;
+const MAX_TRACKED_TAG_VALUES = 8192;
+const MAX_TRACKED_COMBINATIONS = 8192;
+const GRID_CELL_RES_DEG = 0.1;
+
+/**
+ * Curated OSM keys whose `key=value` distribution is bounded and directly defines
+ * geographic features, cartography, or navigation semantics. Free-text/ID keys
+ * (`name`, `addr:housenumber`, `ref`, `source`, `bag:*`, etc.) are counted by key
+ * frequency without exploding JS memory on millions of unique values.
+ */
+const FEATURE_VALUE_KEYS = new Set<string>([
+  'building',
+  'building:part',
+  'highway',
+  'railway',
+  'waterway',
+  'natural',
+  'landuse',
+  'leisure',
+  'amenity',
+  'barrier',
+  'entrance',
+  'door',
+  'man_made',
+  'shop',
+  'tourism',
+  'historic',
+  'military',
+  'aeroway',
+  'power',
+  'public_transport',
+  'sport',
+  'craft',
+  'healthcare',
+  'office',
+  'place',
+  'boundary',
+  'type',
+  'route',
+  'restriction',
+  'surface',
+  'smoothness',
+  'access',
+  'foot',
+  'bicycle',
+  'motor_vehicle',
+  'hgv',
+  'oneway',
+  'bridge',
+  'tunnel',
+  'covered',
+  'cutting',
+  'location',
+  'parking',
+  'service',
+  'sidewalk',
+  'cycleway',
+  'crossing',
+  'kerb',
+  'tactile_paving',
+  'wheelchair',
+  'lit',
+  'roof:shape',
+  'indoor',
+  'area',
+  'water',
+  'wetland',
+  'leaf_type',
+  'traffic_calming',
+  'junction',
+  'footway',
+  'tracktype',
+  'usage',
+  'electrified',
+  'gauge',
+  'intermittent',
+]);
+
+/**
+ * Primary feature-defining keys used in deterministic priority order to group
+ * elements into an empirical dataset-derived taxonomy (never limited to keys
+ * supported by existing renderers).
+ */
+const PRIMARY_FEATURE_KEYS: readonly string[] = [
+  'building',
+  'building:part',
+  'highway',
+  'railway',
+  'waterway',
+  'barrier',
+  'entrance',
+  'door',
+  'natural',
+  'landuse',
+  'leisure',
+  'amenity',
+  'man_made',
+  'power',
+  'public_transport',
+  'shop',
+  'tourism',
+  'historic',
+  'military',
+  'aeroway',
+  'office',
+  'craft',
+  'healthcare',
+  'sport',
+  'place',
+  'boundary',
+  'route',
+  'restriction',
+  'indoor',
+  'traffic_sign',
+  'advertising',
+  'telecom',
+  'pipeline',
+  'club',
+  'emergency',
+  'seamark:type',
+  'addr:housenumber',
+];
+
+const SECONDARY_QUALIFIER_KEYS: readonly string[] = [
+  'bridge',
+  'tunnel',
+  'covered',
+  'oneway',
+  'access',
+  'surface',
+  'service',
+  'parking',
+  'crossing',
+  'area',
+  'water',
+  'restriction',
+  'type',
+];
+
+const NON_PHYSICAL_BUILDING_VALUES = new Set<string>([
+  'no',
+  'demolished',
+  'razed',
+  'removed',
+  'destroyed',
+  'proposed',
+  'planned',
+]);
+
+const REGIONAL_ARCHITECTURAL_MAN_MADE = new Set<string>([
+  'tower',
+  'silo',
+  'storage_tank',
+  'bunker_silo',
+  'lighthouse',
+  'windmill',
+  'water_tower',
+]);
+
+function isRegionalPhysicalBuilding(
+  tags: Record<string, string>
+): 'valid' | 'non_physical' | null {
+  const rawBuilding = tags.building?.trim().toLowerCase() ?? '';
+  if (rawBuilding) {
+    return NON_PHYSICAL_BUILDING_VALUES.has(rawBuilding) ? 'non_physical' : 'valid';
+  }
+  const isArch =
+    tags.amenity === 'shelter' ||
+    tags.aeroway === 'terminal' ||
+    tags.aeroway === 'hangar' ||
+    tags.historic === 'castle' ||
+    tags.historic === 'fort' ||
+    tags.historic === 'manor' ||
+    tags.historic === 'city_gate' ||
+    tags.military === 'bunker' ||
+    Boolean(tags.man_made && REGIONAL_ARCHITECTURAL_MAN_MADE.has(tags.man_made.toLowerCase()));
+  return isArch ? 'valid' : null;
+}
+
+function emptyCountWithSamples(): CountWithSamples {
+  return { count: 0, samples: [] };
+}
+
+function recordCountSample(
+  bucket: CountWithSamples,
+  sample: RepresentativeElementSample,
+  maxSamples: number
+): void {
+  bucket.count += 1;
+  if (bucket.samples.length < maxSamples) {
+    bucket.samples.push(sample);
+  }
+}
+
+function incrementBoundedMap(
+  map: Map<string, number>,
+  key: string,
+  maxEntries: number
+): void {
+  const prev = map.get(key);
+  if (prev !== undefined) {
+    map.set(key, prev + 1);
+  } else if (map.size < maxEntries) {
+    map.set(key, 1);
+  }
+}
+
+function incrementBoundedSampledMap(
+  map: Map<string, { count: number; samples: string[] }>,
+  key: string,
+  sampleId: string,
+  maxEntries: number,
+  maxSamples: number
+): void {
+  const prev = map.get(key);
+  if (prev !== undefined) {
+    prev.count += 1;
+    if (prev.samples.length < maxSamples) {
+      prev.samples.push(sampleId);
+    }
+  } else if (map.size < maxEntries) {
+    map.set(key, { count: 1, samples: [sampleId] });
+  }
+}
+
+function mapToSortedNamedCounts(
+  map: Map<string, number>,
+  limit: number
+): NamedCountEntry[] {
+  return Array.from(map.entries())
+    .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .slice(0, limit)
+    .map(([key, count]) => ({ key, count }));
+}
+
+function sampledMapToSortedNamedCounts(
+  map: Map<string, { count: number; samples: string[] }>,
+  limit: number
+): NamedCountEntry[] {
+  return Array.from(map.entries())
+    .sort((a, b) => b[1].count - a[1].count || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .slice(0, limit)
+    .map(([key, val]) => ({ key, count: val.count, samples: val.samples }));
+}
+
+function derivePrimaryKey(tags: Record<string, string>): string {
+  for (const k of PRIMARY_FEATURE_KEYS) {
+    if (tags[k] !== undefined && tags[k] !== '') {
+      return k;
+    }
+  }
+  const keys = Object.keys(tags).sort();
+  return keys.length > 0 ? keys[0] : 'untagged';
+}
+
+function deriveFeatureCombinationSignature(
+  tags: Record<string, string>,
+  geomPrefix: 'node' | 'way[open]' | 'way[closed]' | 'relation'
+): string {
+  const parts: string[] = [];
+  if (geomPrefix === 'relation' && tags.type) {
+    parts.push(`type=${tags.type.trim().toLowerCase()}`);
+  }
+  const primaryFound: string[] = [];
+  for (const k of PRIMARY_FEATURE_KEYS) {
+    const raw = tags[k];
+    if (raw !== undefined && raw !== '') {
+      const val = FEATURE_VALUE_KEYS.has(k) ? raw.trim().toLowerCase() : '*';
+      primaryFound.push(`${k}=${val}`);
+      if (primaryFound.length >= 2) break;
+    }
+  }
+  if (primaryFound.length === 0) {
+    const firstKey = Object.keys(tags).sort()[0];
+    if (firstKey) {
+      const val = FEATURE_VALUE_KEYS.has(firstKey)
+        ? String(tags[firstKey]).trim().toLowerCase()
+        : '*';
+      primaryFound.push(`${firstKey}=${val}`);
+    } else {
+      primaryFound.push('untagged');
+    }
+  }
+  parts.push(...primaryFound);
+
+  // Append at most 1 salient secondary semantic qualifier if not already included
+  for (const sk of SECONDARY_QUALIFIER_KEYS) {
+    if (sk === 'type' && geomPrefix === 'relation') continue;
+    const raw = tags[sk];
+    if (raw === undefined || raw === '') continue;
+    const lower = raw.trim().toLowerCase();
+    if (lower === 'no' || lower === 'false' || lower === '0') continue;
+    if (parts.some((p) => p.startsWith(`${sk}=`))) continue;
+    parts.push(`${sk}=${lower}`);
+    break;
+  }
+
+  return `${geomPrefix}:${parts.join('+')}`;
+}
+
+function updateGeoBounds(
+  bounds: GeographicBoundsSummary | null,
+  lon: number,
+  lat: number
+): GeographicBoundsSummary {
+  if (!bounds) {
+    return { minLon: lon, maxLon: lon, minLat: lat, maxLat: lat };
+  }
+  if (lon < bounds.minLon) bounds.minLon = lon;
+  if (lon > bounds.maxLon) bounds.maxLon = lon;
+  if (lat < bounds.minLat) bounds.minLat = lat;
+  if (lat > bounds.maxLat) bounds.maxLat = lat;
+  return bounds;
+}
+
+function recordGridCell(cells: Set<string>, lon: number, lat: number): void {
+  const gx = Math.floor(lon / GRID_CELL_RES_DEG);
+  const gy = Math.floor(lat / GRID_CELL_RES_DEG);
+  cells.add(`${gx}:${gy}`);
+}
+
+function parseTagsJson(raw: string | null): Record<string, string> | null {
+  if (!raw || raw === '{}' || raw === 'null') return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const out: Record<string, string> = {};
+    let hasAny = false;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v !== undefined && v !== null) {
+        out[k] = String(v);
+        hasAny = true;
+      }
+    }
+    return hasAny ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+function recordSemanticNavTags(
+  counts: SemanticNavigationObservedCounts,
+  tags: Record<string, string>,
+  elementKind: 'node' | 'open_way' | 'closed_way' | 'relation'
+): void {
+  if (elementKind === 'node') {
+    if (tags.entrance) counts.entranceNodes += 1;
+    if (tags.door) counts.doorNodes += 1;
+    if (tags.barrier) counts.barrierNodes += 1;
+    if (tags.highway === 'crossing') counts.highwayCrossingNodes += 1;
+    if (tags.railway === 'level_crossing') counts.railwayLevelCrossingNodes += 1;
+    if (tags.railway === 'switch') counts.railwaySwitchNodes += 1;
+    if (tags.amenity === 'parking') counts.parkingNodes += 1;
+  } else if (elementKind === 'open_way' || elementKind === 'closed_way') {
+    if (tags.barrier) {
+      if (elementKind === 'closed_way') counts.barrierClosedWays += 1;
+      else counts.barrierOpenWays += 1;
+    }
+    if (tags.oneway) counts.onewayTaggedWays += 1;
+    if (tags['turn:lanes'] || tags['turn:lanes:forward'] || tags['turn:lanes:backward']) {
+      counts.turnLanesTaggedWays += 1;
+    }
+    if (tags.surface) counts.surfaceTaggedWays += 1;
+    if (tags.smoothness) counts.smoothnessTaggedWays += 1;
+    if (tags.incline) counts.inclineTaggedWays += 1;
+    if (tags.width) counts.widthTaggedWays += 1;
+    if (tags.lanes) counts.lanesTaggedWays += 1;
+    if (tags.maxspeed) counts.maxspeedTaggedWays += 1;
+    if (tags.maxheight || tags['maxheight:physical']) counts.maxheightTaggedWays += 1;
+    if (tags.maxweight) counts.maxweightTaggedWays += 1;
+    if (tags.bridge && tags.bridge !== 'no') counts.bridgeTaggedWays += 1;
+    if (tags.tunnel && tags.tunnel !== 'no') counts.tunnelTaggedWays += 1;
+    if (tags.covered && tags.covered !== 'no') counts.coveredTaggedWays += 1;
+    if (tags.cutting && tags.cutting !== 'no') counts.cuttingTaggedWays += 1;
+    if (tags.sidewalk || tags['sidewalk:left'] || tags['sidewalk:right'] || tags['sidewalk:both']) {
+      counts.sidewalkTaggedWays += 1;
+    }
+    if (tags.cycleway || tags['cycleway:left'] || tags['cycleway:right'] || tags['cycleway:both']) {
+      counts.cyclewayTaggedWays += 1;
+    }
+    if (tags.highway === 'service') counts.serviceRoads += 1;
+    if (elementKind === 'closed_way' && (tags.amenity === 'parking' || tags.parking)) {
+      counts.parkingAreas += 1;
+    }
+    if (tags.building && tags.building !== 'no') {
+      if (tags['roof:shape']) counts.roofShapeTaggedBuildings += 1;
+      if (tags['building:levels']) counts.buildingLevelsTaggedBuildings += 1;
+      if (tags.height) counts.heightTaggedBuildings += 1;
+      if (tags.min_height || tags['building:min_level']) counts.minHeightTaggedBuildings += 1;
+    }
+  } else if (elementKind === 'relation') {
+    if (tags.type === 'restriction' || tags.restriction) {
+      counts.turnRestrictionRelations += 1;
+    }
+    if (tags.amenity === 'parking' || tags.parking) {
+      counts.parkingAreas += 1;
+    }
+    if (tags.building && tags.building !== 'no') {
+      if (tags['roof:shape']) counts.roofShapeTaggedBuildings += 1;
+      if (tags['building:levels']) counts.buildingLevelsTaggedBuildings += 1;
+      if (tags.height) counts.heightTaggedBuildings += 1;
+      if (tags.min_height || tags['building:min_level']) counts.minHeightTaggedBuildings += 1;
+    }
+  }
+
+  if (tags.access) counts.accessTaggedElements += 1;
+  if (tags.foot) counts.footTaggedElements += 1;
+  if (tags.bicycle) counts.bicycleTaggedElements += 1;
+  if (tags.motor_vehicle) counts.motorVehicleTaggedElements += 1;
+  if (tags.hgv) counts.hgvTaggedElements += 1;
+  if (tags.layer !== undefined) counts.layerTaggedElements += 1;
+  if (tags['addr:housenumber']) counts.addressHousenumberElements += 1;
+  if (tags.indoor || tags.level) counts.indoorOrLevelTaggedElements += 1;
+}
+
+function createEmptySemanticNavCounts(): SemanticNavigationObservedCounts {
+  return {
+    entranceNodes: 0,
+    doorNodes: 0,
+    barrierNodes: 0,
+    barrierOpenWays: 0,
+    barrierClosedWays: 0,
+    accessTaggedElements: 0,
+    footTaggedElements: 0,
+    bicycleTaggedElements: 0,
+    motorVehicleTaggedElements: 0,
+    hgvTaggedElements: 0,
+    onewayTaggedWays: 0,
+    turnLanesTaggedWays: 0,
+    turnRestrictionRelations: 0,
+    surfaceTaggedWays: 0,
+    smoothnessTaggedWays: 0,
+    inclineTaggedWays: 0,
+    widthTaggedWays: 0,
+    lanesTaggedWays: 0,
+    maxspeedTaggedWays: 0,
+    maxheightTaggedWays: 0,
+    maxweightTaggedWays: 0,
+    bridgeTaggedWays: 0,
+    tunnelTaggedWays: 0,
+    layerTaggedElements: 0,
+    coveredTaggedWays: 0,
+    cuttingTaggedWays: 0,
+    sidewalkTaggedWays: 0,
+    cyclewayTaggedWays: 0,
+    highwayCrossingNodes: 0,
+    railwayLevelCrossingNodes: 0,
+    railwaySwitchNodes: 0,
+    parkingAreas: 0,
+    parkingNodes: 0,
+    serviceRoads: 0,
+    addressHousenumberElements: 0,
+    roofShapeTaggedBuildings: 0,
+    buildingLevelsTaggedBuildings: 0,
+    heightTaggedBuildings: 0,
+    minHeightTaggedBuildings: 0,
+    indoorOrLevelTaggedElements: 0,
+  };
+}
+
+// ============================================================================
+// Stage 1: Streaming PBF Source Audit
+// ============================================================================
+
+async function auditPbfSource(
+  pbfPath: string,
+  options: {
+    maxRepresentativeIds: number;
+    topTagKeysLimit: number;
+    topTagValuesLimit: number;
+    topCombinationsLimit: number;
+    onProgress: (msg: string) => void;
+  }
+): Promise<{ asset: InputAssetReport; inventory: PbfSourceInventory | null }> {
+  const resolved = path.resolve(pbfPath);
+  if (!fs.existsSync(resolved)) {
+    return {
+      asset: {
+        role: 'pbf_source',
+        requestedPath: pbfPath,
+        resolvedPath: resolved,
+        status: 'unavailable',
+        fileSizeBytes: null,
+        snapshotId: null,
+        sourceSha256: null,
+        matchesCanonicalSnapshot: null,
+        coverageScope: 'unknown',
+        notes: [`PBF file not found at "${resolved}".`],
+      },
+      inventory: null,
+    };
+  }
+
+  options.onProgress(`[PBF] Computing file digests for ${resolved}...`);
+  const digests = await computePbfFileDigests(resolved);
+  const matchesCanonicalSha =
+    digests.sha256.toLowerCase() === OVERIJSSEL_PBF_EXPECTED_SHA256.toLowerCase();
+  const matchesCanonicalBytes = digests.bytes === OVERIJSSEL_PBF_EXPECTED_BYTES;
+
+  const rawElementCounts = {
+    nodesTotal: 0,
+    taggedNodes: 0,
+    untaggedNodes: 0,
+    waysTotal: 0,
+    taggedWays: 0,
+    untaggedWays: 0,
+    closedWays: 0,
+    openWays: 0,
+    degenerateWays: 0,
+    relationsTotal: 0,
+    taggedRelations: 0,
+    untaggedRelations: 0,
+  };
+
+  const geometryBreakdown: Record<string, number> = {
+    node_untagged: 0,
+    node_tagged: 0,
+    way_open: 0,
+    way_closed: 0,
+    way_degenerate: 0,
+    relation_multipolygon: 0,
+    relation_building: 0,
+    relation_restriction: 0,
+    relation_route: 0,
+    relation_boundary: 0,
+    relation_other: 0,
+  };
+
+  const invalidElements = {
+    nonFiniteNodes: emptyCountWithSamples(),
+    degenerateWays: emptyCountWithSamples(),
+    emptyRelations: emptyCountWithSamples(),
+    multipolygonsWithoutOuter: emptyCountWithSamples(),
+    selfReferentialRelations: emptyCountWithSamples(),
+  };
+
+  const tagKeyCounts = new Map<string, number>();
+  const tagValueCounts = new Map<string, number>();
+  const combinationCounts = new Map<string, { count: number; samples: string[] }>();
+  const relationTypeCounts = new Map<string, number>();
+  const primaryKeyCounts: Record<string, number> = {};
+  const gridCells = new Set<string>();
+  let bounds: GeographicBoundsSummary | null = null;
+  let taggedNodesInsideOverijssel = 0;
+  let taggedNodesOutsideOverijssel = 0;
+
+  const recordTags = (
+    tags: Record<string, string>,
+    geomPrefix: 'node' | 'way[open]' | 'way[closed]' | 'relation',
+    elemId: string
+  ) => {
+    for (const [k, v] of Object.entries(tags)) {
+      incrementBoundedMap(tagKeyCounts, k, MAX_TRACKED_TAG_KEYS);
+      if (FEATURE_VALUE_KEYS.has(k)) {
+        incrementBoundedMap(
+          tagValueCounts,
+          `${k}=${String(v).trim().toLowerCase()}`,
+          MAX_TRACKED_TAG_VALUES
+        );
+      }
+    }
+    const primary = derivePrimaryKey(tags);
+    primaryKeyCounts[primary] = (primaryKeyCounts[primary] ?? 0) + 1;
+
+    const sig = deriveFeatureCombinationSignature(tags, geomPrefix);
+    incrementBoundedSampledMap(
+      combinationCounts,
+      sig,
+      elemId,
+      MAX_TRACKED_COMBINATIONS,
+      options.maxRepresentativeIds
+    );
+  };
+
+  let headerInfo: OsmPbfHeaderInfo = {
+    replicationTimestampUnix: null,
+    source: null,
+    writingProgram: null,
+  };
+  let lastProgressCount = 0;
+
+  options.onProgress('[PBF] Streaming OSM nodes, ways, and relations...');
+  await scanOsmPbfFile(resolved, {
+    onHeader: (hdr) => {
+      headerInfo = hdr;
+    },
+    onNode: (node: DecodedOsmNode) => {
+      rawElementCounts.nodesTotal += 1;
+      if (!Number.isFinite(node.lon) || !Number.isFinite(node.lat)) {
+        recordCountSample(
+          invalidElements.nonFiniteNodes,
+          { id: `node/${node.id}` },
+          options.maxRepresentativeIds
+        );
+        return;
+      }
+      bounds = updateGeoBounds(bounds, node.lon, node.lat);
+      if (node.tags) {
+        rawElementCounts.taggedNodes += 1;
+        geometryBreakdown.node_tagged += 1;
+        recordGridCell(gridCells, node.lon, node.lat);
+        if (isPointInOverijssel(node.lat, node.lon)) {
+          taggedNodesInsideOverijssel += 1;
+        } else {
+          taggedNodesOutsideOverijssel += 1;
+        }
+        recordTags(node.tags, 'node', `node/${node.id}`);
+      } else {
+        rawElementCounts.untaggedNodes += 1;
+        geometryBreakdown.node_untagged += 1;
+      }
+      if (rawElementCounts.nodesTotal - lastProgressCount >= 500_000) {
+        lastProgressCount = rawElementCounts.nodesTotal;
+        options.onProgress(
+          `[PBF] Scanned ${rawElementCounts.nodesTotal.toLocaleString('en-US')} nodes...`
+        );
+      }
+    },
+    onWay: (way: DecodedOsmWay) => {
+      rawElementCounts.waysTotal += 1;
+      const isDegenerate = way.refs.length < 2;
+      const isClosed = way.refs.length >= 4 && way.refs[0] === way.refs[way.refs.length - 1];
+      if (isDegenerate) {
+        rawElementCounts.degenerateWays += 1;
+        geometryBreakdown.way_degenerate += 1;
+        recordCountSample(
+          invalidElements.degenerateWays,
+          { id: `way/${way.id}`, summary: `refs=${way.refs.length}` },
+          options.maxRepresentativeIds
+        );
+      } else if (isClosed) {
+        rawElementCounts.closedWays += 1;
+        geometryBreakdown.way_closed += 1;
+      } else {
+        rawElementCounts.openWays += 1;
+        geometryBreakdown.way_open += 1;
+      }
+      if (way.tags) {
+        rawElementCounts.taggedWays += 1;
+        recordTags(way.tags, isClosed ? 'way[closed]' : 'way[open]', `way/${way.id}`);
+      } else {
+        rawElementCounts.untaggedWays += 1;
+      }
+    },
+    onRelation: (rel: DecodedOsmRelation) => {
+      rawElementCounts.relationsTotal += 1;
+      if (rel.members.length === 0) {
+        recordCountSample(
+          invalidElements.emptyRelations,
+          { id: `relation/${rel.id}` },
+          options.maxRepresentativeIds
+        );
+      }
+      if (rel.members.some((m) => m.type === 'relation' && m.ref === rel.id)) {
+        recordCountSample(
+          invalidElements.selfReferentialRelations,
+          { id: `relation/${rel.id}` },
+          options.maxRepresentativeIds
+        );
+      }
+      const relType = rel.tags?.type?.trim().toLowerCase() || '(untyped)';
+      incrementBoundedMap(relationTypeCounts, relType, MAX_TRACKED_TAG_VALUES);
+
+      if (relType === 'multipolygon') {
+        geometryBreakdown.relation_multipolygon += 1;
+        const hasOuter = rel.members.some(
+          (m) => m.type === 'way' && (m.role === 'outer' || m.role === '')
+        );
+        if (!hasOuter) {
+          recordCountSample(
+            invalidElements.multipolygonsWithoutOuter,
+            { id: `relation/${rel.id}`, summary: `members=${rel.members.length}` },
+            options.maxRepresentativeIds
+          );
+        }
+      } else if (relType === 'building') {
+        geometryBreakdown.relation_building += 1;
+      } else if (relType === 'restriction') {
+        geometryBreakdown.relation_restriction += 1;
+      } else if (relType === 'route' || relType === 'route_master' || relType === 'superroute') {
+        geometryBreakdown.relation_route += 1;
+      } else if (relType === 'boundary') {
+        geometryBreakdown.relation_boundary += 1;
+      } else {
+        geometryBreakdown.relation_other += 1;
+      }
+
+      if (rel.tags) {
+        rawElementCounts.taggedRelations += 1;
+        recordTags(rel.tags, 'relation', `relation/${rel.id}`);
+      } else {
+        rawElementCounts.untaggedRelations += 1;
+      }
+    },
+  });
+
+  const snapshotId = matchesCanonicalSha
+    ? OVERIJSSEL_SNAPSHOT_ID
+    : `custom-${digests.sha256.slice(0, 8)}`;
+
+  const inventory: PbfSourceInventory = {
+    fileSizeBytes: digests.bytes,
+    sha256: digests.sha256,
+    md5: digests.md5,
+    matchesCanonicalBytes,
+    matchesCanonicalSha256: matchesCanonicalSha,
+    header: headerInfo,
+    metadataDroppedByReader: [
+      'OSM element version, timestamp, changeset, uid, and user (DenseInfo / Info fields are intentionally skipped by OsmPbfReader.ts)',
+    ],
+    rawElementCounts,
+    geometryBreakdown,
+    relationTypeCounts: mapToSortedNamedCounts(relationTypeCounts, 40),
+    invalidElements,
+    geographicDistribution: {
+      bounds,
+      taggedNodesInsideOverijssel,
+      taggedNodesOutsideOverijssel,
+      gridCellResolutionDeg: GRID_CELL_RES_DEG,
+      populatedGridCells: gridCells.size,
+    },
+    tagKeysTotalObserved: tagKeyCounts.size,
+    topTagKeys: mapToSortedNamedCounts(tagKeyCounts, options.topTagKeysLimit),
+    topTagValues: mapToSortedNamedCounts(tagValueCounts, options.topTagValuesLimit),
+    topFeatureCombinations: sampledMapToSortedNamedCounts(
+      combinationCounts,
+      options.topCombinationsLimit
+    ),
+    primaryKeyCounts: Object.fromEntries(
+      Object.entries(primaryKeyCounts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    ),
+  };
+
+  return {
+    asset: {
+      role: 'pbf_source',
+      requestedPath: pbfPath,
+      resolvedPath: resolved,
+      status: 'available',
+      fileSizeBytes: digests.bytes,
+      snapshotId,
+      sourceSha256: digests.sha256,
+      matchesCanonicalSnapshot: matchesCanonicalSha && matchesCanonicalBytes,
+      coverageScope: matchesCanonicalSha ? 'full_overijssel' : 'synthetic_or_custom',
+      notes: matchesCanonicalSha
+        ? [`Verified canonical snapshot ${OVERIJSSEL_SNAPSHOT_ID} (${digests.bytes} bytes).`]
+        : [
+            `Non-canonical PBF snapshot (sha256=${digests.sha256.slice(0, 12)}..., ${digests.bytes} bytes).`,
+          ],
+    },
+    inventory,
+  };
+}
+
+// ============================================================================
+// Stage 2: Streaming SQLite Spatial Index Audit (Read-Only, Bounded Memory)
+// ============================================================================
+
+function auditSqliteIndex(
+  indexPath: string,
+  options: {
+    maxRepresentativeIds: number;
+    topTagKeysLimit: number;
+    topTagValuesLimit: number;
+    topCombinationsLimit: number;
+    onProgress: (msg: string) => void;
+  }
+): { asset: InputAssetReport; inventory: SqliteIndexInventory | null } {
+  const resolved = path.resolve(indexPath);
+  if (!fs.existsSync(resolved)) {
+    return {
+      asset: {
+        role: 'sqlite_index',
+        requestedPath: indexPath,
+        resolvedPath: resolved,
+        status: 'unavailable',
+        fileSizeBytes: null,
+        snapshotId: null,
+        sourceSha256: null,
+        matchesCanonicalSnapshot: null,
+        coverageScope: 'unknown',
+        notes: [`SQLite spatial index not found at "${resolved}".`],
+      },
+      inventory: null,
+    };
+  }
+
+  const fileSizeBytes = fs.statSync(resolved).size;
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(resolved, { readOnly: true });
+  } catch (err: any) {
+    return {
+      asset: {
+        role: 'sqlite_index',
+        requestedPath: indexPath,
+        resolvedPath: resolved,
+        status: 'error',
+        fileSizeBytes,
+        snapshotId: null,
+        sourceSha256: null,
+        matchesCanonicalSnapshot: null,
+        coverageScope: 'unknown',
+        notes: [`Failed to open SQLite index read-only: ${err?.message ?? String(err)}`],
+      },
+      inventory: null,
+    };
+  }
+
+  try {
+    const tableRows = db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+      .all() as Array<{ name: string }>;
+    const tableSet = new Set(tableRows.map((r) => r.name));
+    const requiredTables = [
+      'metadata',
+      'nodes',
+      'tagged_node_rtree',
+      'ways',
+      'way_rtree',
+      'relations',
+      'relation_rtree',
+    ];
+    const missingTables = requiredTables.filter((t) => !tableSet.has(t));
+    if (missingTables.length > 0) {
+      return {
+        asset: {
+          role: 'sqlite_index',
+          requestedPath: indexPath,
+          resolvedPath: resolved,
+          status: 'incompatible',
+          fileSizeBytes,
+          snapshotId: null,
+          sourceSha256: null,
+          matchesCanonicalSnapshot: null,
+          coverageScope: 'unknown',
+          notes: [`SQLite database missing required Overijssel tables: ${missingTables.join(', ')}`],
+        },
+        inventory: null,
+      };
+    }
+
+    const metaRows = db.prepare('SELECT key, value FROM metadata').all() as Array<{
+      key: string;
+      value: string;
+    }>;
+    const metadata: Record<string, string> = {};
+    for (const r of metaRows) metadata[r.key] = r.value;
+
+    const snapshotId = metadata.snapshot_id ?? null;
+    const sourceSha256 = metadata.source_sha256?.toLowerCase() ?? null;
+    const matchesCanonical =
+      snapshotId === OVERIJSSEL_SNAPSHOT_ID &&
+      sourceSha256 === OVERIJSSEL_PBF_EXPECTED_SHA256.toLowerCase();
+
+    options.onProgress(`[SQLite] Counting index table rows in ${resolved}...`);
+    const countTable = (name: string): number =>
+      Number((db.prepare(`SELECT COUNT(*) AS c FROM ${name}`).get() as { c: number }).c);
+
+    const tableRowCounts = {
+      nodes: countTable('nodes'),
+      taggedNodeRtree: countTable('tagged_node_rtree'),
+      ways: countTable('ways'),
+      wayRtree: countTable('way_rtree'),
+      relations: countTable('relations'),
+      relationRtree: countTable('relation_rtree'),
+    };
+
+    const tagKeyCounts = new Map<string, number>();
+    const tagValueCounts = new Map<string, number>();
+    const combinationCounts = new Map<string, { count: number; samples: string[] }>();
+    const primaryKeyCounts: Record<string, number> = {};
+    const local3dByCategory: Record<string, number> = {};
+    let unsupportedTotal = 0;
+    let unsupportedCollapsedAsUntaggedCount = 0;
+    const unsupportedCollapsedKeys = new Map<string, number>();
+    const topUnsupportedTagsMap = new Map<string, { count: number; samples: string[] }>();
+    const placementDiagnostics = createEmptyPlacementDiagnostics();
+    const semanticNavigationCounts = createEmptySemanticNavCounts();
+
+    const unindexedElements = {
+      taggedNodesMissingFromRtree: emptyCountWithSamples(),
+      waysMissingFromRtree: emptyCountWithSamples(),
+      relationsMissingFromRtree: emptyCountWithSamples(),
+      relationsWithUnresolvedMembers: emptyCountWithSamples(),
+      waysWithMissingNodeRefs: emptyCountWithSamples(),
+    };
+
+    const regionalBuildingDiagnostics: RegionalBuildingRiskDiagnostics = {
+      physicalBuildingClosedWays: 0,
+      physicalBuildingMultipolygonRelations: 0,
+      logicalPhysicalBuildingsEstimate: 0,
+      duplicateTaggedBuildingMultipolygonOuters: emptyCountWithSamples(),
+      outerOnlyTaggedBuildingMultipolygons: emptyCountWithSamples(),
+      highwayPlusBuildingOverlapWays: emptyCountWithSamples(),
+      barrierPlusArchitecturalOverlapWays: emptyCountWithSamples(),
+      standaloneBuildingParts: emptyCountWithSamples(),
+      typeBuildingRelations: emptyCountWithSamples(),
+      nonPhysicalBuildingWays: emptyCountWithSamples(),
+      nonPhysicalBuildingRelations: emptyCountWithSamples(),
+      chimneyOrObeliskWaysWithoutBuildingTag: emptyCountWithSamples(),
+      openOrDegenerateBuildingWays: emptyCountWithSamples(),
+      unindexedBuildingWays: emptyCountWithSamples(),
+      waysWithMissingNodeRefs: emptyCountWithSamples(),
+      buildingsStraddling4096mChunkBoundary: emptyCountWithSamples(),
+    };
+
+    const gridCells = new Set<string>();
+    let bounds: GeographicBoundsSummary | null = null;
+    let taggedNodesInsideOverijssel = 0;
+    let taggedNodesOutsideOverijssel = 0;
+
+    const recordTagsAndSimulateCatalogue = (
+      tags: Record<string, string>,
+      geomPrefix: 'node' | 'way[open]' | 'way[closed]' | 'relation',
+      geoJsonGeomType: 'Point' | 'LineString' | 'Polygon',
+      elemId: string
+    ) => {
+      for (const [k, v] of Object.entries(tags)) {
+        incrementBoundedMap(tagKeyCounts, k, MAX_TRACKED_TAG_KEYS);
+        if (FEATURE_VALUE_KEYS.has(k)) {
+          incrementBoundedMap(
+            tagValueCounts,
+            `${k}=${String(v).trim().toLowerCase()}`,
+            MAX_TRACKED_TAG_VALUES
+          );
+        }
+      }
+      const primary = derivePrimaryKey(tags);
+      primaryKeyCounts[primary] = (primaryKeyCounts[primary] ?? 0) + 1;
+      const sig = deriveFeatureCombinationSignature(tags, geomPrefix);
+      incrementBoundedSampledMap(
+        combinationCounts,
+        sig,
+        elemId,
+        MAX_TRACKED_COMBINATIONS,
+        options.maxRepresentativeIds
+      );
+
+      // Run REAL FeatureCatalogue classifier directly (no parallel implementation)
+      const props = { ...tags, id: elemId };
+      const cls = classifyGeoJsonFeature(props, geoJsonGeomType);
+      local3dByCategory[cls.category] = (local3dByCategory[cls.category] ?? 0) + 1;
+      if (cls.category === 'unsupported') {
+        unsupportedTotal += 1;
+        if (cls.primaryTag === 'untagged') {
+          unsupportedCollapsedAsUntaggedCount += 1;
+          incrementBoundedMap(unsupportedCollapsedKeys, primary, MAX_TRACKED_TAG_KEYS);
+        }
+        incrementBoundedSampledMap(
+          topUnsupportedTagsMap,
+          cls.primaryTag === 'untagged' ? `${primary}=* (collapsed_as_untagged)` : cls.primaryTag,
+          elemId,
+          MAX_TRACKED_TAG_VALUES,
+          options.maxRepresentativeIds
+        );
+      } else if (
+        (cls.category === 'road' || cls.category === 'railway' || cls.category === 'water_line') &&
+        cls.placementClassification
+      ) {
+        recordPlacementInDiagnostics(placementDiagnostics, cls.placementClassification);
+      }
+    };
+
+    // Pass 1: Relations (streamed via iterate()) — collect multipolygon & building relation member way IDs
+    // so Pass 2 (ways) can detect duplicates, outer-only-tagged building multipolygons, and raw-vs-logical counts!
+    options.onProgress('[SQLite] Streaming relations table...');
+    const mpBuildingOuterWayIds = new Set<number>();
+    const mpUntaggedBuildingOuterWayToRel = new Map<number, number>();
+    const allMultipolygonMemberWayIds = new Set<number>();
+    const getNodeExistsStmt = db.prepare('SELECT 1 AS ok FROM nodes WHERE id = ?');
+    const getWayExistsStmt = db.prepare('SELECT 1 AS ok FROM ways WHERE id = ?');
+    const getRelExistsStmt = db.prepare('SELECT 1 AS ok FROM relations WHERE id = ?');
+
+    let multipolygonRelations = 0;
+    let buildingRelations = 0;
+
+    const relIterStmt = db.prepare(`
+      SELECT r.id, r.members_json, r.tags_json,
+             rt.id AS rtree_id, rt.min_lon, rt.max_lon, rt.min_lat, rt.max_lat
+      FROM relations r
+      LEFT JOIN relation_rtree rt ON rt.id = r.id
+      ORDER BY r.id ASC
+    `);
+
+    for (const row of relIterStmt.iterate() as IterableIterator<{
+      id: number;
+      members_json: string;
+      tags_json: string | null;
+      rtree_id: number | null;
+      min_lon: number | null;
+      max_lon: number | null;
+      min_lat: number | null;
+      max_lat: number | null;
+    }>) {
+      const tags = parseTagsJson(row.tags_json);
+      const centerLonLat: [number, number] | undefined =
+        row.min_lon !== null &&
+        row.max_lon !== null &&
+        row.min_lat !== null &&
+        row.max_lat !== null
+          ? [(row.min_lon + row.max_lon) * 0.5, (row.min_lat + row.max_lat) * 0.5]
+          : undefined;
+
+      if (row.rtree_id === null) {
+        recordCountSample(
+          unindexedElements.relationsMissingFromRtree,
+          { id: `relation/${row.id}`, summary: tags?.type ? `type=${tags.type}` : 'untagged' },
+          options.maxRepresentativeIds
+        );
+      }
+
+      const members = JSON.parse(row.members_json) as Array<{
+        type: string;
+        ref: number;
+        role: string;
+      }>;
+
+      let unresolvedMemberCount = 0;
+      for (const m of members) {
+        if (m.type === 'way') {
+          if (!getWayExistsStmt.get(m.ref)) unresolvedMemberCount += 1;
+        } else if (m.type === 'node') {
+          if (!getNodeExistsStmt.get(m.ref)) unresolvedMemberCount += 1;
+        } else if (m.type === 'relation') {
+          if (!getRelExistsStmt.get(m.ref)) unresolvedMemberCount += 1;
+        }
+      }
+      if (unresolvedMemberCount > 0) {
+        recordCountSample(
+          unindexedElements.relationsWithUnresolvedMembers,
+          {
+            id: `relation/${row.id}`,
+            lonLat: centerLonLat,
+            summary: `missingMembers=${unresolvedMemberCount}/${members.length}`,
+          },
+          options.maxRepresentativeIds
+        );
+      }
+
+      if (!tags) continue;
+
+      recordSemanticNavTags(semanticNavigationCounts, tags, 'relation');
+      const relType = tags.type?.trim().toLowerCase() ?? '';
+      const geoType: 'Polygon' | 'LineString' =
+        relType === 'multipolygon' || relType === 'boundary' ? 'Polygon' : 'LineString';
+      recordTagsAndSimulateCatalogue(tags, 'relation', geoType, `relation/${row.id}`);
+
+      if (relType === 'building') {
+        buildingRelations += 1;
+        recordCountSample(
+          regionalBuildingDiagnostics.typeBuildingRelations,
+          { id: `relation/${row.id}`, lonLat: centerLonLat, summary: tags.name },
+          options.maxRepresentativeIds
+        );
+      }
+
+      if (relType === 'multipolygon') {
+        multipolygonRelations += 1;
+        const physBldg = isRegionalPhysicalBuilding(tags);
+        const hasInnerWays = members.some((m) => m.type === 'way' && m.role === 'inner');
+
+        for (const m of members) {
+          if (m.type === 'way') {
+            allMultipolygonMemberWayIds.add(m.ref);
+            if (m.role === 'outer' || m.role === '') {
+              if (physBldg === 'valid') {
+                mpBuildingOuterWayIds.add(m.ref);
+              } else if (physBldg === null && hasInnerWays) {
+                mpUntaggedBuildingOuterWayToRel.set(m.ref, row.id);
+              }
+            }
+          }
+        }
+
+        if (physBldg === 'valid') {
+          regionalBuildingDiagnostics.physicalBuildingMultipolygonRelations += 1;
+        } else if (physBldg === 'non_physical') {
+          recordCountSample(
+            regionalBuildingDiagnostics.nonPhysicalBuildingRelations,
+            { id: `relation/${row.id}`, lonLat: centerLonLat, summary: `building=${tags.building}` },
+            options.maxRepresentativeIds
+          );
+        }
+      }
+    }
+
+    // Pass 2: Ways (streamed via iterate())
+    options.onProgress('[SQLite] Streaming ways table...');
+    let rawTaggedWays = 0;
+    let rawUntaggedWays = 0;
+    let untaggedMultipolygonMemberWays = 0;
+    let logicalStandaloneBuildingWays = 0;
+    const seenOuterOnlyBldgRels = new Set<number>();
+
+    const wayIterStmt = db.prepare(`
+      SELECT w.id, w.refs_json, w.tags_json,
+             rt.id AS rtree_id, rt.min_lon, rt.max_lon, rt.min_lat, rt.max_lat
+      FROM ways w
+      LEFT JOIN way_rtree rt ON rt.id = w.id
+      ORDER BY w.id ASC
+    `);
+
+    let scannedWays = 0;
+    for (const row of wayIterStmt.iterate() as IterableIterator<{
+      id: number;
+      refs_json: string;
+      tags_json: string | null;
+      rtree_id: number | null;
+      min_lon: number | null;
+      max_lon: number | null;
+      min_lat: number | null;
+      max_lat: number | null;
+    }>) {
+      scannedWays += 1;
+      if (scannedWays % 250_000 === 0) {
+        options.onProgress(`[SQLite] Scanned ${scannedWays.toLocaleString('en-US')} ways...`);
+      }
+
+      const refs = JSON.parse(row.refs_json) as number[];
+      const tags = parseTagsJson(row.tags_json);
+      const isClosed = refs.length >= 4 && refs[0] === refs[refs.length - 1];
+      const centerLonLat: [number, number] | undefined =
+        row.min_lon !== null &&
+        row.max_lon !== null &&
+        row.min_lat !== null &&
+        row.max_lat !== null
+          ? [(row.min_lon + row.max_lon) * 0.5, (row.min_lat + row.max_lat) * 0.5]
+          : undefined;
+
+      if (row.rtree_id === null) {
+        recordCountSample(
+          unindexedElements.waysMissingFromRtree,
+          { id: `way/${row.id}`, summary: `refs=${refs.length}` },
+          options.maxRepresentativeIds
+        );
+      }
+
+      // Check for missing node refs (check first, middle, last + full check on tagged ways if small or when rtree missing)
+      let hasMissingNodeRef = false;
+      if (row.rtree_id === null) {
+        for (let i = 0; i < refs.length; i++) {
+          if (!getNodeExistsStmt.get(refs[i])) {
+            hasMissingNodeRef = true;
+            break;
+          }
+        }
+      } else if (refs.length > 0) {
+        // Fast check on endpoints + midpoint; full scan on building ways (critical for RegionalVectorMapBuilder.resolveRefsToUtm)
+        const isBuildingWay = Boolean(tags && isRegionalPhysicalBuilding(tags) === 'valid');
+        if (isBuildingWay) {
+          for (let i = 0; i < refs.length; i++) {
+            if (!getNodeExistsStmt.get(refs[i])) {
+              hasMissingNodeRef = true;
+              break;
+            }
+          }
+        } else {
+          const probeIndices =
+            refs.length <= 3 ? [0, refs.length - 1] : [0, refs.length >> 1, refs.length - 1];
+          for (const idx of probeIndices) {
+            if (!getNodeExistsStmt.get(refs[idx])) {
+              hasMissingNodeRef = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (hasMissingNodeRef) {
+        recordCountSample(
+          unindexedElements.waysWithMissingNodeRefs,
+          { id: `way/${row.id}`, lonLat: centerLonLat, summary: `refs=${refs.length}` },
+          options.maxRepresentativeIds
+        );
+        if (tags && isRegionalPhysicalBuilding(tags) === 'valid') {
+          recordCountSample(
+            regionalBuildingDiagnostics.waysWithMissingNodeRefs,
+            { id: `way/${row.id}`, lonLat: centerLonLat, summary: `building=${tags.building ?? 'arch'}` },
+            options.maxRepresentativeIds
+          );
+        }
+      }
+
+      if (!tags) {
+        rawUntaggedWays += 1;
+        if (allMultipolygonMemberWayIds.has(row.id)) {
+          untaggedMultipolygonMemberWays += 1;
+        }
+        continue;
+      }
+
+      rawTaggedWays += 1;
+      recordSemanticNavTags(semanticNavigationCounts, tags, isClosed ? 'closed_way' : 'open_way');
+      recordTagsAndSimulateCatalogue(
+        tags,
+        isClosed ? 'way[closed]' : 'way[open]',
+        isClosed ? 'Polygon' : 'LineString',
+        `way/${row.id}`
+      );
+
+      // Regional 2D building correctness checks
+      if (tags['building:part'] && !tags.building) {
+        recordCountSample(
+          regionalBuildingDiagnostics.standaloneBuildingParts,
+          {
+            id: `way/${row.id}`,
+            lonLat: centerLonLat,
+            summary: `building:part=${tags['building:part']}`,
+          },
+          options.maxRepresentativeIds
+        );
+      }
+
+      if (
+        isClosed &&
+        !tags.building &&
+        (tags.man_made === 'chimney' || tags.man_made === 'obelisk')
+      ) {
+        recordCountSample(
+          regionalBuildingDiagnostics.chimneyOrObeliskWaysWithoutBuildingTag,
+          { id: `way/${row.id}`, lonLat: centerLonLat, summary: `man_made=${tags.man_made}` },
+          options.maxRepresentativeIds
+        );
+      }
+
+      const physBldg = isRegionalPhysicalBuilding(tags);
+      if (physBldg === 'non_physical') {
+        recordCountSample(
+          regionalBuildingDiagnostics.nonPhysicalBuildingWays,
+          { id: `way/${row.id}`, lonLat: centerLonLat, summary: `building=${tags.building}` },
+          options.maxRepresentativeIds
+        );
+      } else if (physBldg === 'valid') {
+        if (!isClosed) {
+          recordCountSample(
+            regionalBuildingDiagnostics.openOrDegenerateBuildingWays,
+            { id: `way/${row.id}`, lonLat: centerLonLat, summary: `refs=${refs.length}` },
+            options.maxRepresentativeIds
+          );
+        } else {
+          regionalBuildingDiagnostics.physicalBuildingClosedWays += 1;
+          if (!mpBuildingOuterWayIds.has(row.id)) {
+            logicalStandaloneBuildingWays += 1;
+          } else {
+            recordCountSample(
+              regionalBuildingDiagnostics.duplicateTaggedBuildingMultipolygonOuters,
+              {
+                id: `way/${row.id}`,
+                lonLat: centerLonLat,
+                summary: `building=${tags.building ?? 'arch'} (also outer of multipolygon)`,
+              },
+              options.maxRepresentativeIds
+            );
+          }
+
+          const outerOnlyRelId = mpUntaggedBuildingOuterWayToRel.get(row.id);
+          if (outerOnlyRelId !== undefined && !seenOuterOnlyBldgRels.has(outerOnlyRelId)) {
+            seenOuterOnlyBldgRels.add(outerOnlyRelId);
+            recordCountSample(
+              regionalBuildingDiagnostics.outerOnlyTaggedBuildingMultipolygons,
+              {
+                id: `relation/${outerOnlyRelId}`,
+                lonLat: centerLonLat,
+                summary: `outer=way/${row.id} building=${tags.building ?? 'arch'}`,
+              },
+              options.maxRepresentativeIds
+            );
+          }
+
+          if (tags.highway) {
+            recordCountSample(
+              regionalBuildingDiagnostics.highwayPlusBuildingOverlapWays,
+              {
+                id: `way/${row.id}`,
+                lonLat: centerLonLat,
+                summary: `highway=${tags.highway}+building=${tags.building ?? 'arch'}`,
+              },
+              options.maxRepresentativeIds
+            );
+          }
+
+          if (tags.barrier && !tags.building && !tags.highway && !tags.landuse) {
+            recordCountSample(
+              regionalBuildingDiagnostics.barrierPlusArchitecturalOverlapWays,
+              {
+                id: `way/${row.id}`,
+                lonLat: centerLonLat,
+                summary: `barrier=${tags.barrier}`,
+              },
+              options.maxRepresentativeIds
+            );
+          }
+
+          if (row.rtree_id === null) {
+            recordCountSample(
+              regionalBuildingDiagnostics.unindexedBuildingWays,
+              { id: `way/${row.id}`, summary: `refs=${refs.length}` },
+              options.maxRepresentativeIds
+            );
+          } else if (
+            row.min_lon !== null &&
+            row.max_lon !== null &&
+            row.min_lat !== null &&
+            row.max_lat !== null
+          ) {
+            const [eMin, nMin] = geoToUtm32N(row.min_lon, row.min_lat);
+            const [eMax, nMax] = geoToUtm32N(row.max_lon, row.max_lat);
+            const cs = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_detail.chunkSizeMeters ?? 4096;
+            if (
+              Math.floor(eMin / cs) !== Math.floor(eMax / cs) ||
+              Math.floor(nMin / cs) !== Math.floor(nMax / cs)
+            ) {
+              recordCountSample(
+                regionalBuildingDiagnostics.buildingsStraddling4096mChunkBoundary,
+                {
+                  id: `way/${row.id}`,
+                  lonLat: centerLonLat,
+                  summary: `building=${tags.building ?? 'arch'}`,
+                },
+                options.maxRepresentativeIds
+              );
+            }
+          }
+        }
+      }
+    }
+
+    regionalBuildingDiagnostics.logicalPhysicalBuildingsEstimate =
+      logicalStandaloneBuildingWays +
+      regionalBuildingDiagnostics.physicalBuildingMultipolygonRelations;
+
+    // Pass 3: Tagged nodes (streamed via iterate() on nodes WHERE tags_json IS NOT NULL)
+    options.onProgress('[SQLite] Streaming tagged nodes...');
+    let rawTaggedNodes = 0;
+    const nodeIterStmt = db.prepare(`
+      SELECT n.id, n.lon, n.lat, n.tags_json, rt.id AS rtree_id
+      FROM nodes n
+      LEFT JOIN tagged_node_rtree rt ON rt.id = n.id
+      WHERE n.tags_json IS NOT NULL AND n.tags_json != '{}'
+      ORDER BY n.id ASC
+    `);
+
+    for (const row of nodeIterStmt.iterate() as IterableIterator<{
+      id: number;
+      lon: number;
+      lat: number;
+      tags_json: string;
+      rtree_id: number | null;
+    }>) {
+      const tags = parseTagsJson(row.tags_json);
+      if (!tags) continue;
+      rawTaggedNodes += 1;
+      bounds = updateGeoBounds(bounds, row.lon, row.lat);
+      recordGridCell(gridCells, row.lon, row.lat);
+      if (isPointInOverijssel(row.lat, row.lon)) {
+        taggedNodesInsideOverijssel += 1;
+      } else {
+        taggedNodesOutsideOverijssel += 1;
+      }
+      if (row.rtree_id === null) {
+        recordCountSample(
+          unindexedElements.taggedNodesMissingFromRtree,
+          { id: `node/${row.id}`, lonLat: [row.lon, row.lat] },
+          options.maxRepresentativeIds
+        );
+      }
+      recordSemanticNavTags(semanticNavigationCounts, tags, 'node');
+      recordTagsAndSimulateCatalogue(tags, 'node', 'Point', `node/${row.id}`);
+    }
+
+    const inventory: SqliteIndexInventory = {
+      metadata,
+      tableRowCounts,
+      unindexedElements,
+      rawVsLogicalCounts: {
+        rawTaggedNodes,
+        rawWays: tableRowCounts.ways,
+        rawTaggedWays,
+        rawUntaggedWays,
+        rawRelations: tableRowCounts.relations,
+        multipolygonRelations,
+        multipolygonMemberWayRefsUnique: allMultipolygonMemberWayIds.size,
+        untaggedMultipolygonMemberWays,
+        buildingRelations,
+        logicalStandaloneBuildingWays,
+        logicalMultipolygonBuildings:
+          regionalBuildingDiagnostics.physicalBuildingMultipolygonRelations,
+        logicalBuildingsTotalEstimate:
+          regionalBuildingDiagnostics.logicalPhysicalBuildingsEstimate,
+      },
+      local3dCatalogueSimulation: {
+        byCategory: Object.fromEntries(
+          Object.entries(local3dByCategory).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        ),
+        unsupportedTotal,
+        unsupportedCollapsedAsUntaggedCount,
+        unsupportedCollapsedAsUntaggedTopKeys: mapToSortedNamedCounts(
+          unsupportedCollapsedKeys,
+          30
+        ),
+        topUnsupportedTags: sampledMapToSortedNamedCounts(topUnsupportedTagsMap, 40),
+        placementDiagnostics,
+      },
+      regionalBuildingDiagnostics,
+      semanticNavigationCounts,
+      tagKeysTotalObserved: tagKeyCounts.size,
+      topTagKeys: mapToSortedNamedCounts(tagKeyCounts, options.topTagKeysLimit),
+      topTagValues: mapToSortedNamedCounts(tagValueCounts, options.topTagValuesLimit),
+      topFeatureCombinations: sampledMapToSortedNamedCounts(
+        combinationCounts,
+        options.topCombinationsLimit
+      ),
+      primaryKeyCounts: Object.fromEntries(
+        Object.entries(primaryKeyCounts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      ),
+      geographicDistribution: {
+        bounds,
+        taggedNodesInsideOverijssel,
+        taggedNodesOutsideOverijssel,
+        gridCellResolutionDeg: GRID_CELL_RES_DEG,
+        populatedGridCells: gridCells.size,
+      },
+    };
+
+    return {
+      asset: {
+        role: 'sqlite_index',
+        requestedPath: indexPath,
+        resolvedPath: resolved,
+        status: 'available',
+        fileSizeBytes,
+        snapshotId,
+        sourceSha256,
+        matchesCanonicalSnapshot: matchesCanonical,
+        coverageScope: matchesCanonical ? 'full_overijssel' : 'synthetic_or_custom',
+        notes: matchesCanonical
+          ? [`Verified canonical SQLite index ${OVERIJSSEL_SNAPSHOT_ID}.`]
+          : [
+              `Non-canonical SQLite index (snapshot_id=${String(snapshotId)}, sha=${String(sourceSha256?.slice(0, 12))}).`,
+            ],
+      },
+      inventory,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+// ============================================================================
+// Stage 3: PBF vs SQLite Discrepancy Analysis
+// ============================================================================
+
+function computePbfVsIndexDiscrepancies(
+  pbf: PbfSourceInventory | null,
+  idx: SqliteIndexInventory | null
+): PbfVsIndexDiscrepancyReport {
+  const queryBBoxLimitations = [
+    'OverijsselOsmStore.queryBBox() does not expand members of COLLECTION_ONLY_RELATION_TYPES (route, superroute, route_master, network, public_transport, tmc, tmc:area) except route=ferry, and skips boundary=administrative expansion.',
+    'OverijsselOsmStore.queryBBox() caps member expansion at <= 500 for restriction/enforcement/site/bridge/tunnel/waterway/railway/associatedStreet and <= 150 for unknown relation types, with max nesting depth < 2.',
+    'osmtogeojson() drops non-geometry relations (type=restriction turn restrictions, type=building 3D relations, type=associatedStreet, type=enforcement) and suppresses incomplete multipolygons whose rings cannot be closed.',
+  ];
+
+  if (!pbf || !idx) {
+    return {
+      compared: false,
+      reasonIfNotCompared: !pbf && !idx
+        ? 'Neither canonical PBF nor SQLite spatial index was available.'
+        : !pbf
+          ? 'Canonical PBF file was not supplied or unavailable; source-to-index diff could not be measured.'
+          : 'SQLite spatial index was not supplied or unavailable; source-to-index diff could not be measured.',
+      snapshotShaMatches: null,
+      nodeCountDelta: 0,
+      taggedNodeCountDelta: 0,
+      wayCountDelta: 0,
+      relationCountDelta: 0,
+      waysDroppedFromSpatialRtree: idx?.unindexedElements.waysMissingFromRtree.count ?? 0,
+      relationsDroppedFromSpatialRtree: idx?.unindexedElements.relationsMissingFromRtree.count ?? 0,
+      metadataDroppedAtIngestion: pbf?.metadataDroppedByReader ?? [
+        'OSM element version, timestamp, changeset, uid, and user are not decoded by OsmPbfReader.ts.',
+      ],
+      queryBBoxLimitations,
+      discrepancies: [],
+    };
+  }
+
+  const idxSha = idx.metadata.source_sha256?.toLowerCase() ?? '';
+  const snapshotShaMatches = idxSha === pbf.sha256.toLowerCase();
+  const nodeCountDelta = idx.tableRowCounts.nodes - pbf.rawElementCounts.nodesTotal;
+  const taggedNodeCountDelta =
+    idx.rawVsLogicalCounts.rawTaggedNodes - pbf.rawElementCounts.taggedNodes;
+  const wayCountDelta = idx.tableRowCounts.ways - pbf.rawElementCounts.waysTotal;
+  const relationCountDelta = idx.tableRowCounts.relations - pbf.rawElementCounts.relationsTotal;
+  const waysDroppedFromSpatialRtree = idx.unindexedElements.waysMissingFromRtree.count;
+  const relationsDroppedFromSpatialRtree = idx.unindexedElements.relationsMissingFromRtree.count;
+
+  const discrepancies: string[] = [];
+  if (!snapshotShaMatches) {
+    discrepancies.push(
+      `Snapshot SHA-256 mismatch: PBF=${pbf.sha256} vs SQLite=${idxSha || '(missing)'}`
+    );
+  }
+  if (nodeCountDelta !== 0) {
+    discrepancies.push(
+      `Node count discrepancy: PBF=${pbf.rawElementCounts.nodesTotal}, SQLite=${idx.tableRowCounts.nodes} (delta=${nodeCountDelta})`
+    );
+  }
+  if (taggedNodeCountDelta !== 0) {
+    discrepancies.push(
+      `Tagged node count discrepancy: PBF=${pbf.rawElementCounts.taggedNodes}, SQLite=${idx.rawVsLogicalCounts.rawTaggedNodes} (delta=${taggedNodeCountDelta})`
+    );
+  }
+  if (wayCountDelta !== 0) {
+    discrepancies.push(
+      `Way count discrepancy: PBF=${pbf.rawElementCounts.waysTotal}, SQLite=${idx.tableRowCounts.ways} (delta=${wayCountDelta})`
+    );
+  }
+  if (relationCountDelta !== 0) {
+    discrepancies.push(
+      `Relation count discrepancy: PBF=${pbf.rawElementCounts.relationsTotal}, SQLite=${idx.tableRowCounts.relations} (delta=${relationCountDelta})`
+    );
+  }
+  if (waysDroppedFromSpatialRtree > 0) {
+    discrepancies.push(
+      `${waysDroppedFromSpatialRtree} ways exist in SQLite "ways" table but are omitted from "way_rtree" (unresolved node coordinates; unreachable by spatial bbox queries).`
+    );
+  }
+  if (relationsDroppedFromSpatialRtree > 0) {
+    discrepancies.push(
+      `${relationsDroppedFromSpatialRtree} relations exist in SQLite "relations" table but are omitted from "relation_rtree" (unresolved/deeply-nested members; unreachable by spatial bbox queries).`
+    );
+  }
+  if (idx.unindexedElements.taggedNodesMissingFromRtree.count > 0) {
+    discrepancies.push(
+      `${idx.unindexedElements.taggedNodesMissingFromRtree.count} tagged nodes exist in SQLite "nodes" table but are missing from "tagged_node_rtree".`
+    );
+  }
+
+  return {
+    compared: true,
+    reasonIfNotCompared: null,
+    snapshotShaMatches,
+    nodeCountDelta,
+    taggedNodeCountDelta,
+    wayCountDelta,
+    relationCountDelta,
+    waysDroppedFromSpatialRtree,
+    relationsDroppedFromSpatialRtree,
+    metadataDroppedAtIngestion: pbf.metadataDroppedByReader,
+    queryBBoxLimitations,
+    discrepancies,
+  };
+}
+
+// ============================================================================
+// Stage 4A: Optional Empirical Baked Local 3D Mosaic Audit
+// ============================================================================
+
+function auditLocalBakedMosaic(
+  mosaicPath: string,
+  options: {
+    allowCustomSnapshot: boolean;
+    maxSampleTiles: number;
+    onProgress: (msg: string) => void;
+  }
+): { asset: InputAssetReport; audit: BakedLocalMosaicAudit | null } {
+  const resolved = path.resolve(mosaicPath);
+  if (!fs.existsSync(resolved)) {
+    return {
+      asset: {
+        role: 'local_3d_mosaic',
+        requestedPath: mosaicPath,
+        resolvedPath: resolved,
+        status: 'unavailable',
+        fileSizeBytes: null,
+        snapshotId: null,
+        sourceSha256: null,
+        matchesCanonicalSnapshot: null,
+        coverageScope: 'unknown',
+        notes: [`Local 3D mosaic descriptor not found at "${resolved}".`],
+      },
+      audit: null,
+    };
+  }
+
+  try {
+    const raw = JSON.parse(fs.readFileSync(resolved, 'utf-8')) as RegionalMosaicIndex;
+    if (raw.schemaVersion !== 1 || !raw.config || !Array.isArray(raw.shards)) {
+      return {
+        asset: {
+          role: 'local_3d_mosaic',
+          requestedPath: mosaicPath,
+          resolvedPath: resolved,
+          status: 'incompatible',
+          fileSizeBytes: fs.statSync(resolved).size,
+          snapshotId: null,
+          sourceSha256: null,
+          matchesCanonicalSnapshot: null,
+          coverageScope: 'unknown',
+          notes: ['Mosaic JSON does not match RegionalMosaicIndex schemaVersion=1.'],
+        },
+        audit: null,
+      };
+    }
+
+    const baseDir = path.dirname(resolved);
+    const matchesCanonical =
+      raw.snapshotId === OVERIJSSEL_SNAPSHOT_ID &&
+      raw.sourceSha256.toLowerCase() === OVERIJSSEL_PBF_EXPECTED_SHA256.toLowerCase();
+
+    let totalTiles = 0;
+    let nonEmptyTiles = 0;
+    let emptyTiles = 0;
+    let totalFeaturesInManifest = 0;
+    let totalTriangles = 0;
+    let totalVertices = 0;
+    let totalCompressedBytes = 0;
+    let totalRawBytes = 0;
+    let totalDiskBytes = 0;
+
+    const nonEmptyTileRefs: Array<{ shardPath: string; lod: number; tx: number; ty: number }> = [];
+
+    options.onProgress(
+      `[Local 3D Mosaic] Scanning ${raw.shards.length} shards sequentially from ${resolved}...`
+    );
+
+    for (const shard of raw.shards) {
+      const shardPath = path.resolve(baseDir, shard.file);
+      if (!fs.existsSync(shardPath)) {
+        throw new Error(`Missing shard file "${shardPath}" referenced by mosaic.json`);
+      }
+      totalDiskBytes += fs.statSync(shardPath).size;
+      const store = new TilePackSqliteStore(shardPath, {
+        allowCustomSnapshot: true,
+        expectedSnapshotId: raw.snapshotId,
+        expectedSourceSha256: raw.sourceSha256,
+      });
+      try {
+        const manifests = store.listManifestEntries(0);
+        for (const m of manifests) {
+          totalTiles += 1;
+          totalFeaturesInManifest += m.featureCount;
+          totalTriangles += m.triCount;
+          totalVertices += m.vertexCount;
+          totalCompressedBytes += m.compressedBytes;
+          totalRawBytes += m.rawBytes;
+          if (m.isEmpty) {
+            emptyTiles += 1;
+          } else {
+            nonEmptyTiles += 1;
+            nonEmptyTileRefs.push({ shardPath, lod: m.lod, tx: m.tx, ty: m.ty });
+          }
+        }
+      } finally {
+        store.close();
+      }
+    }
+
+    // Deterministic evenly spaced sample of non-empty tiles for inspecting featureInfos & osmTags
+    const sampleStep =
+      nonEmptyTileRefs.length <= options.maxSampleTiles
+        ? 1
+        : Math.max(1, Math.floor(nonEmptyTileRefs.length / options.maxSampleTiles));
+    const selectedSampleRefs = nonEmptyTileRefs
+      .filter((_, idx) => idx % sampleStep === 0)
+      .slice(0, options.maxSampleTiles);
+
+    const sampledFeaturesByCategory: Record<string, number> = {};
+    const sampledTagKeyCounts = new Map<string, number>();
+    let sampledFeatureInfosTotal = 0;
+    let sampledFeaturesWithOsmTags = 0;
+    let sampledFeaturesWithPlacementClassification = 0;
+    let sampledFeaturesWithExplicitSourceId = 0;
+
+    // Group selected samples by shard to open each shard at most once
+    const byShard = new Map<string, typeof selectedSampleRefs>();
+    for (const ref of selectedSampleRefs) {
+      const arr = byShard.get(ref.shardPath) ?? [];
+      arr.push(ref);
+      byShard.set(ref.shardPath, arr);
+    }
+
+    for (const [shardPath, refs] of byShard.entries()) {
+      const store = new TilePackSqliteStore(shardPath, {
+        allowCustomSnapshot: true,
+        expectedSnapshotId: raw.snapshotId,
+        expectedSourceSha256: raw.sourceSha256,
+      });
+      try {
+        for (const ref of refs) {
+          const decoded = store.getTileDecoded(ref.lod, ref.tx, ref.ty);
+          if (!decoded) continue;
+          for (const fi of decoded.featureInfos) {
+            sampledFeatureInfosTotal += 1;
+            sampledFeaturesByCategory[fi.category] =
+              (sampledFeaturesByCategory[fi.category] ?? 0) + 1;
+            if (fi.sourceFeatureId && /^(node|way|relation)\/\d+/.test(fi.sourceFeatureId)) {
+              sampledFeaturesWithExplicitSourceId += 1;
+            }
+            if (fi.placementClassification) {
+              sampledFeaturesWithPlacementClassification += 1;
+            }
+            const tagKeys = Object.keys(fi.osmTags ?? {});
+            if (tagKeys.length > 0) {
+              sampledFeaturesWithOsmTags += 1;
+              for (const tk of tagKeys) {
+                incrementBoundedMap(sampledTagKeyCounts, tk, 1024);
+              }
+            }
+          }
+        }
+      } finally {
+        store.close();
+      }
+    }
+
+    const regionName = raw.config.name ?? 'unnamed-mosaic';
+    const isSubregionTwente =
+      matchesCanonical && raw.config.cols * raw.config.rows <= 2500;
+
+    const audit: BakedLocalMosaicAudit = {
+      mosaicPath: resolved,
+      snapshotId: raw.snapshotId,
+      sourceSha256: raw.sourceSha256,
+      regionName,
+      tileSizeMeters: raw.config.tileSizeMeters ?? 1024,
+      gridCols: raw.config.cols,
+      gridRows: raw.config.rows,
+      shardCount: raw.shards.length,
+      totalTiles,
+      nonEmptyTiles,
+      emptyTiles,
+      totalFeaturesInManifest,
+      totalTriangles,
+      totalVertices,
+      totalCompressedBytes,
+      totalRawBytes,
+      sampledTilesDecoded: selectedSampleRefs.length,
+      sampledFeatureInfosTotal,
+      sampledFeaturesByCategory: Object.fromEntries(
+        Object.entries(sampledFeaturesByCategory).sort(
+          (a, b) => b[1] - a[1] || a[0].localeCompare(b[0])
+        )
+      ),
+      sampledFeaturesWithOsmTags,
+      sampledFeaturesWithPlacementClassification,
+      sampledFeaturesWithExplicitSourceId,
+      sampledTopOsmTagKeys: mapToSortedNamedCounts(sampledTagKeyCounts, 30),
+      coverageNote: isSubregionTwente
+        ? `Sub-region mosaic (${regionName}, ${raw.config.cols}×${raw.config.rows} tiles) covers Twente only — does NOT establish empirical full-Overijssel rendering coverage.`
+        : `Custom/synthetic mosaic (${regionName}, ${raw.config.cols}×${raw.config.rows} tiles) — does NOT establish empirical full-Overijssel rendering coverage.`,
+    };
+
+    return {
+      asset: {
+        role: 'local_3d_mosaic',
+        requestedPath: mosaicPath,
+        resolvedPath: resolved,
+        status: 'available',
+        fileSizeBytes: totalDiskBytes,
+        snapshotId: raw.snapshotId,
+        sourceSha256: raw.sourceSha256,
+        matchesCanonicalSnapshot: matchesCanonical,
+        coverageScope: isSubregionTwente ? 'subregion_twente' : 'synthetic_or_custom',
+        notes: [audit.coverageNote],
+      },
+      audit,
+    };
+  } catch (err: any) {
+    return {
+      asset: {
+        role: 'local_3d_mosaic',
+        requestedPath: mosaicPath,
+        resolvedPath: resolved,
+        status: 'error',
+        fileSizeBytes: fs.existsSync(resolved) ? fs.statSync(resolved).size : null,
+        snapshotId: null,
+        sourceSha256: null,
+        matchesCanonicalSnapshot: null,
+        coverageScope: 'unknown',
+        notes: [`Failed to inspect Local 3D mosaic: ${err?.message ?? String(err)}`],
+      },
+      audit: null,
+    };
+  }
+}
+
+// ============================================================================
+// Stage 4B: Optional Empirical Baked Regional 2D Pack Audit
+// ============================================================================
+
+function computeFeatureBBoxUtm(
+  feat: RegionalVectorFeature
+): { minE: number; maxE: number; minN: number; maxN: number } | null {
+  let minE = Infinity;
+  let maxE = -Infinity;
+  let minN = Infinity;
+  let maxN = -Infinity;
+  const visitRing = (ring: [number, number][]) => {
+    for (let i = 0; i < ring.length; i++) {
+      const [e, n] = ring[i];
+      if (e < minE) minE = e;
+      if (e > maxE) maxE = e;
+      if (n < minN) minN = n;
+      if (n > maxN) maxN = n;
+    }
+  };
+  if (feat.geomType === 'Polygon') {
+    const rings = feat.coords as [number, number][][];
+    if (rings[0]) visitRing(rings[0]);
+  } else if (feat.geomType === 'MultiPolygon') {
+    const polys = feat.coords as [number, number][][][];
+    for (const p of polys) {
+      if (p[0]) visitRing(p[0]);
+    }
+  } else {
+    return null;
+  }
+  return Number.isFinite(minE) ? { minE, maxE, minN, maxN } : null;
+}
+
+function auditRegionalVectorMapPack(
+  packPath: string,
+  options: {
+    maxRepresentativeIds: number;
+    onProgress: (msg: string) => void;
+  }
+): { asset: InputAssetReport; audit: BakedRegionalMapAudit | null } {
+  const resolved = path.resolve(packPath);
+  if (!fs.existsSync(resolved)) {
+    return {
+      asset: {
+        role: 'regional_2d_pack',
+        requestedPath: packPath,
+        resolvedPath: resolved,
+        status: 'unavailable',
+        fileSizeBytes: null,
+        snapshotId: null,
+        sourceSha256: null,
+        matchesCanonicalSnapshot: null,
+        coverageScope: 'unknown',
+        notes: [`Regional 2D RVMAP1 pack not found at "${resolved}".`],
+      },
+      audit: null,
+    };
+  }
+
+  let store: RegionalVectorMapSqliteStore;
+  try {
+    store = new RegionalVectorMapSqliteStore(resolved, {
+      allowCustomSnapshot: true,
+      allowSynthetic: true,
+    });
+  } catch (err: any) {
+    return {
+      asset: {
+        role: 'regional_2d_pack',
+        requestedPath: packPath,
+        resolvedPath: resolved,
+        status: 'error',
+        fileSizeBytes: fs.statSync(resolved).size,
+        snapshotId: null,
+        sourceSha256: null,
+        matchesCanonicalSnapshot: null,
+        coverageScope: 'unknown',
+        notes: [`Failed to open Regional 2D pack: ${err?.message ?? String(err)}`],
+      },
+      audit: null,
+    };
+  }
+
+  try {
+    const meta = store.getMetadata();
+    const manifestLayers = store.listManifestLayers();
+    const layerFeatureCounts: Record<string, number> = {};
+    for (const l of manifestLayers) {
+      layerFeatureCounts[l.layerId] = l.featureCount;
+    }
+
+    const matchesCanonical =
+      meta.snapshotMode === 'canonical' &&
+      meta.snapshotId === OVERIJSSEL_SNAPSHOT_ID &&
+      meta.sourceSha256.toLowerCase() === OVERIJSSEL_PBF_EXPECTED_SHA256.toLowerCase();
+
+    options.onProgress(`[Regional 2D Pack] Auditing buildings in ${resolved}...`);
+
+    const seenBuildingIds = new Set<string>();
+    const duplicateBuildingFeatureIds = emptyCountWithSamples();
+    const buildingsDetailStraddlingChunkBounds = emptyCountWithSamples();
+    const buildingTagKeyCounts = new Map<string, number>();
+
+    let buildingsMajorCount = 0;
+    let buildingsDetailCount = 0;
+    let wayBuildingFeatures = 0;
+    let relationBuildingFeatures = 0;
+    let multipolygonBuildingFeatures = 0;
+    let buildingFeaturesWithHoles = 0;
+    let totalBuildingHoles = 0;
+    let incompleteBuildingRelations = 0;
+    let nonPositiveAreaFeatures = 0;
+    const areaBucketsSqMeters = {
+      lt10: 0,
+      b10to100: 0,
+      b100to400: 0,
+      b400to2000: 0,
+      gte2000: 0,
+    };
+
+    const inspectBuildingFeature = (
+      feat: RegionalVectorFeature,
+      chunkBounds?: { minE: number; maxE: number; minN: number; maxN: number }
+    ) => {
+      if (seenBuildingIds.has(feat.id)) {
+        recordCountSample(
+          duplicateBuildingFeatureIds,
+          { id: feat.id, summary: `layer=${feat.layerId}` },
+          options.maxRepresentativeIds
+        );
+      } else {
+        seenBuildingIds.add(feat.id);
+      }
+
+      if (feat.osmType === 'way') wayBuildingFeatures += 1;
+      else if (feat.osmType === 'relation') relationBuildingFeatures += 1;
+
+      if (feat.geomType === 'MultiPolygon') {
+        multipolygonBuildingFeatures += 1;
+        const polys = feat.coords as [number, number][][][];
+        let holes = 0;
+        for (const p of polys) {
+          if (p.length > 1) holes += p.length - 1;
+        }
+        if (holes > 0) {
+          buildingFeaturesWithHoles += 1;
+          totalBuildingHoles += holes;
+        }
+      } else if (feat.geomType === 'Polygon') {
+        const rings = feat.coords as [number, number][][];
+        if (rings.length > 1) {
+          buildingFeaturesWithHoles += 1;
+          totalBuildingHoles += rings.length - 1;
+        }
+      }
+
+      if (feat.tags) {
+        if (feat.tags.incomplete === 'true') incompleteBuildingRelations += 1;
+        for (const k of Object.keys(feat.tags)) {
+          incrementBoundedMap(buildingTagKeyCounts, k, 256);
+        }
+      }
+
+      const area = feat.areaSqMeters ?? 0;
+      if (!Number.isFinite(area) || area <= 0) {
+        nonPositiveAreaFeatures += 1;
+      } else if (area < 10) {
+        areaBucketsSqMeters.lt10 += 1;
+      } else if (area < 100) {
+        areaBucketsSqMeters.b10to100 += 1;
+      } else if (area < 400) {
+        areaBucketsSqMeters.b100to400 += 1;
+      } else if (area < 2000) {
+        areaBucketsSqMeters.b400to2000 += 1;
+      } else {
+        areaBucketsSqMeters.gte2000 += 1;
+      }
+
+      if (chunkBounds) {
+        const bbox = computeFeatureBBoxUtm(feat);
+        if (
+          bbox &&
+          (bbox.minE < chunkBounds.minE ||
+            bbox.maxE > chunkBounds.maxE ||
+            bbox.minN < chunkBounds.minN ||
+            bbox.maxN > chunkBounds.maxN)
+        ) {
+          recordCountSample(
+            buildingsDetailStraddlingChunkBounds,
+            { id: feat.id, summary: `area=${Math.round(area)}m2` },
+            options.maxRepresentativeIds
+          );
+        }
+      }
+    };
+
+    // Inspect buildings_major (monolithic)
+    if ((layerFeatureCounts.buildings_major ?? 0) > 0) {
+      const majorFeats = decodeRegionalLayerPayload(
+        store.readEncodedLayerPayload('buildings_major')
+      );
+      buildingsMajorCount = majorFeats.length;
+      for (const f of majorFeats) inspectBuildingFeature(f);
+    }
+
+    // Inspect buildings_detail chunk by chunk (bounded memory!)
+    const detailChunks = store.listLayerChunks('buildings_detail');
+    const chunkSize = REGIONAL_VECTOR_LAYER_SPEC_BY_ID.buildings_detail.chunkSizeMeters ?? 4096;
+    for (const [cx, cy] of detailChunks) {
+      const encoded = store.readEncodedLayerChunkPayload('buildings_detail', cx, cy);
+      const chunkFeats = decodeRegionalLayerPayload(encoded);
+      buildingsDetailCount += chunkFeats.length;
+      const chunkBounds = {
+        minE: cx * chunkSize,
+        maxE: (cx + 1) * chunkSize,
+        minN: cy * chunkSize,
+        maxN: (cy + 1) * chunkSize,
+      };
+      for (const f of chunkFeats) inspectBuildingFeature(f, chunkBounds);
+    }
+
+    const isTwenteSubregion =
+      matchesCanonical && (meta.regionId.includes('twente') || meta.regionId.includes('hengelo'));
+
+    const audit: BakedRegionalMapAudit = {
+      packPath: resolved,
+      regionId: meta.regionId,
+      regionName: meta.regionName,
+      snapshotId: meta.snapshotId,
+      sourceSha256: meta.sourceSha256,
+      snapshotMode: meta.snapshotMode,
+      fileSizeBytes: store.getFileSizeBytes(),
+      totalFeatures: meta.totalFeatures,
+      totalVertices: meta.totalVertices,
+      layerFeatureCounts: Object.fromEntries(
+        REGIONAL_VECTOR_LAYER_IDS.map((id: RegionalVectorLayerId) => [
+          id,
+          layerFeatureCounts[id] ?? 0,
+        ])
+      ),
+      omittedCounts: meta.omittedCounts,
+      buildingsEmpirical: {
+        buildingsMajorCount,
+        buildingsDetailCount,
+        buildingsDetailChunkCount: detailChunks.length,
+        totalBuildingFeatures: buildingsMajorCount + buildingsDetailCount,
+        wayBuildingFeatures,
+        relationBuildingFeatures,
+        multipolygonBuildingFeatures,
+        buildingFeaturesWithHoles,
+        totalBuildingHoles,
+        incompleteBuildingRelations,
+        duplicateBuildingFeatureIds,
+        buildingsDetailStraddlingChunkBounds,
+        areaBucketsSqMeters,
+        buildingTagKeysPreserved: mapToSortedNamedCounts(buildingTagKeyCounts, 30),
+        nonPositiveAreaFeatures,
+      },
+      coverageNote: isTwenteSubregion
+        ? `Sub-region pack (${meta.regionId}) covers Twente only — does NOT establish empirical full-Overijssel rendering coverage.`
+        : `Pack (${meta.regionId}, mode=${meta.snapshotMode}) covers its configured extent only.`,
+    };
+
+    return {
+      asset: {
+        role: 'regional_2d_pack',
+        requestedPath: packPath,
+        resolvedPath: resolved,
+        status: 'available',
+        fileSizeBytes: store.getFileSizeBytes(),
+        snapshotId: meta.snapshotId,
+        sourceSha256: meta.sourceSha256,
+        matchesCanonicalSnapshot: matchesCanonical,
+        coverageScope: isTwenteSubregion ? 'subregion_twente' : 'synthetic_or_custom',
+        notes: [audit.coverageNote],
+      },
+      audit,
+    };
+  } finally {
+    store.close();
+  }
+}
+
+// ============================================================================
+// Stage 5: Geographic Coverage Matrix
+// ============================================================================
+
+function buildCoverageMatrix(params: {
+  pbf: PbfSourceInventory | null;
+  idx: SqliteIndexInventory | null;
+  localMosaic: BakedLocalMosaicAudit | null;
+  regionalPack: BakedRegionalMapAudit | null;
+  hasFullCanonicalSource: boolean;
+}): CoverageMatrixRow[] {
+  const { pbf, idx, localMosaic, regionalPack, hasFullCanonicalSource } = params;
+  const sourceBasis: EvidenceBasis =
+    pbf || idx
+      ? hasFullCanonicalSource
+        ? 'empirical_full_dataset'
+        : 'empirical_subregion_pack'
+      : 'unverified';
+  const bakedLocalBasis: EvidenceBasis = localMosaic
+    ? 'empirical_subregion_pack'
+    : 'implementation_and_tests';
+  const bakedRegionalBasis: EvidenceBasis = regionalPack
+    ? 'empirical_subregion_pack'
+    : 'implementation_and_tests';
+
+  const pk = (key: string): number | null => {
+    if (idx) return idx.primaryKeyCounts[key] ?? 0;
+    if (pbf) return pbf.primaryKeyCounts[key] ?? 0;
+    return null;
+  };
+
+  const tv = (tagEq: string): number | null => {
+    const list = idx?.topTagValues ?? pbf?.topTagValues;
+    if (!list) return null;
+    const found = list.find((e) => e.key === tagEq);
+    return found ? found.count : 0;
+  };
+
+  const sampleIdsForPrefix = (substr: string): string[] => {
+    const combos = idx?.topFeatureCombinations ?? pbf?.topFeatureCombinations ?? [];
+    const out: string[] = [];
+    for (const c of combos) {
+      if (c.key.includes(substr) && c.samples) {
+        for (const s of c.samples) {
+          if (!out.includes(s)) out.push(s);
+          if (out.length >= 4) return out;
+        }
+      }
+    }
+    return out;
+  };
+
+  const bldgDiag = idx?.regionalBuildingDiagnostics;
+  const sem = idx?.semanticNavigationCounts ?? null;
+
+  const hasRegionalBuildingDefects =
+    bldgDiag !== undefined
+      ? bldgDiag.duplicateTaggedBuildingMultipolygonOuters.count > 0 ||
+        bldgDiag.outerOnlyTaggedBuildingMultipolygons.count > 0 ||
+        bldgDiag.highwayPlusBuildingOverlapWays.count > 0 ||
+        bldgDiag.buildingsStraddling4096mChunkBoundary.count > 0
+      : true; // Known from code audit of RegionalVectorMapBuilder.ts & RegionalVectorMapSqliteStore.ts
+
+  const rows: CoverageMatrixRow[] = [
+    {
+      categoryId: 'buildings_physical',
+      categoryLabel: 'Buildings (physical footprints & multipolygons)',
+      osmTagSummary: 'building=* (excl. non-physical), architectural amenity/historic/man_made',
+      rawElementCount: pk('building'),
+      logicalFeatureCount: idx ? idx.rawVsLogicalCounts.logicalBuildingsTotalEstimate : null,
+      representativeIds: sampleIdsForPrefix('building='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Present as closed ways and type=multipolygon relations (plus rare unclosed ways).',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale:
+            'Stored with full tags and refs in OverijsselIndexBuilder; ways with missing node refs are omitted from way_rtree.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'Local 3D preserves full osmTags on BuildingFeature & OSMTILE1 featureInfos; Regional 2D strips tags to {building, amenity, parts, holes} and drops tags in compact runtime OL mode. Height/levels/roof:shape/addr:* are not preserved in Regional 2D.',
+        },
+        local3dLive: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'Extrudes closed Polygon/MultiPolygon buildings with holes, height, min_height, levels, and roof-only archetypes. Known defect: accepts building=demolished|razed|proposed|planned as physical 3D buildings; ignores roof:shape pitched roofs.',
+        },
+        local3dBaked: {
+          state: localMosaic ? 'partially_supported' : 'unverified',
+          evidenceBasis: bakedLocalBasis,
+          rationale: localMosaic
+            ? `Uses same GeometryBuilder path baked into OSMTILE1 (${localMosaic.sampledFeaturesByCategory.building ?? 0} sampled building featureInfos); inherits non-physical tag inclusion and ignores building:part.`
+            : 'No baked Local 3D mosaic supplied; shares live GeometryBuilder behavior plus tile-boundary clipping.',
+        },
+        regional2d: {
+          state: hasRegionalBuildingDefects ? 'incorrect' : 'partially_supported',
+          evidenceBasis: bakedRegionalBasis,
+          rationale:
+            'RVMAP1 v1.2.0 renders buildings_major (>=400 m², <=14 m/px) and chunked buildings_detail (<400 m², <=6 m/px), but exhibits confirmed defects: (1) duplicate emission of outer ways that also carry building=* on multipolygon relations (painting over courtyard holes), (2) lost courtyard holes on outer-only-tagged multipolygons, (3) highway+building overlap ways swallowed before building check, (4) centroid-only 4,096 m chunk assignment causing boundary straddler pop-in, (5) independent outer/hole DP simplification.',
+        },
+      },
+      lossStage: 'regional2d_builder_and_chunking / local3d_non_physical_filter',
+      semanticNavigationRelevance: 'high',
+      notes:
+        'Zoom-dependent visibility (>14 m/px no buildings; 6–14 m/px >=400 m² only) is deliberate scale policy and distinct from the builder/chunking defects above.',
+    },
+    {
+      categoryId: 'building_parts_and_3d_relations',
+      categoryLabel: 'Building parts & 3D building relations',
+      osmTagSummary: 'building:part=*, type=building relations',
+      rawElementCount:
+        idx !== null
+          ? idx.regionalBuildingDiagnostics.standaloneBuildingParts.count +
+            idx.regionalBuildingDiagnostics.typeBuildingRelations.count
+          : pk('building:part'),
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix('building:part='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Mapped in OSM for multi-level/complex roofs, towers, and overhangs.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Stored in ways/relations tables; type=building relations are dropped by osmtogeojson during OverijsselOsmStore.queryBBox().',
+        },
+        semanticPreservation: {
+          state: 'unsupported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Dropped before LocalGeoJsonProvider (relations) and ignored by FeatureCatalogue (building:part ways collapsed into "untagged").',
+        },
+        local3dLive: {
+          state: 'unsupported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'FeatureCatalogue.ts has no match for building:part=*; collapsed to unsupported ("untagged").',
+        },
+        local3dBaked: {
+          state: 'unsupported',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Excluded during bake via FeatureCatalogue.',
+        },
+        regional2d: {
+          state: 'unsupported',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'RegionalVectorMapBuilder ignores building:part=* (incidentalWays) and rejects type=building relations (only type=multipolygon accepted).',
+        },
+      },
+      lossStage: 'osmtogeojson_and_feature_classification',
+      semanticNavigationRelevance: 'medium',
+      notes: 'Important when complex structures have overhang/passage clearances or no standalone building=* outline.',
+    },
+    {
+      categoryId: 'non_physical_buildings',
+      categoryLabel: 'Non-physical / demolished / proposed buildings',
+      osmTagSummary: 'building=demolished|razed|removed|destroyed|proposed|planned|no',
+      rawElementCount: bldgDiag
+        ? bldgDiag.nonPhysicalBuildingWays.count + bldgDiag.nonPhysicalBuildingRelations.count
+        : null,
+      logicalFeatureCount: bldgDiag
+        ? bldgDiag.nonPhysicalBuildingWays.count + bldgDiag.nonPhysicalBuildingRelations.count
+        : null,
+      representativeIds: bldgDiag?.nonPhysicalBuildingWays.samples.map((s) => s.id) ?? [],
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Lifecycle-tagged OSM elements representing non-existent or planned buildings.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Preserved verbatim in SQLite index.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Distinguished by RegionalVectorMapBuilder (NON_PHYSICAL_BUILDING_VALUES) but NOT by FeatureCatalogue.',
+        },
+        local3dLive: {
+          state: 'incorrect',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'FeatureCatalogue.ts line 340 checks only `props.building && props.building !== "no"`, extruding demolished/razed/proposed/planned buildings as solid 3D structures.',
+        },
+        local3dBaked: {
+          state: localMosaic ? 'incorrect' : 'unverified',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Inherits FeatureCatalogue defect when baking OSMTILE1 packs.',
+        },
+        regional2d: {
+          state: 'intentionally_excluded',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Explicitly excluded via NON_PHYSICAL_BUILDING_VALUES and counted in omittedCounts.nonPhysicalBuildingsOmitted.',
+        },
+      },
+      lossStage: 'local3d_feature_catalogue_missing_lifecycle_filter',
+      semanticNavigationRelevance: 'high',
+      notes: 'Demolished/proposed buildings rendered as solid obstacles corrupt both visual truth and future walkable/footprint semantics.',
+    },
+    {
+      categoryId: 'roads_vehicular',
+      categoryLabel: 'Vehicular roads & streets',
+      osmTagSummary: 'highway=motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|track|*_link',
+      rawElementCount: pk('highway'),
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix('highway='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Open and closed ways with rich width/lanes/oneway/surface/access/maxspeed tags.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Indexed in way_rtree; OverijsselOsmStore attaches verified _nodeIds via OsmNodeIdEnricher.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'RoadNetworkBuilder preserves roadClass, width, oneway, surface, lanes, layer, bridge/tunnel/placementClassification, and OSM node IDs. Access tags (access/motor_vehicle/hgv/foot/bicycle), maxspeed, maxheight, smoothness, sidewalk, and turn:lanes remain in raw osmTags only and are not normalized into graph semantics; Regional 2D strips all routing tags.',
+        },
+        local3dLive: {
+          state: 'supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'E2+ surface-first road renderer with graph topology, junctions, bridges, tunnels, and markings (owner-accepted TKT-026). Note: highway=proposed|planned|abandoned|razed are unsupported.',
+        },
+        local3dBaked: {
+          state: localMosaic ? 'partially_supported' : 'unverified',
+          evidenceBasis: bakedLocalBasis,
+          rationale: localMosaic
+            ? 'Baked via E2+ surface-first into OSMTILE1 shards; broader cross-shard seam continuity across 218 Twente interfaces remains open (TKT-032/TKT-034).'
+            : 'No baked Local 3D mosaic supplied; cross-shard seam gate (TKT-032) remains open.',
+        },
+        regional2d: {
+          state: 'partially_supported',
+          evidenceBasis: bakedRegionalBasis,
+          rationale:
+            'Renders motorway..tertiary + residential/unclassified/living_street across transport_primary & transport_secondary with visual continuity. Deliberately omits highway=service|track|footway|cycleway|path|steps|pedestrian (minorRoadsOmitted) and isolated short stubs.',
+        },
+      },
+      lossStage: 'regional2d_minor_road_omission / semantic_access_unmodeled',
+      semanticNavigationRelevance: 'high',
+      notes: 'E2+ renders surface geometry accurately; road polygon areas (area=yes on highway=pedestrian/service) are classified as landuse plazas rather than road edges.',
+    },
+    {
+      categoryId: 'pedestrian_and_cycle_paths',
+      categoryLabel: 'Pedestrian, cycle & micro-mobility paths',
+      osmTagSummary: 'highway=footway|cycleway|path|pedestrian|steps|bridleway|corridor|elevator',
+      rawElementCount:
+        tv('highway=footway') !== null
+          ? (tv('highway=footway') ?? 0) +
+            (tv('highway=cycleway') ?? 0) +
+            (tv('highway=path') ?? 0) +
+            (tv('highway=pedestrian') ?? 0) +
+            (tv('highway=steps') ?? 0)
+          : null,
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix('highway=footway'),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Dense Dutch cycleway/footway/steps network including crossing ways and sidewalk tags on parent roads.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Fully indexed in way_rtree with node refs.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'Classified as non-vehicular road classes in Local 3D (footway/cycleway/path/pedestrian/steps). Implicit sidewalks tagged via sidewalk=* on road ways are NOT synthesized into pedestrian edges; highway=elevator and crossing=* attributes are unmodeled.',
+        },
+        local3dLive: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Footways, cycleways, paths, pedestrian ways, and steps render on E2+ surface; highway=corridor/elevator and point highway=crossing/steps are unsupported.',
+        },
+        local3dBaked: {
+          state: localMosaic ? 'partially_supported' : 'unverified',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Baked in OSMTILE1 when classified by FeatureCatalogue; point crossings and implicit sidewalks absent.',
+        },
+        regional2d: {
+          state: 'intentionally_excluded',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Explicitly excluded in OMITTED_MINOR_HIGHWAYS (minorRoadsOmitted) as regional strategic overview policy.',
+        },
+      },
+      lossStage: 'regional2d_policy / local3d_point_crossings_and_sidewalk_tags',
+      semanticNavigationRelevance: 'high',
+      notes: 'Critical for pedestrian navigation and colony-agent movement in World Builder.',
+    },
+    {
+      categoryId: 'railways_and_transit',
+      categoryLabel: 'Railways, tramways & rail topology nodes',
+      osmTagSummary: 'railway=rail|light_rail|tram|subway|narrow_gauge|monorail|preserved|disused|switch|level_crossing|crossing|platform',
+      rawElementCount: pk('railway'),
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix('railway='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Rail ways plus topological point nodes (switch, level_crossing, crossing, buffer_stop, signal, station).',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Indexed in way_rtree and tagged_node_rtree.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'LocalGeoJsonProvider captures railway=switch|level_crossing|railway_crossing|crossing into topologyInfrastructurePoints and preserves gauge/electrified/service/usage on rail parts. Public transport relations (type=route/public_transport) and signals/buffer_stops are discarded.',
+        },
+        local3dLive: {
+          state: 'supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'R+ surface-first railway renderer (ballast, 3D sleepers, twin rails, switches, crossings, owner-accepted TKT-026). Railway platforms render as landuse; signals/buffer_stops unsupported.',
+        },
+        local3dBaked: {
+          state: localMosaic ? 'partially_supported' : 'unverified',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Baked into OSMTILE1 with sleeper boxes; cross-shard sleeper/ribbon phase continuity remains part of open TKT-032/TKT-034 gate.',
+        },
+        regional2d: {
+          state: 'partially_supported',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Renders railway=rail and railway=light_rail (splitting yard/spur/siding into transport_secondary). Omits tram/narrow_gauge/disused/preserved and level_crossing nodes.',
+        },
+      },
+      lossStage: 'regional2d_non_mainline_rail / transit_relations',
+      semanticNavigationRelevance: 'high',
+      notes: 'Railways act as both transit corridors and major pedestrian/vehicle barriers except at level_crossing / grade-separated crossings.',
+    },
+    {
+      categoryId: 'bridges_tunnels_grade_separation',
+      categoryLabel: 'Bridges, tunnels, culverts & vertical layers',
+      osmTagSummary: 'bridge=*, tunnel=*, layer=*, covered=*, cutting=*, location=underground, man_made=bridge',
+      rawElementCount: sem
+        ? sem.bridgeTaggedWays + sem.tunnelTaggedWays + sem.coveredTaggedWays + sem.cuttingTaggedWays
+        : null,
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix('bridge='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Tagged on highway/railway/waterway ways and occasionally man_made=bridge polygons.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'All vertical/placement tags preserved in SQLite.',
+        },
+        semanticPreservation: {
+          state: 'supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'InfrastructurePlacementClassifier.ts cleanly separates elevated bridges, subterranean tunnels, culverts, building_passages, covered arcades, open cuttings, relative layer<0, and conflicting tags, and persists placementClassification into OSMTILE1.',
+        },
+        local3dLive: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'Generates elevated bridge decks/substructure/piers, tunnel portals/underground traces, and surface covered/culvert spans. Multi-tier (>2 level) stacking, man_made=bridge outline polygons, and maxheight clearances are only partially represented.',
+        },
+        local3dBaked: {
+          state: localMosaic ? 'partially_supported' : 'unverified',
+          evidenceBasis: bakedLocalBasis,
+          rationale:
+            'Placement classification survives into OSMTILE1 featureInfos; long bridges/tunnels crossing 4×4 shard boundaries remain subject to TKT-032 seam verification.',
+        },
+        regional2d: {
+          state: 'unsupported',
+          evidenceBasis: bakedRegionalBasis,
+          rationale:
+            'Regional 2D flattens all transport ways to 2D without bridge/tunnel/layer tags, stacking order, or portal semantics.',
+        },
+      },
+      lossStage: 'regional2d_2d_flattening / shard_boundary_long_spans',
+      semanticNavigationRelevance: 'high',
+      notes: 'Essential for distinguishing true at-grade junctions from grade-separated non-intersecting crossings.',
+    },
+    {
+      categoryId: 'barriers_linear_and_area',
+      categoryLabel: 'Linear & polygonal barriers (walls, fences, hedges, kerbs)',
+      osmTagSummary: 'barrier=wall|fence|hedge|retaining_wall|city_wall|guard_rail|handrail|ditch|jersey_barrier|kerb|embankment|*',
+      rawElementCount: sem ? sem.barrierOpenWays + sem.barrierClosedWays : pk('barrier'),
+      logicalFeatureCount: sem ? sem.barrierOpenWays + sem.barrierClosedWays : null,
+      representativeIds: sampleIdsForPrefix('barrier='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Mapped as open ways, closed area ways (e.g. hedges/walls), and point nodes.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Stored in SQLite way_rtree.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'Local 3D preserves 11 linear barrier subtypes (plus natural=tree_row) with osmTags and rawOsmNodeIds; closed polygonal barriers and uncatalogued linear barriers (kerb, embankment, cable_barrier, bollard lines) are dropped.',
+        },
+        local3dLive: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'Renders 11 linear barrier values as extruded walls/hedges/fences. Drops closed Polygon barriers (FeatureCatalogue checks isLine only) and uncatalogued barrier=* values (kerb, gate on way, block, etc.).',
+        },
+        local3dBaked: {
+          state: localMosaic ? 'partially_supported' : 'unverified',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Same linear subset baked into OSMTILE1 barriers layer.',
+        },
+        regional2d: {
+          state: 'intentionally_excluded',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Explicitly skipped at RegionalVectorMapBuilder.ts line 791 as sub-regional micro-detail (incidentalWays).',
+        },
+      },
+      lossStage: 'feature_catalogue_polygon_and_subtype_filter',
+      semanticNavigationRelevance: 'high',
+      notes: 'Barriers constrain pedestrian/vehicle traversal; closed-way hedges/fences are common in Dutch residential areas and currently lost.',
+    },
+    {
+      categoryId: 'barriers_point_gates_bollards',
+      categoryLabel: 'Point barriers & access controls (gates, bollards, stiles)',
+      osmTagSummary: 'node barrier=gate|bollard|lift_gate|swing_gate|cycle_barrier|stile|kissing_gate|block|cattle_grid|toll_booth',
+      rawElementCount: sem ? sem.barrierNodes : null,
+      logicalFeatureCount: sem ? sem.barrierNodes : null,
+      representativeIds: sampleIdsForPrefix('node:barrier='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Mapped directly on road/path way nodes to denote passability restrictions.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Stored in nodes and tagged_node_rtree with full access/foot/bicycle/locked tags.',
+        },
+        semanticPreservation: {
+          state: 'unsupported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'Not captured by LocalGeoJsonProvider.classifyInfrastructurePointKind() and rejected by FeatureCatalogue (barrier only matches LineString). Discarded before topology graph construction.',
+        },
+        local3dLive: {
+          state: 'unsupported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'All point barrier=* nodes return category="unsupported".',
+        },
+        local3dBaked: {
+          state: 'unsupported',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Absent from OSMTILE1 packs.',
+        },
+        regional2d: {
+          state: 'intentionally_excluded',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Excluded as sub-regional micro-detail (incidentalNodes).',
+        },
+      },
+      lossStage: 'local_geojson_provider_and_feature_catalogue',
+      semanticNavigationRelevance: 'high',
+      notes: 'High-priority navigation gap: bollards and gates split vehicular from pedestrian/cyclist access on shared ways.',
+    },
+    {
+      categoryId: 'entrances_and_doors',
+      categoryLabel: 'Building entrances & doors',
+      osmTagSummary: 'entrance=*, door=*',
+      rawElementCount: sem ? sem.entranceNodes + sem.doorNodes : pk('entrance'),
+      logicalFeatureCount: sem ? sem.entranceNodes + sem.doorNodes : null,
+      representativeIds: sampleIdsForPrefix('entrance='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Point nodes typically placed directly on building outline rings, often with addr:housenumber/access/wheelchair.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Preserved in nodes and tagged_node_rtree.',
+        },
+        semanticPreservation: {
+          state: 'unsupported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Completely discarded by FeatureCatalogue (not even in diagnostic candidateKeys -> collapsed to "untagged") and ignored by RegionalVectorMapBuilder.',
+        },
+        local3dLive: {
+          state: 'unsupported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Dropped as unsupported ("untagged").',
+        },
+        local3dBaked: {
+          state: 'unsupported',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Absent from OSMTILE1 packs.',
+        },
+        regional2d: {
+          state: 'intentionally_excluded',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Sub-regional building access detail (incidentalNodes).',
+        },
+      },
+      lossStage: 'feature_catalogue_unrecognized_key',
+      semanticNavigationRelevance: 'high',
+      notes: 'Does not require 3D rendering to be critical for World Builder semantic building-entry graphs.',
+    },
+    {
+      categoryId: 'waterways_and_water_bodies',
+      categoryLabel: 'Waterways (rivers, canals, streams, ditches) & water bodies',
+      osmTagSummary: 'waterway=*, natural=water|wetland|coastline, landuse=reservoir|basin',
+      rawElementCount:
+        pk('waterway') !== null ? (pk('waterway') ?? 0) + (tv('natural=water') ?? 0) : null,
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix('waterway='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Linear waterways (including Dutch ditch/drain networks), polygonal water bodies, and multipolygon lakes/rivers.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Indexed in way_rtree and relation_rtree; waterway=* collection relations are not expanded beyond 500 members.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'Local 3D preserves waterwayType, width, intermittent, culvert placementClassification, and osmTags; linear waterway relations (type=waterway) are skipped by FeatureCatalogue. Regional 2D keeps rivers/canals and water bodies >= 8,000 m².',
+        },
+        local3dLive: {
+          state: 'supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Renders polygonal water bodies and linear river/canal/stream/ditch/drain ribbons; culvert waterways suppressed on surface.',
+        },
+        local3dBaked: {
+          state: localMosaic ? 'partially_supported' : 'unverified',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Baked in OSMTILE1 water layer; large multipolygon water bodies across shard borders remain subject to TKT-032 seam validation.',
+        },
+        regional2d: {
+          state: 'partially_supported',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Renders major water polygons (>=8,000 m²) and linear river/canal waterways; intentionally omits streams/ditches/drains and small ponds (<8,000 m²).',
+        },
+      },
+      lossStage: 'regional2d_small_water_and_ditches / linear_waterway_relations',
+      semanticNavigationRelevance: 'high',
+      notes: 'Waterways and ditches are major traversal obstacles in Overijssel/Twente outside bridges and culverts.',
+    },
+    {
+      categoryId: 'landuse_natural_and_open_areas',
+      categoryLabel: 'Land use, parks, forests & natural ground cover',
+      osmTagSummary: 'landuse=*, natural=*, leisure=park|garden|pitch|playground|nature_reserve|*',
+      rawElementCount:
+        pk('landuse') !== null
+          ? (pk('landuse') ?? 0) + (pk('natural') ?? 0) + (pk('leisure') ?? 0)
+          : null,
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix('landuse='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Extensive agricultural, forest, meadow, residential, industrial, commercial, heath, wetland, and park polygons/multipolygons.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Indexed in way_rtree and relation_rtree; very large relations (>5,000 members) skipped in Regional 2D.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'Local 3D classifies most common landuse/natural/leisure polygons with surface-priority subtraction, but flattens fine distinctions (e.g. crop, wood density, private vs public access) and ignores non-forest open-area traversability semantics.',
+        },
+        local3dLive: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Renders broad landuse/park/forest/wetland/meadow/farmland/pitch polygons and procedural forest trees; some rarer natural/landuse values fall through to unsupported.',
+        },
+        local3dBaked: {
+          state: localMosaic ? 'partially_supported' : 'unverified',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Baked into landuse/parks/foliage layers; cross-shard multipolygon seam parity remains open (TKT-032).',
+        },
+        regional2d: {
+          state: 'partially_supported',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Coarse land_water_overview (>=25,000 m² for landuse/forest/built_up/heath_wetland); deliberately omits smaller local parcels and farmland.',
+        },
+      },
+      lossStage: 'regional2d_overview_min_area / semantic_traversability_unmodeled',
+      semanticNavigationRelevance: 'medium',
+      notes: 'Important for classifying open traversable terrain, movement cost modifiers, and resource zones.',
+    },
+    {
+      categoryId: 'parking_and_service_access',
+      categoryLabel: 'Parking lots, service areas & civic yards',
+      osmTagSummary: 'amenity=parking|parking_space|fuel|loading_dock, parking=*, highway=service',
+      rawElementCount: sem ? sem.parkingAreas + sem.parkingNodes + sem.serviceRoads : null,
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix('amenity=parking'),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Mapped as surface parking polygons, parking_space polygons, nodes, multi-storey buildings, and service/parking_aisle ways.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Fully indexed in SQLite.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'Local 3D renders parking polygons with procedural stall lines and service roads as road features, but does not link parking polygons to connecting service/parking_aisle graph edges or preserve capacity/fee/access semantics structurally.',
+        },
+        local3dLive: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Surface parking polygons and service ways render; amenity=parking point nodes are unsupported.',
+        },
+        local3dBaked: {
+          state: localMosaic ? 'partially_supported' : 'unverified',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Baked as landuse + road meshes in OSMTILE1.',
+        },
+        regional2d: {
+          state: 'intentionally_excluded',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Service ways and parking lots are excluded as sub-regional detail.',
+        },
+      },
+      lossStage: 'semantic_lot_to_road_connectivity / parking_nodes',
+      semanticNavigationRelevance: 'high',
+      notes: 'Relevant to vehicle staging, loading, and last-mile service access in World Builder.',
+    },
+    {
+      categoryId: 'turn_restrictions_and_traffic_controls',
+      categoryLabel: 'Turn restrictions, crossings & traffic control nodes',
+      osmTagSummary: 'type=restriction relations, highway=traffic_signals|stop|give_way|crossing|turning_circle|mini_roundabout',
+      rawElementCount: sem
+        ? sem.turnRestrictionRelations + sem.highwayCrossingNodes
+        : pk('restriction'),
+      logicalFeatureCount: sem ? sem.turnRestrictionRelations + sem.highwayCrossingNodes : null,
+      representativeIds: sampleIdsForPrefix('type=restriction'),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Mapped via type=restriction relations (from/via/to members) and highway=* nodes on ways.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Stored verbatim in SQLite relations and tagged_node_rtree tables.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'highway=crossing nodes are captured in topologyInfrastructurePoints. ALL type=restriction relations are dropped by osmtogeojson before LocalGeoJsonProvider; traffic_signals/stop/give_way/mini_roundabout are dropped by FeatureCatalogue.',
+        },
+        local3dLive: {
+          state: 'unsupported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Not rendered visually (except street_lamp); type=restriction relations never reach LocalGeoJsonProvider.',
+        },
+        local3dBaked: {
+          state: 'unsupported',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Not present in OSMTILE1 payloads.',
+        },
+        regional2d: {
+          state: 'intentionally_excluded',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Non-physical traffic-rule relations and point traffic controls excluded from 2D strategic overview.',
+        },
+      },
+      lossStage: 'osmtogeojson_drops_restriction_relations / feature_catalogue',
+      semanticNavigationRelevance: 'high',
+      notes: 'Turn restrictions are preserved in SQLite `relations` and must be read directly from the SQLite store (bypassing osmtogeojson) by future World Builder navigation builders.',
+    },
+    {
+      categoryId: 'street_furniture_and_pois',
+      categoryLabel: 'Street furniture, trees, landmarks & POIs',
+      osmTagSummary: 'natural=tree, highway=street_lamp, amenity=bench|waste_basket|*, shop=*, tourism=*, historic=*, man_made=*',
+      rawElementCount:
+        pk('amenity') !== null
+          ? (pk('amenity') ?? 0) +
+            (pk('shop') ?? 0) +
+            (pk('tourism') ?? 0) +
+            (pk('historic') ?? 0) +
+            (pk('man_made') ?? 0)
+          : null,
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix('node:amenity='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'High-volume point nodes (trees, lamps, benches, waste baskets, shops, public transport stops, utilities).',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Stored in tagged_node_rtree and nodes table with all tags.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'FeatureCatalogue classifies natural=tree, highway=street_lamp, amenity=fountain/bench/post_box/bicycle_parking, and selected man_made/historic/tourism landmarks; most shops, benches/waste_baskets/bus_stops/utility poles/advertising/information nodes are dropped as unsupported.',
+        },
+        local3dLive: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Renders individual 3D trees and selected point landmarks; most urban street furniture and commercial POIs are unsupported.',
+        },
+        local3dBaked: {
+          state: localMosaic ? 'partially_supported' : 'unverified',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Trees instanced into foliage batches; unsupported POIs absent from OSMTILE1.',
+        },
+        regional2d: {
+          state: 'partially_supported',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Captures place=* settlements, railway=station/halt nodes, and hospital/emergency nodes only; other POIs intentionally excluded (incidentalNodes).',
+        },
+      },
+      lossStage: 'feature_catalogue_poi_filter',
+      semanticNavigationRelevance: 'low',
+      notes: 'Shops/amenities/public_transport stops are semantically useful for World Builder POI/resource tagging even if unrendered.',
+    },
+    {
+      categoryId: 'utilities_power_and_pipelines',
+      categoryLabel: 'Power, telecom & utility infrastructure',
+      osmTagSummary: 'power=*, telecom=*, pipeline=*, man_made=pipeline|mast|works|wastewater_plant',
+      rawElementCount:
+        pk('power') !== null
+          ? (pk('power') ?? 0) + (pk('telecom') ?? 0) + (pk('pipeline') ?? 0)
+          : null,
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix('power='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Power lines, towers, poles, substations, generators, transformers, pipelines, telecom cabinets.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Stored verbatim in SQLite index.',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Only power=substation/plant polygons are classified (as industrial landuse); power=line/tower/pole/generator/transformer, telecom=*, and pipeline=* are discarded.',
+        },
+        local3dLive: {
+          state: 'unsupported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Power lines, poles, towers, wind turbines, solar panels, and pipelines are unsupported (except substation/plant polygons).',
+        },
+        local3dBaked: {
+          state: 'unsupported',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Absent from OSMTILE1 packs (except substation/plant landuse).',
+        },
+        regional2d: {
+          state: 'unsupported',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'No regional utility layer implemented.',
+        },
+      },
+      lossStage: 'feature_catalogue_and_regional_builder',
+      semanticNavigationRelevance: 'low',
+      notes: 'Relevant for future colony infrastructure/power-grid semantics, not required for baseline pathfinding.',
+    },
+    {
+      categoryId: 'addresses_and_places',
+      categoryLabel: 'Addresses, settlements & administrative boundaries',
+      osmTagSummary: 'addr:housenumber, place=*, boundary=administrative',
+      rawElementCount:
+        sem !== null
+          ? sem.addressHousenumberElements + (pk('place') ?? 0) + (pk('boundary') ?? 0)
+          : pk('place'),
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix('place='),
+      stages: {
+        source: {
+          state: pbf || idx ? 'supported' : 'unverified',
+          evidenceBasis: sourceBasis,
+          rationale: 'Standalone Dutch BAG address nodes, address tags on buildings, place=* settlement nodes, and boundary=administrative relations.',
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Stored in SQLite; OverijsselSearchIndex indexes names/places/addresses into FTS5. boundary=administrative relations are not member-expanded in queryBBox().',
+        },
+        semanticPreservation: {
+          state: 'partially_supported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale:
+            'Addresses attached directly to building ways survive in BuildingFeature.osmTags; standalone addr:housenumber nodes (common in Dutch BAG data!) are dropped by FeatureCatalogue as "untagged".',
+        },
+        local3dLive: {
+          state: 'unsupported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: 'Standalone address nodes, place nodes, and administrative boundaries are not rendered in Local 3D.',
+        },
+        local3dBaked: {
+          state: 'unsupported',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Standalone address nodes absent from OSMTILE1; building-attached addr:* survives in osmTags.',
+        },
+        regional2d: {
+          state: 'partially_supported',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'place=city|town|village|hamlet|suburb nodes rendered in settlements_major/minor; administrative boundaries and address nodes excluded (boundary_context uses static Overijssel extract polygon only).',
+        },
+      },
+      lossStage: 'feature_catalogue_standalone_addr_nodes / query_bbox_boundary_skip',
+      semanticNavigationRelevance: 'medium',
+      notes: 'Standalone BAG address nodes in Overijssel often mark building units/entrances and should be spatially associated with buildings in a semantic World Builder.',
+    },
+  ];
+
+  // Dynamically append any additional primary OSM keys observed in the dataset that are NOT
+  // already covered above so unsupported source features are NEVER silently dropped!
+  const coveredPrimaryKeys = new Set<string>([
+    'building',
+    'building:part',
+    'highway',
+    'railway',
+    'waterway',
+    'barrier',
+    'entrance',
+    'door',
+    'natural',
+    'landuse',
+    'leisure',
+    'amenity',
+    'man_made',
+    'power',
+    'telecom',
+    'pipeline',
+    'shop',
+    'tourism',
+    'historic',
+    'place',
+    'boundary',
+    'restriction',
+    'addr:housenumber',
+    'untagged',
+  ]);
+
+  const observedPrimaryCounts = idx?.primaryKeyCounts ?? pbf?.primaryKeyCounts ?? {};
+  const extraPrimaryKeys = Object.entries(observedPrimaryCounts)
+    .filter(([k, cnt]) => cnt > 0 && !coveredPrimaryKeys.has(k))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 20);
+
+  for (const [extraKey, cnt] of extraPrimaryKeys) {
+    rows.push({
+      categoryId: `discovered_unmapped_${extraKey.replace(/[^a-z0-9_]/gi, '_')}`,
+      categoryLabel: `Discovered OSM domain: ${extraKey}=*`,
+      osmTagSummary: `${extraKey}=* (dataset-derived, unmapped in current renderers)`,
+      rawElementCount: cnt,
+      logicalFeatureCount: null,
+      representativeIds: sampleIdsForPrefix(`${extraKey}=`),
+      stages: {
+        source: {
+          state: 'supported',
+          evidenceBasis: sourceBasis,
+          rationale: `Observed ${cnt.toLocaleString('en-US')} raw elements in audited dataset.`,
+        },
+        indexed: {
+          state: idx ? 'supported' : 'unverified',
+          evidenceBasis: idx ? sourceBasis : 'implementation_and_tests',
+          rationale: 'Stored in SQLite nodes/ways/relations tables with full tags_json.',
+        },
+        semanticPreservation: {
+          state: 'unsupported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: `Key "${extraKey}" is not normalized into semantic/topology models and may be collapsed to "untagged" in FeatureCatalogue diagnostics.`,
+        },
+        local3dLive: {
+          state: 'unsupported',
+          evidenceBasis: 'implementation_and_tests',
+          rationale: `No dedicated Local 3D renderer handling for primary key "${extraKey}".`,
+        },
+        local3dBaked: {
+          state: 'unsupported',
+          evidenceBasis: bakedLocalBasis,
+          rationale: 'Not emitted into OSMTILE1 tile payloads.',
+        },
+        regional2d: {
+          state: 'unsupported',
+          evidenceBasis: bakedRegionalBasis,
+          rationale: 'Not emitted into RVMAP1 regional layers.',
+        },
+      },
+      lossStage: 'feature_catalogue_and_regional_builder',
+      semanticNavigationRelevance:
+        extraKey === 'public_transport' ||
+        extraKey === 'route' ||
+        extraKey === 'indoor' ||
+        extraKey === 'aeroway' ||
+        extraKey === 'military'
+          ? 'medium'
+          : 'low',
+      notes: 'Automatically derived from dataset inventory so unmapped OSM categories are explicitly accounted for.',
+    });
+  }
+
+  return rows;
+}
+
+// ============================================================================
+// Stage 6: Semantic & Navigation Readiness Assessment (Section 8)
+// ============================================================================
+
+function buildSemanticNavigationAssessment(
+  idx: SqliteIndexInventory | null
+): SemanticNavigationDomainAssessment[] {
+  const s = idx?.semanticNavigationCounts ?? null;
+  return [
+    {
+      domainId: 'feature_identity_provenance',
+      label: 'Stable geographic feature identity and provenance',
+      sourceDataState: 'available',
+      indexedState: 'preserved',
+      local3dPipelineState: 'transformed',
+      regional2dState: 'preserved',
+      mappedFacts:
+        'OSM element type (node/way/relation) and 64-bit numeric ID plus canonical PBF SHA-256 snapshot identity.',
+      processingAssumptions:
+        'Local 3D appends part suffixes (way/123-0), merges chained roads into sourceFeatureIds arrays, and strips PBF version/changeset/timestamp metadata at ingestion. Regional 2D emits stable osm:<type>:<id> IDs (lazily parsed in compact mode), but loses member-way-to-relation links.',
+      observedCounts: idx
+        ? {
+            nodes: idx.tableRowCounts.nodes,
+            ways: idx.tableRowCounts.ways,
+            relations: idx.tableRowCounts.relations,
+          }
+        : null,
+      worldBuilderImplications:
+        'SQLite index already provides a deterministic snapshot-pinned identity foundation; World Builder should keep canonical (osmType, osmId) separate from derived display-geometry part IDs.',
+    },
+    {
+      domainId: 'building_footprints_and_entrances',
+      label: 'Building footprints and entrances',
+      sourceDataState: 'available',
+      indexedState: 'preserved',
+      local3dPipelineState: 'transformed',
+      regional2dState: 'transformed',
+      mappedFacts:
+        'Building footprints (closed ways + multipolygon outer/inner rings), building:part=*, height/levels, and entrance=*/door=* point nodes on building perimeters.',
+      processingAssumptions:
+        'Local 3D clamps building height >= 2.5 m (default 12 m / 3.2 m per level when unmapped), rejects self-intersecting rings, renders demolished/proposed buildings as solid, and discards all entrance=*/door=* and building:part=* elements. Regional 2D simplifies footprints (0.6 m / 1.5 m), drops holes < 4 m², and duplicates multipolygon outer ways carrying building=*.',
+      observedCounts: s
+        ? {
+            logicalBuildingsEstimate: idx!.rawVsLogicalCounts.logicalBuildingsTotalEstimate,
+            entranceNodes: s.entranceNodes,
+            doorNodes: s.doorNodes,
+            standaloneBuildingParts: idx!.regionalBuildingDiagnostics.standaloneBuildingParts.count,
+            buildingLevelsTagged: s.buildingLevelsTaggedBuildings,
+            heightTagged: s.heightTaggedBuildings,
+          }
+        : null,
+      worldBuilderImplications:
+        'Semantic World Builder must read buildings + entrances directly from SQLite, filter non-physical lifecycle tags, deduplicate multipolygon member ways, and bind entrance nodes to building footprints via shared OSM node IDs.',
+    },
+    {
+      domainId: 'connectivity_and_junctions',
+      label: 'Connectivity and junctions',
+      sourceDataState: 'available',
+      indexedState: 'preserved',
+      local3dPipelineState: 'preserved',
+      regional2dState: 'discarded',
+      mappedFacts:
+        'Explicit shared OSM node IDs between intersecting road/path/railway ways, railway=switch, railway=level_crossing, and highway=crossing nodes.',
+      processingAssumptions:
+        'Local 3D RoadNetworkBuilder/RailwayNetworkBuilder use verified _nodeIds where aligned (1e-7 deg tolerance) and fall back to 0.15 m spatial snapping (TopologicalNodeIndex) when node IDs are absent or clipped at tile borders. Clipping introduces synthetic boundary vertices with undefined OSM node IDs. Regional 2D uses a transient DisjointSet for visual continuity only and discards all topology.',
+      observedCounts: s
+        ? {
+            highwayCrossingNodes: s.highwayCrossingNodes,
+            railwayLevelCrossingNodes: s.railwayLevelCrossingNodes,
+            railwaySwitchNodes: s.railwaySwitchNodes,
+          }
+        : null,
+      worldBuilderImplications:
+        'Headless navigation graphs should be built directly from SQLite way node-ref sequences (never from tile-clipped rendering geometry) to avoid synthetic boundary breaks and snapping ambiguities.',
+    },
+    {
+      domainId: 'pedestrian_and_vehicle_access',
+      label: 'Pedestrian and vehicle access',
+      sourceDataState: 'available',
+      indexedState: 'preserved',
+      local3dPipelineState: 'discarded',
+      regional2dState: 'discarded',
+      mappedFacts:
+        'Explicit access=*, foot=*, bicycle=*, motor_vehicle=*, hgv=*, wheelchair=*, sidewalk=*, cycleway=*, maxspeed=*, maxheight=*, maxweight=* tags.',
+      processingAssumptions:
+        'Local 3D infers vehicular vs non-vehicular purely from highway=* class (isNonVehicularRoadClass) for rendering elevation/width only; access restrictions and modal permissions are NOT parsed into topology edges (only left verbatim inside raw osmTags on rendered features). Regional 2D discards all access tags and minor/pedestrian ways.',
+      observedCounts: s
+        ? {
+            accessTagged: s.accessTaggedElements,
+            footTagged: s.footTaggedElements,
+            bicycleTagged: s.bicycleTaggedElements,
+            motorVehicleTagged: s.motorVehicleTaggedElements,
+            hgvTagged: s.hgvTaggedElements,
+            sidewalkTagged: s.sidewalkTaggedWays,
+            cyclewayTagged: s.cyclewayTaggedWays,
+            maxspeedTagged: s.maxspeedTaggedWays,
+          }
+        : null,
+      worldBuilderImplications:
+        'Future navigation must explicitly distinguish mapped access tags from default country-specific (NL) modal permissions (requires_inference when unmapped).',
+    },
+    {
+      domainId: 'directionality_and_turn_restrictions',
+      label: 'Directionality and turn restrictions',
+      sourceDataState: 'available',
+      indexedState: 'preserved',
+      local3dPipelineState: 'transformed',
+      regional2dState: 'discarded',
+      mappedFacts:
+        'oneway=* tags, junction=roundabout, turn:lanes=* tags, and type=restriction relations (from/via/to members).',
+      processingAssumptions:
+        'RoadNetworkBuilder normalizes oneway=* into forward/reverse/bidirectional/unknown and preserves attribute_break nodes where oneway changes. However, type=restriction relations are completely discarded by osmtogeojson, and turn:lanes=* are not parsed.',
+      observedCounts: s
+        ? {
+            onewayTaggedWays: s.onewayTaggedWays,
+            turnLanesTaggedWays: s.turnLanesTaggedWays,
+            turnRestrictionRelations: s.turnRestrictionRelations,
+          }
+        : null,
+      worldBuilderImplications:
+        'Direct SQLite relation ingestion is mandatory to preserve turn restrictions; implied oneway on motorway/roundabout requires explicit inference rules separate from raw oneway=* facts.',
+    },
+    {
+      domainId: 'barriers_and_gates',
+      label: 'Barriers and gates',
+      sourceDataState: 'available',
+      indexedState: 'preserved',
+      local3dPipelineState: 'transformed',
+      regional2dState: 'discarded',
+      mappedFacts:
+        'Linear barriers (walls, fences, hedges, retaining_walls, guard_rails), polygonal barriers, and point barrier nodes (gates, bollards, lift_gates, cycle_barriers, stiles, blocks) on way vertices.',
+      processingAssumptions:
+        'Local 3D preserves only 11 linear barrier values (with default heights 1.6 m / widths 0.5 m when unmapped) and discards ALL point barriers (gates/bollards/stiles) and ALL closed-polygon barriers.',
+      observedCounts: s
+        ? {
+            barrierNodes: s.barrierNodes,
+            barrierOpenWays: s.barrierOpenWays,
+            barrierClosedWays: s.barrierClosedWays,
+          }
+        : null,
+      worldBuilderImplications:
+        'Point barriers on road/path nodes are essential for modal passability (e.g. bollards blocking cars while permitting pedestrians/bikes) and must be preserved semantically even without 3D models.',
+    },
+    {
+      domainId: 'bridges_tunnels_grade_separation',
+      label: 'Bridges, tunnels and grade separation',
+      sourceDataState: 'available',
+      indexedState: 'preserved',
+      local3dPipelineState: 'preserved',
+      regional2dState: 'discarded',
+      mappedFacts:
+        'bridge=*, tunnel=*, layer=*, covered=*, cutting=*, location=underground, culvert=*, incline=*, ele=*, level=*, maxheight=*.',
+      processingAssumptions:
+        'InfrastructurePlacementClassifier.ts provides strong deterministic separation of physical placement vs relative layer, but LocalGeoJsonProvider also applies a heuristic demoting short bridges (<15 m) crossing narrow streams/ditches to at-grade culverts (assumption, not raw OSM fact).',
+      observedCounts: s
+        ? {
+            bridgeTaggedWays: s.bridgeTaggedWays,
+            tunnelTaggedWays: s.tunnelTaggedWays,
+            coveredTaggedWays: s.coveredTaggedWays,
+            cuttingTaggedWays: s.cuttingTaggedWays,
+            layerTaggedElements: s.layerTaggedElements,
+            maxheightTaggedWays: s.maxheightTaggedWays,
+          }
+        : null,
+      worldBuilderImplications:
+        'InfrastructurePlacementClassifier.ts is directly reusable by the future semantic World Builder; raw bridge tags should remain distinguishable from rendering-only short-culvert heuristics.',
+    },
+    {
+      domainId: 'surface_characteristics',
+      label: 'Surface characteristics',
+      sourceDataState: 'available',
+      indexedState: 'preserved',
+      local3dPipelineState: 'transformed',
+      regional2dState: 'discarded',
+      mappedFacts: 'surface=*, smoothness=*, tracktype=*, incline=*, width=*, lit=*, tactile_paving=*.',
+      processingAssumptions:
+        'RoadNetworkBuilder preserves raw surface=* string and uses it as an attribute_break boundary, but Local 3D rendering does not yet map all surface/smoothness/tracktype values to distinct traversal/visual classes and falls back to roadClass width defaults when width=* is absent (requires_inference for untagged roads).',
+      observedCounts: s
+        ? {
+            surfaceTaggedWays: s.surfaceTaggedWays,
+            smoothnessTaggedWays: s.smoothnessTaggedWays,
+            inclineTaggedWays: s.inclineTaggedWays,
+            widthTaggedWays: s.widthTaggedWays,
+          }
+        : null,
+      worldBuilderImplications:
+        'Track explicit vs inferred surface/width so future vehicle speed and off-road cost models know confidence levels.',
+    },
+    {
+      domainId: 'traversable_open_areas',
+      label: 'Potentially traversable open areas',
+      sourceDataState: 'requires_inference',
+      indexedState: 'preserved',
+      local3dPipelineState: 'transformed',
+      regional2dState: 'transformed',
+      mappedFacts:
+        'Explicit pedestrian plazas (highway=pedestrian+area=yes), parks, squares, meadows, farmland, forests, heath, pitches, and private/fenced enclosures.',
+      processingAssumptions:
+        'OSM rarely tags open-area walkability explicitly; traversability must be inferred from landuse/natural/leisure + access=* + enclosing barriers + water/building subtractions. Current Local 3D surface-priority subtraction is purely visual (z-fighting prevention), not semantic walkability.',
+      observedCounts: idx
+        ? {
+            landusePrimaryElements: idx.primaryKeyCounts.landuse ?? 0,
+            naturalPrimaryElements: idx.primaryKeyCounts.natural ?? 0,
+            leisurePrimaryElements: idx.primaryKeyCounts.leisure ?? 0,
+          }
+        : null,
+      worldBuilderImplications:
+        'World Builder semantic terrain layers should derive traversability separately from rendering polygon subtraction and preserve access/private/military/wetland constraints.',
+    },
+    {
+      domainId: 'parking_and_service_access',
+      label: 'Parking and service access',
+      sourceDataState: 'available',
+      indexedState: 'preserved',
+      local3dPipelineState: 'transformed',
+      regional2dState: 'discarded',
+      mappedFacts:
+        'amenity=parking polygons/nodes, parking=surface|multi-storey|underground, highway=service (service=parking_aisle|driveway|alley|emergency_access).',
+      processingAssumptions:
+        'Local 3D renders surface parking lots with procedural stall markings and renders service roads, but does not link parking polygons to access edges or parse service=* subtypes into structured navigation semantics. Regional 2D omits both.',
+      observedCounts: s
+        ? {
+            parkingAreas: s.parkingAreas,
+            parkingNodes: s.parkingNodes,
+            serviceRoads: s.serviceRoads,
+          }
+        : null,
+      worldBuilderImplications:
+        'Preserve service=* subtypes and parking=* attributes in semantic model so vehicle/delivery staging can distinguish public parking, driveways, alleys, and emergency-only access.',
+    },
+  ];
+}
+
+// ============================================================================
+// Stage 7: Prioritized Findings Register
+// ============================================================================
+
+function buildFindingsRegister(params: {
+  pbf: PbfSourceInventory | null;
+  idx: SqliteIndexInventory | null;
+  pbfVsIdx: PbfVsIndexDiscrepancyReport;
+  localMosaic: BakedLocalMosaicAudit | null;
+  regionalPack: BakedRegionalMapAudit | null;
+  hasFullCanonicalSource: boolean;
+}): PrioritizedAuditFinding[] {
+  const { idx, pbfVsIdx, regionalPack, hasFullCanonicalSource } = params;
+  const bldg = idx?.regionalBuildingDiagnostics ?? null;
+  const sem = idx?.semanticNavigationCounts ?? null;
+  const srcBasis: EvidenceBasis = idx
+    ? hasFullCanonicalSource
+      ? 'empirical_full_dataset'
+      : 'empirical_subregion_pack'
+    : 'implementation_and_tests';
+
+  const logicalBldgs = idx?.rawVsLogicalCounts.logicalBuildingsTotalEstimate ?? null;
+
+  const findings: PrioritizedAuditFinding[] = [
+    {
+      id: 'F-01',
+      title: 'Regional 2D duplicates multipolygon building outer ways & obscures courtyard holes',
+      severity: 'high',
+      category: 'builder_defect',
+      scopeType: 'systematic',
+      pipelineStage: 'RegionalVectorMapBuilder (way_rtree vs relation_rtree)',
+      prevalence: {
+        count: bldg
+          ? bldg.duplicateTaggedBuildingMultipolygonOuters.count +
+            bldg.outerOnlyTaggedBuildingMultipolygons.count
+          : null,
+        denominator: logicalBldgs,
+        basis: srcBasis,
+        summary: bldg
+          ? `${bldg.duplicateTaggedBuildingMultipolygonOuters.count} duplicate-tagged multipolygon outer ways + ${bldg.outerOnlyTaggedBuildingMultipolygons.count} outer-only-tagged building multipolygons (holes lost)`
+          : 'Confirmed in RegionalVectorMapBuilder.ts lines 857–881 & 946–1013; real Overijssel counts pending owner run.',
+      },
+      representativeSamples: [
+        ...(bldg?.duplicateTaggedBuildingMultipolygonOuters.samples.slice(0, 3) ?? []),
+        ...(bldg?.outerOnlyTaggedBuildingMultipolygons.samples.slice(0, 2) ?? []),
+      ],
+      evidence:
+        'RegionalVectorMapBuilder emits every closed way carrying building=* without excluding ways owned as outer members by type=multipolygon building relations. When both carry building=*, a solid outer polygon is drawn under/over the holed relation polygon, visually filling courtyard holes and double-counting the building. Conversely, when building=* is only on the outer way (legacy OSM style), the multipolygon relation is skipped and all inner courtyard rings are lost.',
+      impact: {
+        local3d: 'None (osmtogeojson deduplicates multipolygon member ways).',
+        regional2d: 'Courtyard holes filled in visually; duplicate building features in RVMAP1.',
+        semantic: 'Double-counted buildings or lost interior courtyards if RVMAP1 were misused semantically.',
+        navigation: 'Corrupts courtyard passability if derived from Regional 2D geometry.',
+      },
+      recommendedSuccessorScope:
+        'Regional 2D building multipolygon deduplication & outer-tag inheritance fix in RegionalVectorMapBuilder.',
+      remainingUncertainty:
+        'Exact Overijssel count and visual impact on Twente complexes require owner execution of npm run osm:audit-coverage on overijssel-261114-8ae28196.sqlite.',
+    },
+    {
+      id: 'F-02',
+      title: 'Regional 2D swallows building footprints also tagged with highway=* (and barrier+* architectural structures)',
+      severity: 'high',
+      category: 'builder_defect',
+      scopeType: 'feature_specific',
+      pipelineStage: 'RegionalVectorMapBuilder way classification loop (lines 791–820)',
+      prevalence: {
+        count: bldg
+          ? bldg.highwayPlusBuildingOverlapWays.count +
+            bldg.barrierPlusArchitecturalOverlapWays.count
+          : null,
+        denominator: logicalBldgs,
+        basis: srcBasis,
+        summary: bldg
+          ? `${bldg.highwayPlusBuildingOverlapWays.count} highway+building ways + ${bldg.barrierPlusArchitecturalOverlapWays.count} barrier+architectural ways`
+          : 'Confirmed in RegionalVectorMapBuilder.ts lines 791–820; real Overijssel counts pending owner run.',
+      },
+      representativeSamples: [
+        ...(bldg?.highwayPlusBuildingOverlapWays.samples.slice(0, 3) ?? []),
+        ...(bldg?.barrierPlusArchitecturalOverlapWays.samples.slice(0, 2) ?? []),
+      ],
+      evidence:
+        'The way loop handles `if (tags.highway) { ... continue; }` and `if (tags.barrier && !tags.building && !tags.highway && !tags.landuse) continue;` BEFORE calling `classifyPhysicalBuilding(tags)` at line 857. Closed footprints tagged with both `building=roof|yes` and `highway=footway|pedestrian|service|platform` (or `amenity=shelter` + `barrier=*`) are silently omitted from buildings layers.',
+      impact: {
+        local3d: 'None (FeatureCatalogue checks building BEFORE highway).',
+        regional2d: 'Affected covered canopies, skybridges, transit shelters, and pedestrian-hall buildings are completely missing.',
+        semantic: 'Missing physical structures in regional view.',
+        navigation: 'None (non-authoritative layer).',
+      },
+      recommendedSuccessorScope:
+        'Reorder or decouple multi-tag way classification in RegionalVectorMapBuilder so closed physical buildings are not preempted by highway/barrier checks.',
+      remainingUncertainty: 'Exact real Overijssel prevalence pending owner audit run.',
+    },
+    {
+      id: 'F-03',
+      title: 'Regional 2D 4,096 m chunk assignment uses centroid-only without overlap, causing boundary-straddling buildings to pop in/out',
+      severity: 'high',
+      category: 'runtime_defect',
+      scopeType: 'systematic',
+      pipelineStage: 'RegionalVectorMapSqliteStore partitioning & RegionalLayerLifecycle viewport range',
+      prevalence: {
+        count:
+          regionalPack?.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count ??
+          bldg?.buildingsStraddling4096mChunkBoundary.count ??
+          null,
+        denominator:
+          regionalPack?.buildingsEmpirical.buildingsDetailCount ?? logicalBldgs,
+        basis: regionalPack ? 'empirical_subregion_pack' : srcBasis,
+        summary: regionalPack
+          ? `${regionalPack.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count} baked buildings_detail footprints extend outside their assigned 4,096 m chunk bounds`
+          : bldg
+            ? `${bldg.buildingsStraddling4096mChunkBoundary.count} indexed building ways straddle a 4,096 m chunk border`
+            : 'Confirmed in RegionalVectorMapSqliteStore.ts lines 91–116 & RegionalLayerLifecycle.ts line 1230.',
+      },
+      representativeSamples:
+        regionalPack?.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.samples ??
+        bldg?.buildingsStraddling4096mChunkBoundary.samples ??
+        [],
+      evidence:
+        '`partitionFeaturesIntoSpatialChunks()` assigns each `buildings_detail` feature to one chunk using only `feat.anchorUtm`, while `RegionalLayerLifecycle.ensureForViewport()` requests only chunks strictly intersecting `viewportUtmBounds` with zero halo margin. A building straddling a 4,096 m seam whose centroid lies outside the viewport (or in an evicted chunk) is missing near viewport edges.',
+      impact: {
+        local3d: 'None (Local 3D uses 128 m collar + tile-local clipping).',
+        regional2d: 'Buildings along 4,096 m chunk lines appear clipped/missing near screen edges until the centroid crosses into the viewport.',
+        semantic: 'None.',
+        navigation: 'None.',
+      },
+      recommendedSuccessorScope:
+        'Add small viewport query margin (e.g., 128–256 m) in RegionalLayerLifecycle or store chunk-intersecting bbox padding in RVMAP1.',
+      remainingUncertainty: 'Visual prominence across urban Twente 4,096 m borders pending owner inspection.',
+    },
+    {
+      id: 'F-04',
+      title: 'Regional 2D simplification & hole handling lack post-DP topology validation and mix major/detail tolerances on courtyard buildings',
+      severity: 'medium',
+      category: 'builder_defect',
+      scopeType: 'systematic',
+      pipelineStage: 'RegionalVectorMapBuilder geometry simplification (lines 1361–1456)',
+      prevalence: {
+        count: regionalPack?.buildingsEmpirical.buildingFeaturesWithHoles ?? bldg?.physicalBuildingMultipolygonRelations ?? null,
+        denominator: regionalPack?.buildingsEmpirical.totalBuildingFeatures ?? logicalBldgs,
+        basis: regionalPack ? 'empirical_subregion_pack' : srcBasis,
+        summary: regionalPack
+          ? `${regionalPack.buildingsEmpirical.buildingFeaturesWithHoles} baked buildings with ${regionalPack.buildingsEmpirical.totalBuildingHoles} holes; ${regionalPack.omittedCounts.smallHolesOmitted} small holes + ${regionalPack.omittedCounts.incompleteRelationPartsOmitted} incomplete parts omitted`
+          : 'Confirmed in RegionalVectorMapBuilder.ts lines 458–544 & 1361–1456.',
+      },
+      representativeSamples: [],
+      evidence:
+        '(a) Outer rings and inner holes are Douglas-Peucker simplified independently (`1.5 m` for major / `0.6 m` for detail) without checking for outer/inner intersection or ring self-intersection; (b) multipolygon buildings with gross outer area >= 400 m² but net area < 400 m² are simplified with the coarser 1.5 m major tolerance before being routed to buildings_detail; (c) `isRingContainedInOuter()` tests only 6 vertices + bbox midpoint; (d) `stitchWayRings()` matches UTM floats instead of OSM node IDs.',
+      impact: {
+        local3d: 'None.',
+        regional2d: 'Distorted/self-intersecting simplified courtyard polygons and dropped holes on concave/complex footprints.',
+        semantic: 'None (display geometry only).',
+        navigation: 'None.',
+      },
+      recommendedSuccessorScope:
+        'Node-ID-based ring stitching, net-area tolerance selection, and post-simplification containment/self-intersection guard in RegionalVectorMapBuilder.',
+      remainingUncertainty: 'Specific distorted footprints in Twente should be visually sampled by owner using high-hole-count relation IDs.',
+    },
+    {
+      id: 'F-05',
+      title: 'Regional 2D zoom-dependent visibility (buildings_major <=14 m/px, buildings_detail <=6 m/px) hides residential buildings at mid-zoom',
+      severity: 'low',
+      category: 'deliberate_policy',
+      scopeType: 'systematic',
+      pipelineStage: 'RegionalVectorMapContract layer resolution thresholds',
+      prevalence: {
+        count: regionalPack?.buildingsEmpirical.buildingsDetailCount ?? null,
+        denominator: regionalPack?.buildingsEmpirical.totalBuildingFeatures ?? null,
+        basis: regionalPack ? 'empirical_subregion_pack' : 'implementation_and_tests',
+        summary: regionalPack
+          ? `${regionalPack.buildingsEmpirical.buildingsDetailCount} / ${regionalPack.buildingsEmpirical.totalBuildingFeatures} buildings (< 400 m²) appear only at <= 6 m/px`
+          : 'Deliberate RVMAP1 v1.2.0 scale policy: buildings_major (>=400 m²) <=14 m/px; buildings_detail (<400 m²) <=6 m/px.',
+      },
+      representativeSamples: [],
+      evidence:
+        'Documented in ADR-0019 and tkt043-regional-vector-map.md as deliberate visual-significance and memory-bounded chunk streaming policy — NOT a data-loss defect, though easily perceived as "missing buildings" between 14 m/px and 6 m/px.',
+      impact: {
+        local3d: 'None.',
+        regional2d: 'Houses/sheds (<400 m²) are invisible between 14 m/px and 6 m/px.',
+        semantic: 'None.',
+        navigation: 'None.',
+      },
+      recommendedSuccessorScope:
+        'Keep as documented scale policy unless owner requests adjusting buildings_detail maxResolutionMetersPerPx or adding a UI scale hint.',
+      remainingUncertainty: 'Owner preference on whether 6 m/px threshold matches regional inspection expectations.',
+    },
+    {
+      id: 'F-06',
+      title: 'building:part=* and type=building relations are unsupported across both Local 3D and Regional 2D',
+      severity: 'medium',
+      category: 'pipeline_gap',
+      scopeType: 'feature_specific',
+      pipelineStage: 'osmtogeojson + FeatureCatalogue + RegionalVectorMapBuilder',
+      prevalence: {
+        count: bldg
+          ? bldg.standaloneBuildingParts.count + bldg.typeBuildingRelations.count
+          : null,
+        denominator: logicalBldgs,
+        basis: srcBasis,
+        summary: bldg
+          ? `${bldg.standaloneBuildingParts.count} standalone building:part ways + ${bldg.typeBuildingRelations.count} type=building relations`
+          : 'Confirmed in FeatureCatalogue.ts and RegionalVectorMapBuilder.ts; real Overijssel count pending owner run.',
+      },
+      representativeSamples: [
+        ...(bldg?.standaloneBuildingParts.samples.slice(0, 3) ?? []),
+        ...(bldg?.typeBuildingRelations.samples.slice(0, 2) ?? []),
+      ],
+      evidence:
+        'Neither FeatureCatalogue.ts nor RegionalVectorMapBuilder.ts handles `building:part=*` or `type=building` relations, and `osmtogeojson` drops `type=building` relations. Moreover, `building:part` is absent from `FeatureCatalogue.candidateKeys`, so Local 3D diagnostics silently lump it under "untagged".',
+      impact: {
+        local3d: 'Complex multi-part landmarks (churches, stations, campuses) lose vertical step-backs or appear missing if mapped solely as building:part.',
+        regional2d: 'Missing parts where no enclosing building=* outline exists.',
+        semantic: 'Loses 3D vertical volume breakdown and overhang clearances.',
+        navigation: 'Low unless parts define covered passage clearances.',
+      },
+      recommendedSuccessorScope:
+        'Decide explicit policy for building:part (semantic model vs optional 3D extrusion) and remove candidateKeys blind spot.',
+      remainingUncertainty: 'How many Overijssel building:part ways lack a parent building=* outline.',
+    },
+    {
+      id: 'F-07',
+      title: 'Local 3D renders non-physical lifecycle buildings (demolished, razed, proposed, planned) as solid 3D buildings',
+      severity: 'medium',
+      category: 'builder_defect',
+      scopeType: 'feature_specific',
+      pipelineStage: 'FeatureCatalogue.ts line 340',
+      prevalence: {
+        count: bldg
+          ? bldg.nonPhysicalBuildingWays.count + bldg.nonPhysicalBuildingRelations.count
+          : null,
+        denominator: logicalBldgs,
+        basis: srcBasis,
+        summary: bldg
+          ? `${bldg.nonPhysicalBuildingWays.count} ways + ${bldg.nonPhysicalBuildingRelations.count} relations with demolished/razed/proposed/planned building tags`
+          : 'Confirmed in FeatureCatalogue.ts line 340 vs RegionalVectorMapBuilder.ts line 313.',
+      },
+      representativeSamples: [
+        ...(bldg?.nonPhysicalBuildingWays.samples.slice(0, 3) ?? []),
+        ...(bldg?.nonPhysicalBuildingRelations.samples.slice(0, 2) ?? []),
+      ],
+      evidence:
+        'RegionalVectorMapBuilder excludes NON_PHYSICAL_BUILDING_VALUES (`no`, `demolished`, `razed`, `removed`, `destroyed`, `proposed`, `planned`), whereas FeatureCatalogue.ts checks only `props.building !== "no"`, causing Local 3D and Regional 2D to disagree on physical existence.',
+      impact: {
+        local3d: 'Ghost/demolished buildings extruded as solid obstacles.',
+        regional2d: 'Correctly excluded.',
+        semantic: 'False physical obstacles if reusing FeatureCatalogue.',
+        navigation: 'Blocks walkable space on demolished/proposed lots.',
+      },
+      recommendedSuccessorScope:
+        'Unify physical building lifecycle predicate between FeatureCatalogue and RegionalVectorMapBuilder.',
+      remainingUncertainty: 'Prevalence of building=ruins/construction policy preference.',
+    },
+    {
+      id: 'F-08',
+      title: 'Critical semantic & navigation features (entrances, point barriers/gates, turn restrictions, access tags) are discarded by rendering pipelines',
+      severity: 'high',
+      category: 'pipeline_gap',
+      scopeType: 'systematic',
+      pipelineStage: 'OverijsselOsmStore.queryBBox() -> osmtogeojson -> FeatureCatalogue',
+      prevalence: {
+        count: sem
+          ? sem.entranceNodes +
+            sem.barrierNodes +
+            sem.turnRestrictionRelations +
+            sem.accessTaggedElements
+          : null,
+        denominator: idx ? idx.tableRowCounts.nodes + idx.tableRowCounts.ways + idx.tableRowCounts.relations : null,
+        basis: srcBasis,
+        summary: sem
+          ? `${sem.entranceNodes} entrances, ${sem.barrierNodes} point barriers/gates, ${sem.turnRestrictionRelations} turn-restriction relations, ${sem.accessTaggedElements} access-tagged elements`
+          : 'Confirmed across OverijsselOsmStore.ts, osmtogeojson, LocalGeoJsonProvider.ts, and FeatureCatalogue.ts.',
+      },
+      representativeSamples: [],
+      evidence:
+        'Although the canonical SQLite spatial index preserves all tags, nodes, and relations verbatim, `osmtogeojson` drops all `type=restriction` relations, `LocalGeoJsonProvider` only captures 5 rail/crossing point kinds, and `FeatureCatalogue` discards `entrance=*`, `door=*`, all point `barrier=*` nodes (gates/bollards/stiles), polygonal barriers, standalone `addr:housenumber` nodes, and does not normalize `access`/`foot`/`bicycle`/`motor_vehicle`/`maxspeed`/`sidewalk`.',
+      impact: {
+        local3d: 'Low visual impact for turn restrictions/access; missing gates/bollards/polygonal hedges visually.',
+        regional2d: 'Intentionally excluded at regional scale.',
+        semantic: 'Major gap — rendering GeoJSON path cannot serve as the World Builder semantic source.',
+        navigation: 'Blocking gap for accurate pedestrian/vehicle routing and building-entry graphs.',
+      },
+      recommendedSuccessorScope:
+        'Design direct SQLite-to-Semantic World Builder extraction pipeline bypassing osmtogeojson and renderer-only FeatureCatalogue filtering.',
+      remainingUncertainty: 'Exact Overijssel density of entrances, bollards, gates, and turn restrictions pending owner audit run.',
+    },
+    {
+      id: 'F-09',
+      title: 'FeatureCatalogue diagnostic blind spot collapses uncatalogued tagged OSM features into "untagged"',
+      severity: 'medium',
+      category: 'pipeline_gap',
+      scopeType: 'systematic',
+      pipelineStage: 'FeatureCatalogue.ts lines 1800–1829 (candidateKeys fallback)',
+      prevalence: {
+        count: idx?.local3dCatalogueSimulation.unsupportedCollapsedAsUntaggedCount ?? null,
+        denominator: idx?.local3dCatalogueSimulation.unsupportedTotal ?? null,
+        basis: srcBasis,
+        summary: idx
+          ? `${idx.local3dCatalogueSimulation.unsupportedCollapsedAsUntaggedCount} / ${idx.local3dCatalogueSimulation.unsupportedTotal} unsupported elements collapsed as primaryTag="untagged"`
+          : 'Confirmed in FeatureCatalogue.ts lines 1800–1829.',
+      },
+      representativeSamples: [],
+      evidence:
+        'Unsupported features whose primary key is not in the 19-entry hardcoded `candidateKeys` array (e.g., `entrance`, `building:part`, `public_transport`, `addr:housenumber`, `route`, `restriction`, `sport`, `craft`, `healthcare`, `telecom`, `pipeline`, `traffic_sign`) are reported as `primaryTag: "untagged"` in `MapFeatureDiagnostics.skippedUnsupported`.',
+      impact: {
+        local3d: 'Masks genuine unsupported feature categories in live/baked diagnostics.',
+        regional2d: 'None.',
+        semantic: 'Distorts coverage tracking if relying on FeatureCatalogue diagnostics alone.',
+        navigation: 'Hides dropped entrances/restrictions in old diagnostic summaries.',
+      },
+      recommendedSuccessorScope:
+        'Replace fixed candidateKeys fallback with dynamic first-non-metadata-tag reporting or rely on GeographicCoverageAudit for inventory.',
+      remainingUncertainty: 'None — deterministically reproduced in unit tests.',
+    },
+    {
+      id: 'F-10',
+      title: 'Source/index spatial gaps: ways with missing node refs, unindexed relations, and PBF metadata omission',
+      severity: 'medium',
+      category: 'source_data_deficiency',
+      scopeType: 'systematic',
+      pipelineStage: 'OsmPbfReader -> OverijsselIndexBuilder -> RegionalVectorMapBuilder',
+      prevalence: {
+        count: idx
+          ? idx.unindexedElements.waysMissingFromRtree.count +
+            idx.unindexedElements.relationsMissingFromRtree.count +
+            idx.unindexedElements.waysWithMissingNodeRefs.count
+          : null,
+        denominator: idx ? idx.tableRowCounts.ways + idx.tableRowCounts.relations : null,
+        basis: srcBasis,
+        summary: idx
+          ? `${idx.unindexedElements.waysMissingFromRtree.count} unindexed ways, ${idx.unindexedElements.relationsMissingFromRtree.count} unindexed relations, ${idx.unindexedElements.waysWithMissingNodeRefs.count} ways with missing node refs`
+          : 'Confirmed in OverijsselIndexBuilder.ts & RegionalVectorMapBuilder.resolveRefsToUtm().',
+      },
+      representativeSamples: [
+        ...(idx?.unindexedElements.waysMissingFromRtree.samples.slice(0, 2) ?? []),
+        ...(idx?.unindexedElements.relationsMissingFromRtree.samples.slice(0, 2) ?? []),
+        ...(idx?.unindexedElements.waysWithMissingNodeRefs.samples.slice(0, 2) ?? []),
+      ],
+      evidence:
+        'Extract boundary cuts can leave ways referencing nodes outside the Overijssel PBF extract or relations referencing missing members. OverijsselIndexBuilder omits 0-node ways and unresolved relations from R*Tree tables, while `RegionalVectorMapBuilder.resolveRefsToUtm()` drops an entire way if even a single node ref is missing. `OsmPbfReader` also omits OSM version/changeset/timestamp metadata. ' +
+        (pbfVsIdx.discrepancies.length > 0
+          ? `Observed PBF-vs-SQLite discrepancies: ${pbfVsIdx.discrepancies.join('; ')}`
+          : ''),
+      impact: {
+        local3d: 'Partial/clipped border elements near Overijssel provincial boundary.',
+        regional2d: 'Whole border-crossing ways/buildings dropped if 1 node ref is missing.',
+        semantic: 'Incomplete cross-border relations along Gelderland/Drenthe/DE borders.',
+        navigation: 'Expected extract boundary edge; must be explicitly flagged rather than silently dropped.',
+      },
+      recommendedSuccessorScope:
+        'Report extract-border incomplete elements explicitly in World Builder preparation; consider partial-ref recovery only where topologically valid.',
+      remainingUncertainty: 'Exact provincial-border count pending owner run on canonical Overijssel PBF + SQLite.',
+    },
+    {
+      id: 'F-11',
+      title: 'Cross-shard seams (TKT-032), sub-region Twente coverage vs full Overijssel, and clipping boundaries remain open',
+      severity: 'high',
+      category: 'topology_boundary_limitation',
+      scopeType: 'systematic',
+      pipelineStage: 'OfflineHengeloTileBaker (4×4 shards) & RegionalVectorMapBuilder (region preset)',
+      prevalence: {
+        count: null,
+        denominator: null,
+        basis: 'unverified',
+        summary:
+          '218 shard interfaces / 99 junctions in twente-full-1024m remain open (TKT-032/TKT-034); existing Twente packs do not cover western/northern Overijssel (Zwolle, Deventer, Kampen, Hardenberg, Steenwijkerland).',
+      },
+      representativeSamples: [],
+      evidence:
+        'Manifest/SHA integrity (120/120 shards, 1,920/1,920 tiles) does not prove geometric or semantic cross-shard parity for long bridges, tunnels, railways, sleeper phases, or large multipolygon water/landuse relations (`TKT-032` blocked, `scripts/audit-regional-seams.ts`). Existing Twente mosaics and `twente-full-v12.rvmap.sqlite` cover only the 49.152 × 40.960 km Twente footprint, not all of Overijssel.',
+      impact: {
+        local3d: 'Potential geometry/elevation/sleeper-phase seams at 4,096 m shard borders; no baked tiles outside Twente.',
+        regional2d: 'No baked RVMAP1 pack outside Twente yet.',
+        semantic: 'Future semantic world representation must NOT partition topology along visual render shard seams.',
+        navigation: 'Routing graph must be continuous across shard boundaries.',
+      },
+      recommendedSuccessorScope:
+        'Complete TKT-032 seam audit across Twente before scaling bakes; keep semantic/navigation data continuous across Overijssel.',
+      remainingUncertainty: 'Broader Twente seam audit results and full-Overijssel bake sizing remain unmeasured.',
+    },
+  ];
+
+  return findings;
+}
+
+// ============================================================================
+// Main Orchestrator
+// ============================================================================
+
+export async function runGeographicCoverageAudit(
+  options: GeographicCoverageAuditOptions = {}
+): Promise<GeographicCoverageAuditReport> {
+  const onProgress = options.onProgress ?? (() => {});
+  const maxRepresentativeIds = options.maxRepresentativeIds ?? 5;
+  const topTagKeysLimit = options.topTagKeysLimit ?? 80;
+  const topTagValuesLimit = options.topTagValuesLimit ?? 120;
+  const topCombinationsLimit = options.topCombinationsLimit ?? 100;
+  const localMosaicMaxSampleTiles = options.localMosaicMaxSampleTiles ?? 32;
+  const generatedAtIso = options.generatedAtIso ?? new Date().toISOString();
+
+  const unavailableAsset = (
+    role: InputAssetReport['role'],
+    requestedPath: string | null | undefined,
+    note: string
+  ): InputAssetReport => ({
+    role,
+    requestedPath: requestedPath ?? null,
+    resolvedPath: requestedPath ? path.resolve(requestedPath) : null,
+    status: 'unavailable',
+    fileSizeBytes: null,
+    snapshotId: null,
+    sourceSha256: null,
+    matchesCanonicalSnapshot: null,
+    coverageScope: 'unknown',
+    notes: [note],
+  });
+
+  // 1. PBF Source Audit
+  const pbfResult = options.pbfPath
+    ? await auditPbfSource(options.pbfPath, {
+        maxRepresentativeIds,
+        topTagKeysLimit,
+        topTagValuesLimit,
+        topCombinationsLimit,
+        onProgress,
+      })
+    : {
+        asset: unavailableAsset('pbf_source', null, 'No --pbf path supplied.'),
+        inventory: null,
+      };
+
+  // 2. SQLite Spatial Index Audit
+  const idxResult = options.indexPath
+    ? auditSqliteIndex(options.indexPath, {
+        maxRepresentativeIds,
+        topTagKeysLimit,
+        topTagValuesLimit,
+        topCombinationsLimit,
+        onProgress,
+      })
+    : {
+        asset: unavailableAsset('sqlite_index', null, 'No --index path supplied.'),
+        inventory: null,
+      };
+
+  // 3. PBF vs SQLite Discrepancies
+  const pbfVsIndexDiscrepancies = computePbfVsIndexDiscrepancies(
+    pbfResult.inventory,
+    idxResult.inventory
+  );
+
+  // 4. Optional Baked Local 3D Mosaic Audit
+  const localMosaicResult = options.localMosaicPath
+    ? auditLocalBakedMosaic(options.localMosaicPath, {
+        allowCustomSnapshot: Boolean(options.allowCustomSnapshot),
+        maxSampleTiles: localMosaicMaxSampleTiles,
+        onProgress,
+      })
+    : {
+        asset: unavailableAsset('local_3d_mosaic', null, 'No --local-mosaic path supplied.'),
+        audit: null,
+      };
+
+  // 5. Optional Baked Regional 2D Pack Audit
+  const regionalMapResult = options.regionalMapPath
+    ? auditRegionalVectorMapPack(options.regionalMapPath, {
+        maxRepresentativeIds,
+        onProgress,
+      })
+    : {
+        asset: unavailableAsset('regional_2d_pack', null, 'No --regional-map path supplied.'),
+        audit: null,
+      };
+
+  const hasFullOverijsselPbf =
+    pbfResult.asset.status === 'available' && pbfResult.asset.matchesCanonicalSnapshot === true;
+  const hasFullOverijsselIndex =
+    idxResult.asset.status === 'available' && idxResult.asset.matchesCanonicalSnapshot === true;
+  const hasFullCanonicalSource = hasFullOverijsselPbf || hasFullOverijsselIndex;
+
+  const unverifiedAreas: string[] = [];
+  if (!hasFullOverijsselPbf) {
+    unverifiedAreas.push(
+      'Canonical full-Overijssel PBF source inventory (overijssel-261114.osm.pbf not audited in this run).'
+    );
+  }
+  if (!hasFullOverijsselIndex) {
+    unverifiedAreas.push(
+      'Canonical full-Overijssel SQLite spatial index audit (overijssel-261114-8ae28196.sqlite not audited in this run).'
+    );
+  }
+  if (localMosaicResult.asset.status !== 'available') {
+    unverifiedAreas.push(
+      'Empirical baked Local 3D OSMTILE1 mosaic inspection (no mosaic.json available in this run).'
+    );
+  }
+  if (regionalMapResult.asset.status !== 'available') {
+    unverifiedAreas.push(
+      'Empirical baked Regional 2D RVMAP1 pack inspection (no *.rvmap.sqlite available in this run).'
+    );
+  }
+  unverifiedAreas.push(
+    'Empirical full-Overijssel rendering coverage (existing Twente packs cover Twente only; full Overijssel has not been baked).'
+  );
+  unverifiedAreas.push(
+    'Owner visual verification of representative building/seam locations on real hardware.'
+  );
+
+  const coverageMatrix = buildCoverageMatrix({
+    pbf: pbfResult.inventory,
+    idx: idxResult.inventory,
+    localMosaic: localMosaicResult.audit,
+    regionalPack: regionalMapResult.audit,
+    hasFullCanonicalSource,
+  });
+
+  const semanticNavigationAssessment = buildSemanticNavigationAssessment(idxResult.inventory);
+
+  const findingsRegister = buildFindingsRegister({
+    pbf: pbfResult.inventory,
+    idx: idxResult.inventory,
+    pbfVsIdx: pbfVsIndexDiscrepancies,
+    localMosaic: localMosaicResult.audit,
+    regionalPack: regionalMapResult.audit,
+    hasFullCanonicalSource,
+  });
+
+  return {
+    schemaVersion: GEOGRAPHIC_AUDIT_SCHEMA_VERSION,
+    ticketId: 'TKT-047',
+    generatedAtIso,
+    canonicalTarget: {
+      snapshotId: OVERIJSSEL_SNAPSHOT_ID,
+      expectedPbfSha256: OVERIJSSEL_PBF_EXPECTED_SHA256,
+      expectedPbfBytes: OVERIJSSEL_PBF_EXPECTED_BYTES,
+    },
+    inputs: {
+      pbfSource: pbfResult.asset,
+      sqliteIndex: idxResult.asset,
+      local3dMosaic: localMosaicResult.asset,
+      regional2dPack: regionalMapResult.asset,
+    },
+    evidenceSummary: {
+      hasFullOverijsselPbf,
+      hasFullOverijsselIndex,
+      hasBakedLocal3dMosaic: localMosaicResult.asset.status === 'available',
+      hasBakedRegional2dPack: regionalMapResult.asset.status === 'available',
+      empiricalFullOverijsselRenderingVerified: false,
+      unverifiedAreas,
+    },
+    pbfInventory: pbfResult.inventory,
+    sqliteInventory: idxResult.inventory,
+    pbfVsIndexDiscrepancies,
+    bakedLocalMosaic: localMosaicResult.audit,
+    bakedRegionalMap: regionalMapResult.audit,
+    coverageMatrix,
+    semanticNavigationAssessment,
+    findingsRegister,
+  };
+}
+
+// ============================================================================
+// Deterministic Markdown Report Formatter
+// ============================================================================
+
+function fmtNum(val: number | null | undefined): string {
+  if (val === null || val === undefined) return 'unmeasured';
+  return val.toLocaleString('en-US');
+}
+
+export function formatGeographicCoverageAuditMarkdown(
+  report: GeographicCoverageAuditReport
+): string {
+  const lines: string[] = [];
+  lines.push('# Geographic Coverage and Correctness Audit Report (`TKT-047`)');
+  lines.push('');
+  lines.push(`- **Schema version:** \`${report.schemaVersion}\``);
+  lines.push(`- **Generated at:** \`${report.generatedAtIso}\``);
+  lines.push(`- **Canonical target snapshot:** \`${report.canonicalTarget.snapshotId}\``);
+  lines.push(
+    `- **Empirical full-Overijssel rendering verified:** \`${report.evidenceSummary.empiricalFullOverijsselRenderingVerified}\``
+  );
+  lines.push('');
+
+  lines.push('## 1. Audited Inputs and Availability');
+  lines.push('');
+  lines.push('| Input role | Status | Snapshot ID | Canonical match | Coverage scope | Notes |');
+  lines.push('| --- | --- | --- | --- | --- | --- |');
+  for (const asset of [
+    report.inputs.pbfSource,
+    report.inputs.sqliteIndex,
+    report.inputs.local3dMosaic,
+    report.inputs.regional2dPack,
+  ]) {
+    lines.push(
+      `| \`${asset.role}\` | **${asset.status}** | ${asset.snapshotId ? `\`${asset.snapshotId}\`` : '—'} | ${asset.matchesCanonicalSnapshot === null ? '—' : String(asset.matchesCanonicalSnapshot)} | \`${asset.coverageScope}\` | ${asset.notes.join(' ')} |`
+    );
+  }
+  lines.push('');
+
+  if (report.evidenceSummary.unverifiedAreas.length > 0) {
+    lines.push('### Explicitly Unverified Areas');
+    lines.push('');
+    for (const u of report.evidenceSummary.unverifiedAreas) {
+      lines.push(`- ${u}`);
+    }
+    lines.push('');
+  }
+
+  if (report.pbfInventory) {
+    const p = report.pbfInventory;
+    lines.push('## 2. Canonical / Source PBF Inventory');
+    lines.push('');
+    lines.push(
+      `- **File:** ${fmtNum(p.fileSizeBytes)} bytes · SHA-256 \`${p.sha256}\` · MD5 \`${p.md5}\``
+    );
+    lines.push(
+      `- **Raw elements:** ${fmtNum(p.rawElementCounts.nodesTotal)} nodes (${fmtNum(p.rawElementCounts.taggedNodes)} tagged, ${fmtNum(p.rawElementCounts.untaggedNodes)} untagged) · ${fmtNum(p.rawElementCounts.waysTotal)} ways (${fmtNum(p.rawElementCounts.closedWays)} closed, ${fmtNum(p.rawElementCounts.openWays)} open, ${fmtNum(p.rawElementCounts.degenerateWays)} degenerate) · ${fmtNum(p.rawElementCounts.relationsTotal)} relations (${fmtNum(p.rawElementCounts.taggedRelations)} tagged)`
+    );
+    lines.push(
+      `- **Geographic extent:** ${
+        p.geographicDistribution.bounds
+          ? `lon [${p.geographicDistribution.bounds.minLon.toFixed(4)}, ${p.geographicDistribution.bounds.maxLon.toFixed(4)}], lat [${p.geographicDistribution.bounds.minLat.toFixed(4)}, ${p.geographicDistribution.bounds.maxLat.toFixed(4)}]`
+          : 'none'
+      } · tagged nodes inside Overijssel: ${fmtNum(p.geographicDistribution.taggedNodesInsideOverijssel)}, outside: ${fmtNum(p.geographicDistribution.taggedNodesOutsideOverijssel)}`
+    );
+    lines.push(
+      `- **Invalid/incomplete elements:** non-finite nodes=${fmtNum(p.invalidElements.nonFiniteNodes.count)}, degenerate ways=${fmtNum(p.invalidElements.degenerateWays.count)}, empty relations=${fmtNum(p.invalidElements.emptyRelations.count)}, multipolygons without outer=${fmtNum(p.invalidElements.multipolygonsWithoutOuter.count)}, self-referential relations=${fmtNum(p.invalidElements.selfReferentialRelations.count)}`
+    );
+    lines.push('');
+  }
+
+  if (report.sqliteInventory) {
+    const s = report.sqliteInventory;
+    lines.push('## 3. SQLite Spatial Index Inventory & Building Risk Diagnostics');
+    lines.push('');
+    lines.push(
+      `- **Rows:** nodes=${fmtNum(s.tableRowCounts.nodes)}, tagged_node_rtree=${fmtNum(s.tableRowCounts.taggedNodeRtree)}, ways=${fmtNum(s.tableRowCounts.ways)}, way_rtree=${fmtNum(s.tableRowCounts.wayRtree)}, relations=${fmtNum(s.tableRowCounts.relations)}, relation_rtree=${fmtNum(s.tableRowCounts.relationRtree)}`
+    );
+    lines.push(
+      `- **Raw vs. logical buildings:** ${fmtNum(s.regionalBuildingDiagnostics.physicalBuildingClosedWays)} closed building ways + ${fmtNum(s.regionalBuildingDiagnostics.physicalBuildingMultipolygonRelations)} building multipolygon relations → **${fmtNum(s.rawVsLogicalCounts.logicalBuildingsTotalEstimate)} logical physical buildings** (excluding ${fmtNum(s.regionalBuildingDiagnostics.duplicateTaggedBuildingMultipolygonOuters.count)} duplicate-tagged multipolygon outer ways)`
+    );
+    lines.push(
+      `- **Regional 2D building defect candidates:** duplicate-tagged multipolygon outers=${fmtNum(s.regionalBuildingDiagnostics.duplicateTaggedBuildingMultipolygonOuters.count)}, outer-only-tagged multipolygons (holes lost)=${fmtNum(s.regionalBuildingDiagnostics.outerOnlyTaggedBuildingMultipolygons.count)}, highway+building overlaps=${fmtNum(s.regionalBuildingDiagnostics.highwayPlusBuildingOverlapWays.count)}, standalone building:part=${fmtNum(s.regionalBuildingDiagnostics.standaloneBuildingParts.count)}, type=building relations=${fmtNum(s.regionalBuildingDiagnostics.typeBuildingRelations.count)}, non-physical buildings=${fmtNum(s.regionalBuildingDiagnostics.nonPhysicalBuildingWays.count + s.regionalBuildingDiagnostics.nonPhysicalBuildingRelations.count)}, 4,096 m chunk-boundary straddlers=${fmtNum(s.regionalBuildingDiagnostics.buildingsStraddling4096mChunkBoundary.count)}`
+    );
+    lines.push(
+      `- **Local 3D FeatureCatalogue simulation:** unsupported=${fmtNum(s.local3dCatalogueSimulation.unsupportedTotal)} (of which ${fmtNum(s.local3dCatalogueSimulation.unsupportedCollapsedAsUntaggedCount)} were collapsed as \`primaryTag="untagged"\`)`
+    );
+    lines.push('');
+  }
+
+  lines.push('## 4. Source (PBF) vs. Indexed (SQLite) Discrepancies');
+  lines.push('');
+  if (!report.pbfVsIndexDiscrepancies.compared) {
+    lines.push(`- **Not compared:** ${report.pbfVsIndexDiscrepancies.reasonIfNotCompared}`);
+  } else if (report.pbfVsIndexDiscrepancies.discrepancies.length === 0) {
+    lines.push('- **Element count parity:** Exact match between PBF and SQLite tables (0 missing R*Tree rows).');
+  } else {
+    for (const d of report.pbfVsIndexDiscrepancies.discrepancies) {
+      lines.push(`- ${d}`);
+    }
+  }
+  for (const m of report.pbfVsIndexDiscrepancies.metadataDroppedAtIngestion) {
+    lines.push(`- **Ingestion metadata loss:** ${m}`);
+  }
+  lines.push('');
+
+  if (report.bakedLocalMosaic) {
+    const m = report.bakedLocalMosaic;
+    lines.push('## 5. Empirical Baked Local 3D Mosaic Summary');
+    lines.push('');
+    lines.push(
+      `- **Region:** \`${m.regionName}\` (${m.gridCols}×${m.gridRows} tiles @ ${m.tileSizeMeters} m, ${m.shardCount} shards, ${fmtNum(m.nonEmptyTiles)} non-empty / ${fmtNum(m.emptyTiles)} empty tiles, ${fmtNum(m.totalFeaturesInManifest)} manifest features)`
+    );
+    lines.push(
+      `- **Sampled decoded tiles:** ${m.sampledTilesDecoded} (${fmtNum(m.sampledFeatureInfosTotal)} featureInfos; with osmTags=${fmtNum(m.sampledFeaturesWithOsmTags)}, placementClassification=${fmtNum(m.sampledFeaturesWithPlacementClassification)})`
+    );
+    lines.push(`- **Scope caveat:** ${m.coverageNote}`);
+    lines.push('');
+  }
+
+  if (report.bakedRegionalMap) {
+    const r = report.bakedRegionalMap;
+    lines.push('## 6. Empirical Baked Regional 2D (`RVMAP1`) Summary');
+    lines.push('');
+    lines.push(
+      `- **Region:** \`${r.regionId}\` (${r.regionName}, mode=\`${r.snapshotMode}\`, ${fmtNum(r.totalFeatures)} features, ${fmtNum(r.fileSizeBytes)} bytes)`
+    );
+    lines.push(
+      `- **Buildings:** major=${fmtNum(r.buildingsEmpirical.buildingsMajorCount)}, detail=${fmtNum(r.buildingsEmpirical.buildingsDetailCount)} (${r.buildingsEmpirical.buildingsDetailChunkCount} chunks), multipolygons=${fmtNum(r.buildingsEmpirical.multipolygonBuildingFeatures)}, features with holes=${fmtNum(r.buildingsEmpirical.buildingFeaturesWithHoles)} (${fmtNum(r.buildingsEmpirical.totalBuildingHoles)} total holes), duplicate feature IDs=${fmtNum(r.buildingsEmpirical.duplicateBuildingFeatureIds.count)}, \`buildings_detail\` straddling chunk bounds=${fmtNum(r.buildingsEmpirical.buildingsDetailStraddlingChunkBounds.count)}`
+    );
+    lines.push(`- **Scope caveat:** ${r.coverageNote}`);
+    lines.push('');
+  }
+
+  lines.push('## 7. Geographic Coverage Matrix');
+  lines.push('');
+  lines.push(
+    '| Feature category | Raw count | Logical count | Source | Indexed | Semantic | Local 3D (live) | Local 3D (baked) | Regional 2D | Primary loss stage |'
+  );
+  lines.push('| --- | ---: | ---: | --- | --- | --- | --- | --- | --- | --- |');
+  for (const row of report.coverageMatrix) {
+    lines.push(
+      `| ${row.categoryLabel} | ${fmtNum(row.rawElementCount)} | ${fmtNum(row.logicalFeatureCount)} | \`${row.stages.source.state}\` | \`${row.stages.indexed.state}\` | \`${row.stages.semanticPreservation.state}\` | \`${row.stages.local3dLive.state}\` | \`${row.stages.local3dBaked.state}\` | \`${row.stages.regional2d.state}\` | \`${row.lossStage}\` |`
+    );
+  }
+  lines.push('');
+
+  lines.push('## 8. Semantic and Navigation Information Readiness');
+  lines.push('');
+  lines.push('| Domain | Source | Indexed | Local 3D pipeline | Regional 2D | Mapped facts vs. assumptions |');
+  lines.push('| --- | --- | --- | --- | --- | --- |');
+  for (const d of report.semanticNavigationAssessment) {
+    lines.push(
+      `| ${d.label} | \`${d.sourceDataState}\` | \`${d.indexedState}\` | \`${d.local3dPipelineState}\` | \`${d.regional2dState}\` | ${d.mappedFacts} *Assumptions:* ${d.processingAssumptions} |`
+    );
+  }
+  lines.push('');
+
+  lines.push('## 9. Prioritized Findings Register');
+  lines.push('');
+  lines.push('| ID | Severity | Category | Stage | Prevalence | Summary / Recommended Successor Scope |');
+  lines.push('| --- | --- | --- | --- | --- | --- |');
+  for (const f of report.findingsRegister) {
+    lines.push(
+      `| **${f.id}** | \`${f.severity}\` | \`${f.category}\` | ${f.pipelineStage} | ${f.prevalence.summary} | **${f.title}.** *Next:* ${f.recommendedSuccessorScope} |`
+    );
+  }
+  lines.push('');
+
+  return lines.join('\n');
+}

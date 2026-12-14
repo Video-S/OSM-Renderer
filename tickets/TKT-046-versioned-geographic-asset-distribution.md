@@ -2,15 +2,19 @@
 id: TKT-046
 title: "Versioned Geographic Asset Distribution and Persistent Caching"
 type: feature
-status: open
+status: cancelled
 priority: medium
 created: 2026-12-12
-updated: 2026-12-12
+updated: 2026-12-14
 ---
 
 # TKT-046 — Versioned Geographic Asset Distribution and Persistent Caching
 
-## Summary
+## Cancellation rationale (2026-12-14)
+
+Explicitly **cancelled** by project owner decision on `2026-12-14` following closure of `TKT-044` and the updated World Builder architectural direction ([`docs/plans/colony-sim-design-discussion.md`](../docs/plans/colony-sim-design-discussion.md), sections 16–17). Asset distribution and persistent browser caching infrastructure should be driven by demonstrated requirements rather than speculation. All historical implementations, assets, architectural decisions, and benchmark evidence are preserved intact. **Do not reuse ID `TKT-046`.**
+
+## Summary (historical — preserved)
 
 Establish a multiplayer-ready static geographic delivery and persistent client-cache foundation for both map representations, independently of live authoritative gameplay state. Avoid downloading unchanged geographic assets on every session.
 
@@ -48,4 +52,4 @@ Use deterministic unit/integration/browser tests; visual acceptance is the owner
 
 ## Verification
 
-- Status: Unverified — ticket created; no implementation or benchmark run yet.
+- Status: Cancelled (`2026-12-14`) — no implementation executed; retired by owner decision before work began.

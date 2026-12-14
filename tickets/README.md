@@ -44,6 +44,7 @@ Welcome to the repository-local issue tracking system. This directory hosts Git-
 - `in_progress`: Actively being worked on in the current session.
 - `blocked`: Cannot proceed due to an explicit external blocker, missing prerequisite, or dependency.
 - `closed`: Acceptance criteria fully satisfied, verified by tests/builds, and documented.
+- `cancelled`: Explicitly retired by owner decision without implementation; rationale recorded and numeric ID never reused.
 
 ---
 

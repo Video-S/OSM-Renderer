@@ -63,6 +63,7 @@ updated: 2026-10-27
 | | `in_progress` | Active development is underway in the current session. |
 | | `blocked` | Progress cannot continue due to an explicit external barrier. |
 | | `closed` | All acceptance criteria met and verified; work complete. |
+| | `cancelled` | Explicitly retired or superseded by owner decision without implementation; rationale recorded and ID never reused. |
 | `priority` | `low` | Minor polish, non-critical debt, or cosmetic items. |
 | | `medium` | Standard bugs, regular features, or typical backlog tasks. |
 | | `high` | Severe visual defects, broken workflows, or notable slowdowns. |
@@ -125,6 +126,14 @@ If work cannot proceed due to an environmental limitation, missing dependency, u
    - What was investigated and what partial progress was made.
    - What exact decision, input, or external fix is required to unblock.
 3. **Never mark a blocked ticket `closed`**. A ticket that cannot be finished must remain open or blocked.
+
+### Phase D2: Cancelling Tickets
+When the project owner explicitly decides not to pursue an open or planned ticket:
+
+1. Update frontmatter: `status: cancelled` and `updated: YYYY-MM-DD`.
+2. Add a `## Cancellation rationale` section stating the owner's decision, date, and reason.
+3. Preserve all historical context, work descriptions, dependencies, and evidence in the ticket file; **never delete the file or reuse its numeric ID**.
+4. Reconcile `docs/STATUS.md` and affected planning/index documents so cancelled work is no longer presented as active or scheduled.
 
 ### Phase E: Verifying and Closing Tickets
 A ticket may only be moved to `closed` when all acceptance criteria have been satisfied and verified through automated tests or defined deliverables.

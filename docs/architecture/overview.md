@@ -18,7 +18,7 @@ There are **three supported data/presentation paths**, with the two 3D paths sha
 
 ## 2. Production feature geometry
 
-[TKT-051 Local 3D building rules](../decisions/ADR-0021-local-building-volumes.md) apply to candidate builds. Existing OSMTILE1 assets retain historical geometry.
+[TKT-051 Local 3D building rules](../decisions/ADR-0021-local-building-volumes.md) apply to live geometry and new bakes. The owner accepted the implementation on 2026-12-15 and deferred the full Twente rebake and verification. Existing OSMTILE1 assets retain historical geometry.
 
 - **Roads:** E2+ / `graph-surface`, using `InfrastructureGraph` render descriptors, rounded full-width 2D footprints in `SurfaceFirstRoadFootprints.ts`, deterministic priority-ordered Boolean surface ownership and triangulation. The earlier legacy/E2 explicit junction solver is not a production choice (TKT-026; ADR-0010).
 - **Railways:** R+ / `graph-R+`, graph-informed topology, surface-first ballast and hybrid instanced/UV-rendered sleepers and rails. Source provenance, verified graph relationships, bridge/at-grade/tunnel transitions and railway crossing semantics remain separate from mere 2D intersections.

@@ -6,6 +6,9 @@ Welcome to the repository-local issue tracking system. This directory hosts Git-
 
 ## Quick Reference
 
+- [Ticket status index](../docs/STATUS.md#dual-map-migration--world-builder-transition-tickets-updated-2026-12-15)
+- [TKT-051 — Local 3D building correctness and coverage](TKT-051-local-3d-building-correctness-and-coverage.md) closed on 2026-12-15 with owner acceptance of the implementation. Full Twente asset work remains deferred.
+
 - **Template**: [`TEMPLATE.md`](TEMPLATE.md)
 - **Detailed Workflow Guide**: [`docs/guides/ticket-workflow.md`](../docs/guides/ticket-workflow.md)
 - **Ticket ID Format**: `TKT-NNN` (e.g., `TKT-001`, `TKT-002`)

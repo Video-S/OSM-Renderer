@@ -2,7 +2,7 @@
 id: TKT-051
 title: Local 3D Building Correctness and Coverage
 type: feature
-status: in_progress
+status: closed
 priority: high
 created: 2026-12-14
 updated: 2026-12-15
@@ -40,9 +40,12 @@ Resolve explicit and inferred groups on complete source polygons, expose mapped 
 - [x] Automated tests pass without new regressions.
 - [x] Owner-side candidate bake and verification commands supplied.
 - [x] Owner inspected v1 and supplied the canonical nine-shard audit.
-- [ ] Verify v2 host recovery, provenance and matched decoded cost.
-- [ ] Owner empirical and visual acceptance completed.
-- [ ] Full Twente rebake completed and verified when explicitly authorized by the owner.
+- [x] Verify v2 hotel recovery and corrected provenance and record the matched decoded comparison.
+- [x] Owner accepted the implementation on 2026-12-15 with the documented limitations.
+
+## Deferred asset work
+
+The owner explicitly removed the full Twente rebake and its empirical verification from the acceptance criteria. Both remain deferred and unperformed for this implementation. The accepted full-region foliage-fix mosaic remains in service. See the [future reproduction commands](../docs/reports/tkt051-local-3d-building-correctness-and-coverage.md#deferred-full-twente-reproduction).
 
 ## Implementation notes
 
@@ -50,7 +53,9 @@ Resolve explicit and inferred groups on complete source polygons, expose mapped 
 
 ## Verification
 
-2026-12-14. Targeted Node suite passed 71 with 2 dataset skips. Lint, build and API generation exited 0. The full suite remains red on existing and environment failures. See the [report](../docs/reports/tkt051-local-3d-building-correctness-and-coverage.md) for exact commands, failure names and remaining gates.
+The canonical v2 audit decoded 144/144 tiles in nine shards, with 141,765 volumes, 144,446 fragments and zero missing expected fragments reported. It confirmed the 2,800.74 m² hotel remainder and all four pick identities. The owner reported approximately 0.25% more decoded triangles over the matched accepted baseline and zero non-building triangle change from v1 to v2.
+
+The [implementation report](../docs/reports/tkt051-local-3d-building-correctness-and-coverage.md) records the unresolved Cube volume, roof fallbacks, incomplete groups, orphan parts and rejected polygons. Prior remediation verification passed 79 targeted tests with two skips. The full suite passed 599, skipped three and matched all 15 known failures. Lint, build and API generation passed. No additional visual test or hardware benchmark is claimed.
 
 ## Related files and documentation
 

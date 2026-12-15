@@ -1,12 +1,45 @@
 # TKT-051 — Local 3D building correctness and coverage
 
-**In progress, 2026-12-15.** Base `324b17eb9d6aed0d60e43e94fc499443451c25de`. The [ticket](../../tickets/TKT-051-local-3d-building-correctness-and-coverage.md) still requires owner verification. [TKT-050](tkt050-regional-land-and-water-coverage.md) is closed.
+**Closed 2026-12-15 by owner acceptance.** The [ticket](../../tickets/TKT-051-local-3d-building-correctness-and-coverage.md) covers the Local 3D implementation. The owner explicitly deferred the full Twente rebake and its empirical verification. The existing foliage-fix mosaic remains the accepted full-region asset. The base was `324b17e`, candidate v1 was `4b36bf4` and v2 was `a67911f`.
 
-## Empirical review, 2026-12-15
+## Canonical candidate v2 verification
 
-**Hold the full Twente rebake.** The owner confirmed improved representation, including FC Twente stadium. The first candidate exposed one reproducible loss of a large host building. The correction changes geometry. Verify a separate nine-shard v2 and reconcile matched cost before authorization. Keep the accepted foliage-fix mosaic in service.
+The owner supplied the JSON and Markdown geographic audit generated on 2026-12-15 at 18:50:21 UTC. The index, Local 3D mosaic and Regional 2D pack matched snapshot `overijssel-261114-8ae28196`. The PBF was omitted. The audit decoded all 144 non-empty tiles in nine shards of the 12×12 candidate at 1,024 m per tile. The owner previously reported improved v1 architecture including FC Twente stadium. Closure records no separate v2 visual test or hardware performance measurement.
 
-### What the owner measured
+| Measure | v1 | v2 | Change |
+|---|---:|---:|---:|
+| Generated building volumes | 141,764 | 141,765 | +1 |
+| Tile fragments | 144,445 | 144,446 | +1 |
+| Missing expected fragments reported | 0 | 0 | 0 |
+| Building triangles | 3,568,599 | 3,568,815 | +216 |
+| Building vertices | 10,705,797 | 10,706,445 | +648 |
+| Manifest triangles | 55,356,501 | 55,356,717 | +216 |
+| Manifest vertices | 160,155,003 | 160,155,651 | +648 |
+| Compressed payload bytes | 173,424,110 | 173,432,667 | +8,557 |
+
+V2 reconciled 141,631 outline identities, with 557 building batches and 29 material slots. All 297,715 decoded feature records had tags and explicit source IDs. Heights came from 101 mapped values, 5,542 derived values and 136,122 defaults. The unchanged Regional 2D v1.5.0 pack reconciled cleanly for 454,890 buildings, 127,466 roads and paths and 147,949 land and water features.
+
+### Restored geometry and provenance
+
+- **Hotel way/273468923.** The only retained remainder restored 2,800.74 m² of the 2,827.47 m² host outside elevated way/800345715. The subtraction preserves the opening underneath. Two sub-threshold islands explain the difference from 2,800.79 m² uncovered. The extra volume and fragment match the building-only increase.
+- **All four original identities** now have `represented=true` and `pickProvenance=true`. The audit accounts for office outer way/272583002 through relation/5417247 and the two Klanderij level collections 3635456 and 3635465 through relation/3635466 and outline way/272582959. Cube way/1258273461 follows relation/19190329 and remains `accounted=false`. Its independent building-part volume is unresolved despite preserved provenance.
+
+### Why the historical triangle counts differed
+
+The TKT-047 full-region manifest recorded 49,481,703 triangles over 1,920 tiles. The v2 manifest alone reports 55,356,717 over 144. [TKT-037 §2.1](tkt037-spatial-batching-feasibility.md) documented 13 counting sites that assigned zero triangles to non-indexed geometry. For example, each broadleaf LOD0 canopy omitted 240 triangles. The older stored counts therefore understate geometry that is present in the decoded buffers. Counting static triangles from indices or positions and expanding prototype counts by instance count puts both generations on the same basis.
+
+The **owner’s matched comparison** found approximately **0.25% more decoded LOD0 triangles** over the accepted baseline on the same 144 tile coordinates. The v1-to-v2 comparison found **zero change in non-building triangles**. The audits independently show that all 216 additional manifest triangles match the increase in decoded building triangles. The matched percentage comes from the owner’s comparison summary. The audit files alone lack the matched baseline buffers and per-prototype deltas. This comparison measures geometry only. It establishes neither a full-region cost projection nor a frame-time change.
+
+### Accepted limitations
+
+- Of 223 parts, 111 were spatially associated, 84 explicitly associated and 28 orphaned. Of 90 resolved groups, **40 incomplete parents affected 81 components**. The retained hotel remains incomplete in the input. Gaps can reflect openings, unmapped volumes, overlap or numerical boundaries. The renderer avoids blanket infill.
+- V2 emitted 139,004 flat and 2,761 pitched roofs (2,199 gabled, 449 hipped, 84 skillion and 29 pyramidal). The component transitions reconcile all **513 flat fallbacks**. Unsupported shapes account for 479, invalid dimensions for 28 (24 gabled, 3 hipped, 1 skillion) and generation failures for 6 (3 hipped, 3 pyramidal). There were no inconsistent roof IDs. The 138,491 requests emitted directly as flat include defaults.
+- The corrected 1,024 m query context produced 77 query-level feature rejections and 78 rejected ring observations across 45 identities. Relation/6147223 has two rejected outer ways (252700837 and 411052859). All 45 projected cases and 46 source outer ways were classified as near-reversals. No proper crossing was reported. Conservative validation still rejects these polygons. Wider context and repeated queries prevent comparison with v1’s 31 observations as a count of lost buildings.
+- Fragment reconciliation starts after conversion and grouping. It cannot certify Cube’s independent volume or recover excluded geometry. The audit covers the candidate extent only.
+
+## Candidate v1 investigation and remediation history
+
+### Original v1 measurements
 
 Both supplied files, `audit.json` and `audit.md`, describe the 07:22 UTC run on `overijssel-261114-8ae28196`. The SQLite index and both packs matched the snapshot. The audit omitted the PBF. No canonical packs or index were available in this checkout.
 
@@ -40,7 +73,7 @@ Supplemental evidence from public OSM API full records, parent membership and su
 | [relation/3635456](https://www.openstreetmap.org/relation/3635456) v10 | **Correct existing behavior** for a ground-floor shop collection, type=level, role level_0 on [Klanderij relation/3635466](https://www.openstreetmap.org/relation/3635466) v4. No independent polygon. |
 | [relation/3635465](https://www.openstreetmap.org/relation/3635465) v4 | **Correct existing behavior** for the first-floor collection, type=level, role level_1 on the same building. Its members do not define a separate shell. |
 
-Klanderij outline way/272582959 resolved to four picked components from relation/3635460 and ways 272583089, 272584267 and 450463800. The two level IDs now follow the outline into these picks. They describe the building context, without asserting that each part belongs to both floors. No independent floor model is inferred. The new `conversions` entries distinguish assembly, level membership, independent part semantics and unexplained absence. Inspect `represented` and `pickProvenance` separately. Parent membership alone cannot prove footprint coverage. Canonical verification of all four remains **unverified pending owner-side execution**.
+Klanderij outline way/272582959 resolved to four picked components from relation/3635460 and ways 272583089, 272584267 and 450463800. The two level IDs now follow the outline into these picks. They describe the building context, without asserting that each part belongs to both floors. No independent floor model is inferred. The new `conversions` entries distinguish assembly, level membership, independent part semantics and unexplained absence. Inspect `represented` and `pickProvenance` separately. Parent membership alone cannot prove footprint coverage. The canonical v2 results above confirm all four pick identities and distinguish the three accounted suppressions from Cube.
 
 ### Incomplete groups
 
@@ -56,17 +89,17 @@ The v1 sample lacks the parent mapping for all 81 affected components. The new `
 
 **Documented representation limitation** for unsupported roofs. Keep the existing flat fallback. Among 2,761 non-flat emissions the four supported pitched forms are listed above. The 513 fallback components cannot be compared directly to source identities by requested shape (gambrel 215, saltbox 59, quadruple saltbox 50, double saltbox 47, half-hipped 46, mansard 37, many 15, other 10). No rate or supported-failure count follows by subtraction.
 
-**Unverified pending owner-side execution** for the exact split. The new `roofTransitions` counts each component once across all referenced fragments. It compares mapped request (default flat), dimension plan and emitted pick metadata. Unsupported shape, unusable rise or span, and a valid pitched plan emitted flat follow separate paths. Missing plans stay unverified. Conflicting requests, plans or emissions go to `inconsistentRoofIds` and a separate count. Use `fallbackSamples` for investigation. No roof generator changes.
+V1 lacked the component-level breakdown now recorded for v2. The new `roofTransitions` counts each component once across all referenced fragments. It compares mapped request (default flat), dimension plan and emitted pick metadata. Unsupported shape, unusable rise or span, and a valid pitched plan emitted flat follow separate paths. Missing plans stay unverified. Conflicting requests, plans or emissions go to `inconsistentRoofIds` and a separate count. Use `fallbackSamples` for investigation. No roof generator changes.
 
 **Resolved implementation defect** in diagnostic attribution. The 31 query rejections include repeats. The bounded samples identify at least 21 distinct sources, with 20 ways and relation/6147223 (two outer ways). In the public replay all 21 hit the near-reversal rule. For way/274504252 the pre-snapshot way version was v3. An independent integer-coordinate segment test on the 22 source rings found closed rings without nonadjacent intersections or repeated interior nodes. The projected sharp angles ranged from about 0.05° to 5.65°, inside the existing cosine guard below −0.995. No evidence of conversion-induced crossings in these samples. Rejecting narrow spikes remains a **documented representation limitation**. Validation is unchanged.
 
-The exact canonical unique count remains **unverified pending owner-side execution**. Compare `rejectedRingIdentities` and `rejectedRings` with the query totals. Ring observations can include multiple components per source. The raw check reads ordered SQLite node references for closed outer ways. Open relation members can be legitimate segments. An assembled crossing with no matching source crossing needs inspection. The strict crossing test alone does not certify validity.
+V2 provides the full candidate query count above. Compare `rejectedRingIdentities` and `rejectedRings` with the query totals. Ring observations can include multiple components per source. The raw check reads ordered SQLite node references for closed outer ways. Open relation members can be legitimate segments. An assembled crossing with no matching source crossing needs inspection. The strict crossing test alone does not certify validity.
 
 ### Triangle accounting and cost
 
 **Correct existing behavior** for counting expanded LOD0 instances. GeometryBuilder collects scene statistics. OfflineHengeloTileBaker writes manifest counts before codec pruning. TileBinaryCodec can adjust header counts after pruning. GeographicCoverageAudit sums manifests. The new [read-only comparison](../../scripts/compare-local-building-cost.ts) independently counts decoded index triples or non-indexed position triples, plus prototype triangles times instances. It reports both deltas, bytes, layers, prototypes and tile-level non-building differences. These totals describe bake geometry, independent of runtime culling and foliage LOD.
 
-Buildings amount to about 6.45% of the candidate manifest triangle total using decoded building counts. The 2,681 extra fragments (1.89% of volumes) measure splitting. They cannot isolate the extra triangles from clipping. Even the arithmetic remainder of 51,787,902 exceeds the historical 49,481,703 across 1,920 tiles. That remainder mixes two counting stages. [TKT-037](tkt037-spatial-batching-feasibility.md) documented non-indexed meshes previously contributing zero, including 240 triangles per broadleaf canopy. The older asset's exact deficit is **unverified pending owner-side execution**. Density alone cannot explain a subset exceeding a consistently counted superset.
+Buildings amount to about 6.45% of the candidate manifest triangle total using decoded building counts. The 2,681 extra fragments (1.89% of volumes) measure splitting. They cannot isolate the extra triangles from clipping. Even the arithmetic remainder of 51,787,902 exceeds the historical 49,481,703 across 1,920 tiles. That remainder mixes two counting stages. [TKT-037](tkt037-spatial-batching-feasibility.md) documented non-indexed meshes previously contributing zero, including 240 triangles per broadleaf canopy. The matched decoded comparison above resolves the apparent discrepancy for the candidate extent. Density alone cannot explain a subset exceeding a consistently counted superset.
 
 A controlled comparison used identical public OSM input around the hotel (6.7737235–6.7755113 E, 52.2857574–52.2870054 N), identical GeoJSON conversion and one aligned 4×4 shard centred at 6.7746 E, 52.2864 N, 1,024 m tiles, 64 m collar, BVH enabled. The extract covers only a small portion of the grid. This isolates geometry generation from source retrieval.
 
@@ -174,6 +207,8 @@ A temporary measurement harness ran the same existing 4×4, 512 m M1b fixture on
 
 ## Owner procedure in Windows PowerShell
 
+These commands preserve the verification procedure for future use. The owner accepted the implementation on the evidence above. Keep existing assets intact and choose fresh output paths for any repeat bake.
+
 ### 1. Compare existing assets first
 
 Run at repository root on `tkt-051-local-buildings` with Node 24 and dependencies installed. These commands read the existing packs without rewriting them. The second audit runs today's eligibility policy against v1 to recover the original component-level roof transitions and parent counts. New remainder IDs will be missing from v1 by design. Keep the supplied v1 audit as the historical record.
@@ -231,9 +266,9 @@ Keep `data/osm/twente-full-1024m-foliage-fix/mosaic.json` and all its shards unt
 - Check orphan, ambiguous and incomplete samples, raw roof frequencies, unsupported shapes, fallback totals and mapped/derived/default counts. Absence of a missing ID does not guarantee surface fidelity. The report cannot infer original semantics from legacy tiles. Candidate-only annotations are absent on historical packs.
 - Start at Klanderij in Enschede (`relation/3635466`), then Hengelo ways 46662188, 46662191 and 46662193 and relations 6376709, 6379169, 6379170 and 6379171. These are investigation candidates. Use the actual indexed roles, tags and positions before deciding expected geometry. Check ordinary streets, courtyards, mapped roofs and elevated clearances using the inspector output. Cross the grid boundaries in both directions. Inspect parent and part IDs, ridge continuity, roof/wall colours, interior voids and elevation. Record any overlap, popping or performance concern.
 
-### 3. Decision criteria
+### 3. Optional diagnostic checks
 
-Review the two cost comparisons, both audit JSON files and owner inspection together. Expect zero missing eligible fragments on v2, no unexplained roof inconsistencies, no unexpected Regional deltas and no unexplained non-building inflation on identical v1/v2 shard origins. Look for the hotel remainder and open clearance, an unobstructed office courtyard, Cube and Klanderij provenance, stadium detail and continuity across boundaries. Any remaining material non-building discrepancy requires a controlled check before sign-off.
+Review the two cost comparisons, both audit JSON files and owner inspection together. Expect zero missing eligible fragments on v2, no unexplained roof inconsistencies, no unexpected Regional deltas and no unexplained non-building inflation on identical v1/v2 shard origins. Look for the hotel remainder and open clearance, an unobstructed office courtyard, Cube and Klanderij provenance, stadium detail and continuity across boundaries. For future asset reviews, investigate any unexpected non-building change using matched shard origins.
 
 If differing shard origins prevent attribution, compare only the centre shard with a pre-ticket checkout. The command puts the smaller pre-ticket grid first to select its exact 16 coordinates. For this optional comparison the delta direction is **base minus v2**. Require zero different shard origins. No full baseline rebake is needed.
 
@@ -255,4 +290,19 @@ if ($LASTEXITCODE) { throw 'Centre comparison failed' }
 git worktree remove $base
 ```
 
-**Recommendation — keep TKT-051 in progress and withhold full Twente authorization** until the owner verifies v2 and the matched accounting explains the cost discrepancy.
+## Deferred full Twente reproduction
+
+**Deferred and unperformed for TKT-051.** The owner removed this work from the closure criteria. Only run the following after separate asset authorization. Use a fresh directory, verify all 120 shards and audit all 1,920 tiles before considering any change to the accepted full-region asset. Record full-region empirical findings and any future owner inspection separately.
+
+```powershell
+$idx = 'data/osm/overijssel-261114-8ae28196.sqlite'
+$regional = 'data/osm/regional-vector-map/twente-full-v15-tkt050.rvmap.sqlite'
+$full = 'data/osm/twente-full-1024m-tkt051'
+if (Test-Path $full) { throw 'Choose a fresh full output directory' }
+npx tsx scripts/bake-regional-pilot.ts --preset=twente-full "--index-path=$idx" "--out-dir=$full"
+if ($LASTEXITCODE) { throw 'Full bake failed' }
+npx tsx scripts/verify-regional-mosaic.ts "--index=$full/mosaic.json"
+if ($LASTEXITCODE) { throw 'Full verification failed' }
+npx tsx scripts/audit-geographic-coverage.ts --no-pbf "--index=$idx" "--local-mosaic=$full/mosaic.json" "--regional-map=$regional" --sample-tiles=1920 "--out-json=$full/audit.json" "--out-md=$full/audit.md"
+if ($LASTEXITCODE) { throw 'Full audit failed' }
+```

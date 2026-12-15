@@ -101,7 +101,7 @@ These ADRs span historic Goalpost 1 decisions and current regional architecture.
   Implemented, hardware-validated, and owner-accepted (`TKT-044` `closed`, 2026-12-13; `full_release` retained as default, `bounded_warm_cache` retained as experimental opt-in alternative). Integrates Local 3D (`local_single_resolution`) and Regional 2D (`RVMAP1` + OpenLayers Canvas2D) inside `DualMapWorkspaceShell` with a single-active-renderer invariant, explicit button/`M`-key switching, origin-invariant `EPSG:25832` UTM ↔ Local 3D (`+X East, +Z South`) coordinate handoff with zero intervening tile downloads, coverage-based readiness (`ready`, `valid_empty`, `outside_coverage`, `snapshot_mismatch`, `failed`, `cancelled`), non-blocking continuous post-arrival streaming, default `full_release` outgoing-renderer disposal vs. experimental `bounded_warm_cache` raw-payload LRU, decoupled `DualMapSimulationReadinessBoundary`, and preserved standalone diagnostic/benchmark URLs.
 
 
-- [ADR-0021 Local building volumes](ADR-0021-local-building-volumes.md) records the TKT-051 candidate, pending owner acceptance.
+- [ADR-0021 Local building volumes](ADR-0021-local-building-volumes.md) records the accepted TKT-051 implementation for new Local 3D bakes.
 
 ## Decision record status convention
 

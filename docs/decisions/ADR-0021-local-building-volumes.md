@@ -1,6 +1,6 @@
 # ADR-0021 — Local building volumes before tile clipping
 
-Implemented candidate, 2026-12-14. [TKT-051](../../tickets/TKT-051-local-3d-building-correctness-and-coverage.md) remains in progress. This qualifies ADR-0011 and ADR-0012 for new Local 3D building bakes only.
+Accepted 2026-12-15. [TKT-051](../../tickets/TKT-051-local-3d-building-correctness-and-coverage.md) is closed. The full Twente rebake and verification remain deferred. This qualifies ADR-0011 and ADR-0012 for new Local 3D building bakes only.
 
 ## Decision and rationale
 

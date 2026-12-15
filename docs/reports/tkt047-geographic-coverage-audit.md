@@ -35,7 +35,7 @@ This report strictly separates four evidence categories and **never** conflates 
 | --- | --- | ---: | --- | --- |
 | Canonical PBF Source | `data/osm/overijssel-261114.osm.pbf` | `114,506,422` | `overijssel-261114-8ae28196` · SHA-256 `8ae281964831675c89f45db6aaa3566168a224767d3313c7068ad255c5f221c0` · MD5 `461949c7c40f7d90b4bbb695d0933f57` (`osmium/1.16.0`) | `full_overijssel` |
 | SQLite Spatial Index | `data/osm/overijssel-261114-8ae28196.sqlite` | `951,640,064` | Exact canonical match (`0` node/way/relation count delta vs. PBF) | `full_overijssel` |
-| Local 3D Mosaic (`OSMTILE1`) | `data/osm/twente-full-1024m-foliage-fix/mosaic.json` | `643,702,784` (120 shards) | `overijssel-261114-8ae28196` · `48×40` = `1,920` tiles (`1,609` non-empty, `311` empty), `862,098` manifest features, `49,481,703` triangles | `subregion_twente` |
+| Local 3D Mosaic (`OSMTILE1`) | `data/osm/twente-full-1024m-foliage-fix/mosaic.json` | `643,702,784` (120 shards) | `overijssel-261114-8ae28196` · `48×40` = `1,920` tiles (`1,609` non-empty, `311` empty), `862,098` manifest features, `49,481,703` historical manifest triangles (legacy non-indexed undercount, see [matched comparison](tkt051-local-3d-building-correctness-and-coverage.md#why-the-historical-triangle-counts-differed)) | `subregion_twente` |
 | Regional 2D Pack (`RVMAP1` v1.2.0) | `data/osm/regional-vector-map/twente-full-v12.rvmap.sqlite` | `19,566,592` | `overijssel-261114-8ae28196` · `484,964` features, `3,245,881` vertices | `subregion_twente` |
 
 ### 2.2 Full-Overijssel Source & SQLite Index Summary
@@ -117,7 +117,7 @@ Geofabrik PBF (overijssel-261114.osm.pbf, 114,506,422 B, SHA-256 8ae281964831675
 
 ### Key Path Divergences (Never Assume Parity)
 
-1. **Non-physical buildings (`building=demolished|razed|removed|destroyed|proposed|planned`):** Regional 2D excludes them (`NON_PHYSICAL_BUILDING_VALUES`), while Local 3D `FeatureCatalogue.ts` checks only `props.building !== 'no'` (`F-07`, `2` ways in Overijssel).
+1. **Non-physical buildings (F-07).** The historical Local 3D classifier checked only `building=no`. TKT-051 aligned lifecycle exclusions with the Regional 2D absence set for new Local geometry.
 2. **Building multipolygons with inner holes:** Local 3D inherits `osmtogeojson` multipolygon deduplication; Regional 2D `v1.2.0` scanned ways and relations independently without suppressing outer ways (`F-01`, `1` dual-tagged outer in Overijssel, `way/272583002`).
 3. **Multi-tag building overlaps (`highway=*` + `building=*`, `barrier=*` + architectural `man_made=*`):** Local 3D checks `building` before `highway`; Regional 2D `v1.2.0` checked `barrier` and `highway` with early `continue` before `classifyPhysicalBuilding(tags)` (`F-02`, `0` highway+building and `1` barrier+architectural `way/1491168737` in Overijssel).
 4. **Rail/crossing point nodes:** Live/Local 3D captures 5 rail/crossing node kinds; pedestrian `highway=crossing`, `entrance=*`, and `barrier=gate` nodes are dropped by both renderers (`F-08`).
@@ -125,7 +125,7 @@ Geofabrik PBF (overijssel-261114.osm.pbf, 114,506,422 B, SHA-256 8ae281964831675
 
 ---
 
-> Update, 2026-12-14. F-06 and F-07 describe the historical Local 3D assets. See the [TKT-051 candidate](./tkt051-local-3d-building-correctness-and-coverage.md) for the new implementation. The parking row reflects accepted TKT-050 coverage.
+> Update, 2026-12-15. The owner accepted [TKT-051](./tkt051-local-3d-building-correctness-and-coverage.md) for Local 3D. The matrix preserves the historical baked baseline and records the revised live path. The full Twente rebake and empirical verification remain deferred. The parking row reflects accepted TKT-050 coverage.
 
 ## 4. Empirical Geographic Coverage Matrix (Overijssel Source + Twente Baseline Packs)
 
@@ -136,8 +136,8 @@ Geofabrik PBF (overijssel-261114.osm.pbf, 114,506,422 B, SHA-256 8ae281964831675
 | Feature Category | Raw Count (Overijssel) | Logical Count | Source | Indexed | Semantic Preservation | Local 3D (Live) | Local 3D (Baked Twente) | Regional 2D (`v1.2.0` Baseline) | Primary Loss / Defect Stage |
 | --- | ---: | ---: | --- | --- | --- | --- | --- | --- | --- |
 | **Buildings (physical footprints & multipolygons)** | `841,633` | `841,857` | `supported` | `supported` | `partially_supported` | `partially_supported` | `partially_supported` | `incorrect` (`F-01`–`F-04`) | `regional2d_builder_and_chunking` (remediated in `TKT-048`) |
-| **Building parts & 3D building relations** | `579` | unmeasured | `supported` | `supported` | `unsupported` | `unsupported` | `unsupported` | `unsupported` | `osmtogeojson` + `FeatureCatalogue` + `RegionalVectorMapBuilder` (`F-06`) |
-| **Non-physical / demolished / proposed buildings** | `2` | `2` | `supported` | `supported` | `partially_supported` | `incorrect` (`F-07`) | `incorrect` (`F-07`) | `intentionally_excluded` | `FeatureCatalogue` missing lifecycle filter |
+| **Building parts & 3D building relations** | `579` | unmeasured | `supported` | `supported` | `partially_supported` | `partially_supported` | `unsupported` (historical) | `unsupported` | F-06 addressed for Local 3D in TKT-051, with incomplete groups and unresolved independent volumes |
+| **Non-physical / demolished / proposed buildings** | `2` | `2` | `supported` | `supported` | `intentionally_excluded` | `intentionally_excluded` | `incorrect` (historical F-07) | `intentionally_excluded` | TKT-051 corrected lifecycle filtering for new Local geometry |
 | **Vehicular roads & streets** | `267,570` | unmeasured | `supported` | `supported` | `partially_supported` | `supported` (E2+) | `partially_supported` (`F-11`) | `partially_supported` | Regional minor road omission / semantic access unmodeled |
 | **Pedestrian, cycle & micro-mobility paths** | `95,017` | unmeasured | `supported` | `supported` | `partially_supported` | `partially_supported` | `partially_supported` | `intentionally_excluded` | Regional scale policy / crossings & sidewalk tags |
 | **Railways, tramways & rail topology nodes** | `5,325` | unmeasured | `supported` | `supported` | `partially_supported` | `supported` (R+) | `partially_supported` (`F-11`) | `partially_supported` | Regional non-mainline rail / transit relations |
@@ -176,10 +176,10 @@ Geofabrik PBF (overijssel-261114.osm.pbf, 114,506,422 B, SHA-256 8ae281964831675
    - `buildings_major` (`>= 400 m²`, `17,062` in Twente) displays at `<= 14 m/px`; `buildings_detail` (`< 400 m²`, `437,830` in Twente) displays at `<= 6 m/px`. Documented scale/memory policy (`ADR-0019`), not a defect.
 6. **Visual verification status:** Individually visually verified rendering defects in the Regional 2D viewer have **not** yet been recorded; visual QA transfers explicitly to [`TKT-048`](../../tickets/TKT-048-regional-building-correctness.md).
 
-### 5.2 Local 3D & Semantic/Topology Findings (Out of Scope for `TKT-048`, Preserved for Future Scopes)
+### 5.2 Local 3D and semantic findings
 
-- **`F-06` (Medium, Pipeline Gap):** `537` standalone `building:part` ways and `42` `type=building` relations are unsupported in both Local 3D and Regional 2D.
-- **`F-07` (Medium, Builder Defect):** `FeatureCatalogue.ts` line 340 extrudes `2` non-physical building ways (`way/944254627` `demolished`, `way/1360661508` `building=no`) in Local 3D.
+- **F-06 — Local 3D implementation accepted.** The provincial inventory contains 537 part ways and 42 building relations. The nine-shard candidate v2 decoded all 144 tiles, including 223 part identities and 90 groups. It restored 2,800.74 m² of hotel way/273468923. All four flagged identities retained pick provenance. Cube’s independent volume remains unresolved. There were 28 orphan parts and 40 incomplete parents affecting 81 components. Regional 2D continues to represent footprints.
+- **F-07 — Local 3D implementation accepted.** The earlier classifier could admit demolished way/944254627. It already excluded way/1360661508 tagged `building=no`. TKT-051 filters the wider non-physical lifecycle set. The two provincial records are inventory evidence. No per-ID full-region asset verification is claimed.
 - **`F-08` (High, Pipeline Gap):** `1,833` entrances, `22,344` point barriers/gates, `2,012` turn-restriction relations, `23,613` access-tagged elements, closed-polygon barriers, and `621,720` standalone `addr:housenumber` elements are discarded by the rendering paths.
 - **`F-09` (Medium, Pipeline Gap):** `FeatureCatalogue.ts` collapsed `654,320 / 735,126` unsupported elements as `primaryTag="untagged"` via its 19-key fallback.
 - **`F-10` (Medium, Source/Index Gap):** `0` unindexed ways, `1` unindexed relation (`relation/12224713`), `1,016` relations with unresolved extract-border members, and `OsmPbfReader` omission of version/timestamp/changeset metadata.
@@ -215,8 +215,8 @@ All 10 World Builder geographic information domains are preserved verbatim in th
 | **F-03** | `high` | `runtime_defect` | `5,029` Overijssel / `1,954` Twente `buildings_detail` chunk-boundary straddlers (candidates) | **Authorized in `TKT-048`** |
 | **F-04** | `medium` | `builder_defect` | `252` holed Twente buildings (`364` holes), `1,470` small holes omitted | **Authorized in `TKT-048`** |
 | **F-05** | `low` | `deliberate_policy` | `437,830 / 454,892` Twente buildings `< 400 m²` (`<= 6 m/px`) | **Preserved unchanged in `TKT-048`** |
-| **F-06** | `medium` | `pipeline_gap` | `537` `building:part` ways + `42` `type=building` relations | TKT-051 implementation pending owner verification |
-| **F-07** | `medium` | `builder_defect` | `2` non-physical building ways in Overijssel | TKT-051 implementation pending owner verification |
+| **F-06** | `medium` | `pipeline_gap` | `537` `building:part` ways + `42` `type=building` relations | Local 3D implementation accepted in TKT-051, full Twente asset verification deferred |
+| **F-07** | `medium` | `builder_defect` | `2` non-physical building ways in Overijssel | Local 3D implementation accepted in TKT-051, full Twente asset verification deferred |
 | **F-08** | `high` | `pipeline_gap` | `1,833` entrances, `22,344` point barriers, `2,012` turn restrictions, `23,613` access tags | Deferred (World Builder semantic layer) |
 | **F-09** | `medium` | `pipeline_gap` | `654,320 / 735,126` unsupported elements collapsed as `untagged` | Deferred (future ticket) |
 | **F-10** | `medium` | `source_data_deficiency` | `0` unindexed ways, `1` unindexed relation, `1,016` unresolved border members | Deferred (World Builder ingestion policy) |

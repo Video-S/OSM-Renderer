@@ -6,7 +6,7 @@
 
 # Interface: PlanarBoundingBox
 
-Defined in: world/PlanarLayerValidator.ts:23
+Defined in: world/PlanarLayerValidator.ts:28
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/PlanarLayerValidator.ts:23
 
 > **maxX**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:25
+Defined in: world/PlanarLayerValidator.ts:30
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/PlanarLayerValidator.ts:25
 
 > **maxZ**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:27
+Defined in: world/PlanarLayerValidator.ts:32
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: world/PlanarLayerValidator.ts:27
 
 > **minX**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:24
+Defined in: world/PlanarLayerValidator.ts:29
 
 ***
 
@@ -38,4 +38,4 @@ Defined in: world/PlanarLayerValidator.ts:24
 
 > **minZ**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:26
+Defined in: world/PlanarLayerValidator.ts:31

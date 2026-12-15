@@ -6,7 +6,7 @@
 
 # Interface: PlanarValidationReport
 
-Defined in: world/PlanarLayerValidator.ts:75
+Defined in: world/PlanarLayerValidator.ts:93
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/PlanarLayerValidator.ts:75
 
 > **booleanSubtractionsCount**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:82
+Defined in: world/PlanarLayerValidator.ts:100
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/PlanarLayerValidator.ts:82
 
 > **conflictsResolved**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:79
+Defined in: world/PlanarLayerValidator.ts:97
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: world/PlanarLayerValidator.ts:79
 
 > **deduplicatedCount**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:80
+Defined in: world/PlanarLayerValidator.ts:98
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: world/PlanarLayerValidator.ts:80
 
 > **isValid**: `boolean`
 
-Defined in: world/PlanarLayerValidator.ts:76
+Defined in: world/PlanarLayerValidator.ts:94
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: world/PlanarLayerValidator.ts:76
 
 > **maxResidualFillOverlapSqMeters**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:83
+Defined in: world/PlanarLayerValidator.ts:101
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: world/PlanarLayerValidator.ts:83
 
 > **maxStackDepth**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:85
+Defined in: world/PlanarLayerValidator.ts:103
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: world/PlanarLayerValidator.ts:85
 
 > **minObservedSeparationMeters**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:84
+Defined in: world/PlanarLayerValidator.ts:102
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: world/PlanarLayerValidator.ts:84
 
 > **overlappingPairsChecked**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:78
+Defined in: world/PlanarLayerValidator.ts:96
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: world/PlanarLayerValidator.ts:78
 
 > **totalPolygons**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:77
+Defined in: world/PlanarLayerValidator.ts:95
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: world/PlanarLayerValidator.ts:77
 
 > **unionedCount**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:81
+Defined in: world/PlanarLayerValidator.ts:99
 
 ***
 
@@ -94,4 +94,4 @@ Defined in: world/PlanarLayerValidator.ts:81
 
 > **violations**: [`PlanarValidationViolation`](PlanarValidationViolation.md)[]
 
-Defined in: world/PlanarLayerValidator.ts:86
+Defined in: world/PlanarLayerValidator.ts:104

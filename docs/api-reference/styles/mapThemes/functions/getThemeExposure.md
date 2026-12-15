@@ -8,7 +8,7 @@
 
 > **getThemeExposure**(`theme`): `number`
 
-Defined in: styles/mapThemes.ts:196
+Defined in: styles/mapThemes.ts:237
 
 ## Parameters
 

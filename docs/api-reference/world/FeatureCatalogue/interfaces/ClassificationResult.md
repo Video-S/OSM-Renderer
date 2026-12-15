@@ -6,7 +6,7 @@
 
 # Interface: ClassificationResult
 
-Defined in: world/FeatureCatalogue.ts:34
+Defined in: world/FeatureCatalogue.ts:45
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/FeatureCatalogue.ts:34
 
 > `optional` **buildingArchetype?**: `"residential"` \| `"commercial"` \| `"industrial"` \| `"civic"` \| `"religious"` \| `"transit"` \| `"historic"`
 
-Defined in: world/FeatureCatalogue.ts:43
+Defined in: world/FeatureCatalogue.ts:54
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/FeatureCatalogue.ts:43
 
 > **cartoLabel**: `string`
 
-Defined in: world/FeatureCatalogue.ts:37
+Defined in: world/FeatureCatalogue.ts:48
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: world/FeatureCatalogue.ts:37
 
 > **category**: [`ClassifiedCategory`](../type-aliases/ClassifiedCategory.md)
 
-Defined in: world/FeatureCatalogue.ts:35
+Defined in: world/FeatureCatalogue.ts:46
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: world/FeatureCatalogue.ts:35
 
 > `optional` **defaultHeight?**: `number`
 
-Defined in: world/FeatureCatalogue.ts:40
+Defined in: world/FeatureCatalogue.ts:51
 
 ***
 
@@ -46,7 +46,15 @@ Defined in: world/FeatureCatalogue.ts:40
 
 > `optional` **defaultWidth?**: `number`
 
-Defined in: world/FeatureCatalogue.ts:39
+Defined in: world/FeatureCatalogue.ts:50
+
+***
+
+### exclusionReason?
+
+> `optional` **exclusionReason?**: `LandWaterExclusionReason`
+
+Defined in: world/FeatureCatalogue.ts:62
 
 ***
 
@@ -54,7 +62,15 @@ Defined in: world/FeatureCatalogue.ts:39
 
 > `optional` **has3DFoliage?**: `boolean`
 
-Defined in: world/FeatureCatalogue.ts:41
+Defined in: world/FeatureCatalogue.ts:52
+
+***
+
+### intermittent?
+
+> `optional` **intermittent?**: `boolean`
+
+Defined in: world/FeatureCatalogue.ts:64
 
 ***
 
@@ -62,7 +78,7 @@ Defined in: world/FeatureCatalogue.ts:41
 
 > **isBridge**: `boolean`
 
-Defined in: world/FeatureCatalogue.ts:45
+Defined in: world/FeatureCatalogue.ts:56
 
 ***
 
@@ -70,7 +86,7 @@ Defined in: world/FeatureCatalogue.ts:45
 
 > `optional` **isRoofOnly?**: `boolean`
 
-Defined in: world/FeatureCatalogue.ts:44
+Defined in: world/FeatureCatalogue.ts:55
 
 ***
 
@@ -78,7 +94,7 @@ Defined in: world/FeatureCatalogue.ts:44
 
 > **isTunnel**: `boolean`
 
-Defined in: world/FeatureCatalogue.ts:46
+Defined in: world/FeatureCatalogue.ts:57
 
 ***
 
@@ -86,7 +102,7 @@ Defined in: world/FeatureCatalogue.ts:46
 
 > **layer**: `number`
 
-Defined in: world/FeatureCatalogue.ts:47
+Defined in: world/FeatureCatalogue.ts:58
 
 ***
 
@@ -94,7 +110,15 @@ Defined in: world/FeatureCatalogue.ts:47
 
 > `optional` **leafType?**: `"broadleaved"` \| `"needleleaved"` \| `"mixed"` \| `"leafless"`
 
-Defined in: world/FeatureCatalogue.ts:42
+Defined in: world/FeatureCatalogue.ts:53
+
+***
+
+### physicalSurface?
+
+> `optional` **physicalSurface?**: `string`
+
+Defined in: world/FeatureCatalogue.ts:60
 
 ***
 
@@ -102,7 +126,7 @@ Defined in: world/FeatureCatalogue.ts:42
 
 > `optional` **placementClassification?**: [`InfrastructurePlacementClassification`](../../../types/MapFeature/interfaces/InfrastructurePlacementClassification.md)
 
-Defined in: world/FeatureCatalogue.ts:48
+Defined in: world/FeatureCatalogue.ts:59
 
 ***
 
@@ -110,7 +134,15 @@ Defined in: world/FeatureCatalogue.ts:48
 
 > **primaryTag**: `string`
 
-Defined in: world/FeatureCatalogue.ts:36
+Defined in: world/FeatureCatalogue.ts:47
+
+***
+
+### seasonal?
+
+> `optional` **seasonal?**: `boolean`
+
+Defined in: world/FeatureCatalogue.ts:65
 
 ***
 
@@ -118,4 +150,20 @@ Defined in: world/FeatureCatalogue.ts:36
 
 > `optional` **subtype?**: `string`
 
-Defined in: world/FeatureCatalogue.ts:38
+Defined in: world/FeatureCatalogue.ts:49
+
+***
+
+### surfaceRole?
+
+> `optional` **surfaceRole?**: `SurfaceSemanticRole`
+
+Defined in: world/FeatureCatalogue.ts:61
+
+***
+
+### widthSource?
+
+> `optional` **widthSource?**: `WaterwayWidthSource`
+
+Defined in: world/FeatureCatalogue.ts:63

@@ -13,6 +13,17 @@ import {
   classifyInfrastructurePlacement,
   type InfrastructurePlacementClassification,
 } from './InfrastructurePlacementClassifier';
+import {
+  isBuriedOrNonSurfaceWaterway,
+  parseWaterwayWidthMeters,
+  resolveIntermittentWater,
+  resolveLandWaterExclusion,
+  resolvePhysicalSurface,
+  resolveSurfaceSemanticRole,
+  type LandWaterExclusionReason,
+  type SurfaceSemanticRole,
+  type WaterwayWidthSource,
+} from './LocalLandWaterSemantics';
 
 export {
   classifyInfrastructurePlacement,
@@ -46,6 +57,12 @@ export interface ClassificationResult {
   isTunnel: boolean;
   layer: number;
   placementClassification?: InfrastructurePlacementClassification;
+  physicalSurface?: string;
+  surfaceRole?: SurfaceSemanticRole;
+  exclusionReason?: LandWaterExclusionReason;
+  widthSource?: WaterwayWidthSource;
+  intermittent?: boolean;
+  seasonal?: boolean;
 }
 
 // 1. Explicit Railway & Aerialway Matcher
@@ -84,13 +101,16 @@ export const SUPPORTED_AERIALWAYS: Record<string, { defaultWidth: number; label:
 export const SUPPORTED_LINEAR_WATERWAYS: Record<string, { type: WaterwayType; defaultWidth: number; label: string }> = {
   river: { type: 'river', defaultWidth: 18.0, label: 'River' },
   canal: { type: 'canal', defaultWidth: 12.0, label: 'Canal' },
+  fairway: { type: 'fairway', defaultWidth: 16.0, label: 'Navigable Fairway Channel' },
   stream: { type: 'stream', defaultWidth: 5.0, label: 'Stream' },
-  drain: { type: 'drain', defaultWidth: 3.0, label: 'Drainage Channel' },
-  ditch: { type: 'ditch', defaultWidth: 2.5, label: 'Water Ditch' },
+  brook: { type: 'brook', defaultWidth: 2.5, label: 'Brook' },
+  drain: { type: 'drain', defaultWidth: 2.5, label: 'Drainage Channel' },
+  ditch: { type: 'ditch', defaultWidth: 2.0, label: 'Water Ditch' },
   dock: { type: 'dock', defaultWidth: 20.0, label: 'Waterway Dock' },
   culvert: { type: 'stream', defaultWidth: 4.0, label: 'Underground Culvert' },
-  tidal_channel: { type: 'stream', defaultWidth: 8.0, label: 'Tidal Channel' },
-  fish_pass: { type: 'stream', defaultWidth: 3.0, label: 'Fish Pass' },
+  tidal_channel: { type: 'tidal_channel', defaultWidth: 3.5, label: 'Tidal Channel' },
+  fish_pass: { type: 'fish_pass', defaultWidth: 2.0, label: 'Fish Pass' },
+  wadi: { type: 'wadi', defaultWidth: 3.0, label: 'Intermittent Wadi Channel' },
 };
 
 // 3. Explicit Polygonal Water Matcher
@@ -117,12 +137,18 @@ export const SUPPORTED_WATER_POLYGONS = new Set([
 // 4. Explicit Nature, Park & Leisure Terrain Matcher
 export const SUPPORTED_NATURE_TERRAIN: Record<string, { subtype: string; label: string; has3DFoliage?: boolean }> = {
   wood: { subtype: 'wood', label: 'Natural Woodland', has3DFoliage: true },
-  scrub: { subtype: 'scrub', label: 'Bushes & Small Trees (Scrub)' },
-  heath: { subtype: 'heath', label: 'Dwarf Scrubs (Heath)' },
+  shrubbery: { subtype: 'shrubbery', label: 'Shrubbery & Low Bushes', has3DFoliage: false },
+  scrub: { subtype: 'scrub', label: 'Bushes & Small Trees (Scrub)', has3DFoliage: false },
+  heath: { subtype: 'heath', label: 'Dwarf Scrubs (Heath)', has3DFoliage: false },
+  moor: { subtype: 'moor', label: 'Moorland', has3DFoliage: false },
   grassland: { subtype: 'grassland', label: 'Natural Grassland' },
-  fell: { subtype: 'grassland', label: 'Alpine Fell Grassland' },
+  fell: { subtype: 'fell', label: 'Alpine Fell Grassland' },
   tundra: { subtype: 'heath', label: 'Tundra' },
   wetland: { subtype: 'wetland', label: 'Wetland' },
+  marsh: { subtype: 'marsh', label: 'Wetland — Marsh' },
+  reedbed: { subtype: 'reedbed', label: 'Wetland — Reedbed' },
+  bog: { subtype: 'bog', label: 'Wetland — Bog' },
+  fen: { subtype: 'fen', label: 'Wetland — Fen' },
   mud: { subtype: 'mud', label: 'Mud Flat' },
   beach: { subtype: 'beach', label: 'Beach' },
   shoal: { subtype: 'shoal', label: 'Sandbank / Shoal' },
@@ -141,6 +167,7 @@ export const SUPPORTED_PARK_LEISURE = new Set([
   'garden',
   'common',
   'nature_reserve',
+  'recreation_ground',
   'playground',
   'fitness_station',
   'fitness_centre',
@@ -153,6 +180,8 @@ export const SUPPORTED_PARK_LEISURE = new Set([
   'stadium',
   'ice_rink',
   'marina',
+  'horse_riding',
+  'resort',
   'beach_resort',
   'fishing',
   'outdoor_seating',
@@ -195,14 +224,17 @@ export const SUPPORTED_LANDUSE_TYPES: Record<string, { type: LanduseType; label:
   religious: { type: 'religious', label: 'Religious Grounds' },
   military: { type: 'military', label: 'Military Zone' },
   farmland: { type: 'farmland', label: 'Agricultural Farmland' },
-  greenhouse_horticulture: { type: 'farmland', label: 'Greenhouse Horticulture Area' },
+  greenhouse_horticulture: { type: 'greenhouse_horticulture', label: 'Greenhouse Horticulture Area' },
   farmyard: { type: 'farmyard', label: 'Farmyard' },
   quarry: { type: 'quarry', label: 'Surface Mineral Quarry' },
   railway: { type: 'railway', label: 'Railway Corridor / Yard' },
   garages: { type: 'garages', label: 'Garages Area' },
-  depot: { type: 'industrial', label: 'Transport / Industrial Depot' },
-  port: { type: 'industrial', label: 'Port Terminal Area' },
-  aquaculture: { type: 'farmland', label: 'Aquaculture Facility' },
+  depot: { type: 'depot', label: 'Transport / Industrial Depot' },
+  port: { type: 'port', label: 'Port Terminal Area' },
+  aquaculture: { type: 'aquaculture', label: 'Aquaculture Facility' },
+  static_caravan: { type: 'static_caravan', label: 'Static Caravan Site' },
+  animal_keeping: { type: 'animal_keeping', label: 'Animal Keeping Pasture' },
+  winter_sports: { type: 'winter_sports', label: 'Winter Sports Area' },
 };
 
 // 6. Explicit Road Hierarchy Matcher (harmonized realistic two-way widths in meters)
@@ -521,11 +553,15 @@ function classifyGeoJsonFeatureInner(
 
     // Railway platforms and stations mapped as polygons are handled under Landuse/Transport Areas
     if (isPolygon && (rType === 'platform' || rType === 'station')) {
+      const physicalSurface = resolvePhysicalSurface(props);
+      const subtype = rType === 'platform' ? 'platform_area' : 'railway';
       return {
         category: 'landuse',
         primaryTag: `railway=${rType}`,
         cartoLabel: rType === 'platform' ? 'Railway Platform Area' : 'Railway Station Area',
-        subtype: rType === 'platform' ? 'platform_area' : 'railway',
+        subtype,
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('landuse', subtype, physicalSurface),
         isBridge,
         isTunnel,
         layer,
@@ -659,12 +695,27 @@ function classifyGeoJsonFeatureInner(
     props.leisure === 'water_park' ||
     props.attraction === 'water_slide'
   ) {
+    const waterExclusion = resolveLandWaterExclusion(props, geometryType);
+    if (waterExclusion.excluded) {
+      return {
+        category: 'unsupported',
+        primaryTag: waterExclusion.primaryTag,
+        cartoLabel: `Excluded (${waterExclusion.reason})`,
+        exclusionReason: waterExclusion.reason,
+        isBridge,
+        isTunnel,
+        layer,
+      };
+    }
+
     const waterwayTag = props.waterway ? String(props.waterway).toLowerCase() : undefined;
     const waterTag = props.water ? String(props.water).toLowerCase() : undefined;
     const naturalTag = props.natural ? String(props.natural).toLowerCase() : undefined;
     const landuseTag = props.landuse ? String(props.landuse).toLowerCase() : undefined;
     const leisureTag = props.leisure ? String(props.leisure).toLowerCase() : undefined;
-    const isIntermittent = Boolean(props.intermittent && props.intermittent !== 'no') || Boolean(props.seasonal && props.seasonal !== 'no');
+    const waterHydro = resolveIntermittentWater(props);
+    const isIntermittent = waterHydro.intermittent;
+    const waterIsTunnel = isTunnel || isBuriedOrNonSurfaceWaterway(props, placementClassification);
 
     // Dam / Weir / Lock Gate as Barrier or Structure
     if (waterwayTag === 'dam' || waterwayTag === 'weir' || waterwayTag === 'lock_gate') {
@@ -682,11 +733,14 @@ function classifyGeoJsonFeatureInner(
         };
       }
       if (isPolygon) {
+        const physicalSurface = resolvePhysicalSurface(props);
         return {
           category: 'landuse',
           primaryTag: `waterway=${waterwayTag}`,
           cartoLabel: 'Dam Structure Area',
           subtype: 'water_works',
+          physicalSurface,
+          surfaceRole: resolveSurfaceSemanticRole('landuse', 'water_works', physicalSurface),
           isBridge,
           isTunnel,
           layer,
@@ -727,8 +781,9 @@ function classifyGeoJsonFeatureInner(
         cartoLabel: 'Water Slide',
         subtype: 'water_slide',
         defaultWidth: 2.0,
+        widthSource: 'default',
         isBridge,
-        isTunnel,
+        isTunnel: waterIsTunnel,
         layer,
       };
     }
@@ -736,20 +791,20 @@ function classifyGeoJsonFeatureInner(
     // Linear waterway (LineString)
     if (isLine && waterwayTag && SUPPORTED_LINEAR_WATERWAYS[waterwayTag]) {
       const matched = SUPPORTED_LINEAR_WATERWAYS[waterwayTag];
-      const customWidth = props.width ? parseFloat(String(props.width)) : undefined;
-      const prefix = isIntermittent ? 'Intermittent / Seasonal ' : isTunnel ? 'Underground ' : '';
+      const parsedWidth = parseWaterwayWidthMeters(props, waterwayTag);
+      const prefix = isIntermittent ? 'Intermittent / Seasonal ' : waterIsTunnel ? 'Underground ' : '';
 
       return {
         category: 'water_line',
-        primaryTag: `waterway=${waterwayTag}${isIntermittent ? ' + intermittent=yes' : ''}${isTunnel ? ' + tunnel=yes' : ''}`,
+        primaryTag: `waterway=${waterwayTag}${isIntermittent ? ' + intermittent=yes' : ''}${waterIsTunnel ? ' + tunnel=yes' : ''}`,
         cartoLabel: `${prefix}${matched.label}`,
         subtype: matched.type,
-        defaultWidth:
-          customWidth !== undefined && Number.isFinite(customWidth) && customWidth > 0
-            ? customWidth
-            : matched.defaultWidth,
+        defaultWidth: parsedWidth.width,
+        widthSource: parsedWidth.source,
+        intermittent: waterHydro.intermittent,
+        seasonal: waterHydro.seasonal,
         isBridge,
-        isTunnel,
+        isTunnel: waterIsTunnel,
         layer,
       };
     }
@@ -807,8 +862,10 @@ function classifyGeoJsonFeatureInner(
           : `natural=${naturalTag || 'water'}`,
         cartoLabel: label,
         subtype,
+        intermittent: waterHydro.intermittent,
+        seasonal: waterHydro.seasonal,
         isBridge,
-        isTunnel,
+        isTunnel: waterIsTunnel,
         layer,
       };
     }
@@ -818,7 +875,7 @@ function classifyGeoJsonFeatureInner(
       primaryTag: waterwayTag ? `waterway=${waterwayTag}` : `water=${waterTag || 'unknown'}`,
       cartoLabel: 'Unsupported Water Feature',
       isBridge,
-      isTunnel,
+      isTunnel: waterIsTunnel,
       layer,
     };
   }
@@ -841,11 +898,15 @@ function classifyGeoJsonFeatureInner(
           service: 'Service Highway Area',
           footway: 'Footway Paved Area',
         };
+        const physicalSurface = resolvePhysicalSurface(props);
+        const subtype = hwTag === 'platform' ? 'platform_area' : 'pedestrian_area';
         return {
           category: 'landuse',
           primaryTag: props.area === 'yes' ? `highway=${hwTag} + area=yes` : `highway=${hwTag}`,
           cartoLabel: labels[hwTag] || `${formatTitleCase(hwTag)} Area`,
-          subtype: hwTag === 'platform' ? 'platform_area' : 'pedestrian_area',
+          subtype,
+          physicalSurface,
+          surfaceRole: resolveSurfaceSemanticRole('landuse', subtype, physicalSurface),
           isBridge,
           isTunnel,
           layer,
@@ -1008,11 +1069,15 @@ function classifyGeoJsonFeatureInner(
         runway: 'Airport Runway Area',
         taxiway: 'Airport Taxiway Area',
       };
+      const physicalSurface = resolvePhysicalSurface(props);
+      const subtype = aero === 'aerodrome' ? 'aerodrome' : 'apron';
       return {
         category: 'landuse',
         primaryTag: `aeroway=${aero}`,
         cartoLabel: labels[aero] || `Aeroway ${formatTitleCase(aero)}`,
-        subtype: aero === 'aerodrome' ? 'aerodrome' : 'apron',
+        subtype,
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('landuse', subtype, physicalSurface),
         isBridge,
         isTunnel,
         layer,
@@ -1216,6 +1281,21 @@ function classifyGeoJsonFeatureInner(
   const tourismTag = props.tourism ? String(props.tourism).toLowerCase() : undefined;
 
   if (isPolygon) {
+    const landExclusion = resolveLandWaterExclusion(props, geometryType);
+    if (landExclusion.excluded) {
+      return {
+        category: 'unsupported',
+        primaryTag: landExclusion.primaryTag,
+        cartoLabel: `Excluded (${landExclusion.reason})`,
+        exclusionReason: landExclusion.reason,
+        isBridge,
+        isTunnel,
+        layer,
+      };
+    }
+
+    const physicalSurface = resolvePhysicalSurface(props);
+
     // 1. Forests & Woodlands (landuse=forest or natural=wood) -> Procedural 3D Forest!
     if (landuseTag === 'forest' || naturalTag === 'wood') {
       const leafType = parseLeafType(props);
@@ -1228,12 +1308,15 @@ function classifyGeoJsonFeatureInner(
       const baseLabel = landuseTag === 'forest' ? 'Managed Forest' : 'Natural Woodland';
       const fullLabel = props.leaf_type ? `${leafLabels[leafType]} ${baseLabel}` : baseLabel;
       const baseTag = landuseTag === 'forest' ? 'landuse=forest' : 'natural=wood';
+      const subtype = landuseTag === 'forest' ? 'forest' : 'wood';
 
       return {
         category: 'park',
         primaryTag: props.leaf_type ? `${baseTag} + leaf_type=${leafType}` : baseTag,
         cartoLabel: fullLabel,
-        subtype: landuseTag === 'forest' ? 'forest' : 'wood',
+        subtype,
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('park', subtype, physicalSurface),
         has3DFoliage: true,
         leafType,
         isBridge,
@@ -1242,7 +1325,7 @@ function classifyGeoJsonFeatureInner(
       };
     }
 
-    // 2. Natural Terrain Polygons (wetlands, beaches, sand, scrub, heath, bare rock, glacier)
+    // 2. Natural Terrain Polygons (shrubbery, wetlands, beaches, sand, scrub, heath, bare rock, glacier)
     if (naturalTag && SUPPORTED_NATURE_TERRAIN[naturalTag]) {
       const matched = SUPPORTED_NATURE_TERRAIN[naturalTag];
       let subtype = matched.subtype;
@@ -1265,7 +1348,7 @@ function classifyGeoJsonFeatureInner(
         };
         label = wetlandLabels[wSub] || `Wetland (${formatTitleCase(wSub)})`;
         primaryTag = `natural=wetland + wetland=${wSub}`;
-        if (['marsh', 'reedbed', 'swamp', 'mangrove', 'bog', 'tidalflat'].includes(wSub)) {
+        if (['marsh', 'reedbed', 'swamp', 'mangrove', 'bog', 'fen', 'tidalflat'].includes(wSub)) {
           subtype = wSub;
         }
       } else if ((naturalTag === 'beach' || naturalTag === 'shoal') && props.surface) {
@@ -1279,6 +1362,8 @@ function classifyGeoJsonFeatureInner(
         primaryTag,
         cartoLabel: label,
         subtype,
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('park', subtype, physicalSurface),
         has3DFoliage: matched.has3DFoliage,
         isBridge,
         isTunnel,
@@ -1296,11 +1381,14 @@ function classifyGeoJsonFeatureInner(
         green: 'Golf Putting Green',
         bunker: 'Golf Sand Bunker',
       };
+      const subtype = golfTag === 'bunker' ? 'sand' : 'golf_course';
       return {
         category: 'park',
         primaryTag: `golf=${golfTag}`,
         cartoLabel: golfLabels[golfTag] || `Golf ${formatTitleCase(golfTag)}`,
-        subtype: golfTag === 'bunker' ? 'sand' : 'golf_course',
+        subtype,
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('park', subtype, physicalSurface),
         isBridge,
         isTunnel,
         layer,
@@ -1341,6 +1429,8 @@ function classifyGeoJsonFeatureInner(
         primaryTag,
         cartoLabel: label,
         subtype: rawSub,
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('park', rawSub, physicalSurface),
         has3DFoliage: rawSub === 'orchard' || rawSub === 'nature_reserve',
         leafType: 'broadleaved',
         isBridge,
@@ -1364,6 +1454,8 @@ function classifyGeoJsonFeatureInner(
             : `landuse=${landuseTag}`,
         cartoLabel: `${matched.label}${relSuffix}`,
         subtype: matched.type,
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('landuse', matched.type, physicalSurface),
         isBridge,
         isTunnel,
         layer,
@@ -1375,6 +1467,21 @@ function classifyGeoJsonFeatureInner(
     const manMadeTag = props.man_made ? String(props.man_made).toLowerCase() : '';
     const powerTag = props.power ? String(props.power).toLowerCase() : '';
     const militaryTag = props.military ? String(props.military).toLowerCase() : '';
+    const placeTag = props.place ? String(props.place).toLowerCase() : '';
+
+    if (placeTag === 'square') {
+      return {
+        category: 'landuse',
+        primaryTag: 'place=square',
+        cartoLabel: 'Civic Square / Plaza',
+        subtype: 'plaza',
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('landuse', 'plaza', physicalSurface),
+        isBridge,
+        isTunnel,
+        layer,
+      };
+    }
 
     if (amenityTag) {
       if (['kindergarten', 'school', 'college', 'university', 'driving_school'].includes(amenityTag)) {
@@ -1383,6 +1490,8 @@ function classifyGeoJsonFeatureInner(
           primaryTag: `amenity=${amenityTag}`,
           cartoLabel: `${formatTitleCase(amenityTag)} Campus / Grounds`,
           subtype: 'education',
+          physicalSurface,
+          surfaceRole: resolveSurfaceSemanticRole('landuse', 'education', physicalSurface),
           isBridge,
           isTunnel,
           layer,
@@ -1394,6 +1503,8 @@ function classifyGeoJsonFeatureInner(
           primaryTag: `amenity=${amenityTag}`,
           cartoLabel: `${formatTitleCase(amenityTag)} Grounds`,
           subtype: 'healthcare',
+          physicalSurface,
+          surfaceRole: resolveSurfaceSemanticRole('landuse', 'healthcare', physicalSurface),
           isBridge,
           isTunnel,
           layer,
@@ -1406,6 +1517,8 @@ function classifyGeoJsonFeatureInner(
           primaryTag: props.religion ? `amenity=grave_yard + religion=${props.religion}` : 'amenity=grave_yard',
           cartoLabel: `Grave Yard${rel}`,
           subtype: 'cemetery',
+          physicalSurface,
+          surfaceRole: resolveSurfaceSemanticRole('landuse', 'cemetery', physicalSurface),
           isBridge,
           isTunnel,
           layer,
@@ -1420,6 +1533,8 @@ function classifyGeoJsonFeatureInner(
             : 'amenity=parking_space',
           cartoLabel: `Individual Parking Space${pSpaceType}`,
           subtype: 'parking_space',
+          physicalSurface,
+          surfaceRole: resolveSurfaceSemanticRole('landuse', 'parking_space', physicalSurface),
           isBridge,
           isTunnel,
           layer,
@@ -1432,6 +1547,8 @@ function classifyGeoJsonFeatureInner(
           primaryTag: props.parking ? `amenity=${amenityTag} + parking=${props.parking}` : `amenity=${amenityTag}`,
           cartoLabel: `${formatTitleCase(amenityTag)} Area${pSub}`,
           subtype: 'parking',
+          physicalSurface,
+          surfaceRole: resolveSurfaceSemanticRole('landuse', 'parking', physicalSurface),
           isBridge,
           isTunnel,
           layer,
@@ -1443,6 +1560,8 @@ function classifyGeoJsonFeatureInner(
           primaryTag: 'amenity=place_of_worship',
           cartoLabel: 'Place of Worship Grounds',
           subtype: 'religious',
+          physicalSurface,
+          surfaceRole: resolveSurfaceSemanticRole('landuse', 'religious', physicalSurface),
           isBridge,
           isTunnel,
           layer,
@@ -1454,6 +1573,8 @@ function classifyGeoJsonFeatureInner(
           primaryTag: 'amenity=marketplace',
           cartoLabel: 'Regulated Marketplace Area',
           subtype: 'retail',
+          physicalSurface,
+          surfaceRole: resolveSurfaceSemanticRole('landuse', 'retail', physicalSurface),
           isBridge,
           isTunnel,
           layer,
@@ -1465,6 +1586,8 @@ function classifyGeoJsonFeatureInner(
         primaryTag: `amenity=${amenityTag}`,
         cartoLabel: `${formatTitleCase(amenityTag)} Area`,
         subtype: 'civic',
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('landuse', 'civic', physicalSurface),
         isBridge,
         isTunnel,
         layer,
@@ -1477,6 +1600,8 @@ function classifyGeoJsonFeatureInner(
         primaryTag: 'shop=mall',
         cartoLabel: 'Shopping Mall Area',
         subtype: 'retail',
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('landuse', 'retail', physicalSurface),
         isBridge,
         isTunnel,
         layer,
@@ -1489,6 +1614,8 @@ function classifyGeoJsonFeatureInner(
         primaryTag: `power=${powerTag}`,
         cartoLabel: `Electrical ${formatTitleCase(powerTag)} Area`,
         subtype: 'power',
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('landuse', 'power', physicalSurface),
         isBridge,
         isTunnel,
         layer,
@@ -1496,11 +1623,14 @@ function classifyGeoJsonFeatureInner(
     }
 
     if (manMadeTag && ['water_works', 'wastewater_plant', 'works', 'bridge', 'pier', 'breakwater', 'groyne'].includes(manMadeTag)) {
+      const subtype = manMadeTag === 'water_works' || manMadeTag === 'wastewater_plant' ? 'water_works' : manMadeTag === 'works' ? 'industrial' : 'platform_area';
       return {
         category: 'landuse',
         primaryTag: `man_made=${manMadeTag}`,
         cartoLabel: `${formatTitleCase(manMadeTag)} Area`,
-        subtype: manMadeTag === 'water_works' || manMadeTag === 'wastewater_plant' ? 'water_works' : manMadeTag === 'works' ? 'industrial' : 'platform_area',
+        subtype,
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('landuse', subtype, physicalSurface),
         isBridge: manMadeTag === 'bridge',
         isTunnel,
         layer,
@@ -1513,6 +1643,8 @@ function classifyGeoJsonFeatureInner(
         primaryTag: `military=${militaryTag}`,
         cartoLabel: `Military ${formatTitleCase(militaryTag)} Area`,
         subtype: 'military',
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('landuse', 'military', physicalSurface),
         isBridge,
         isTunnel,
         layer,

@@ -11,6 +11,7 @@
 - [PlanarBoundingBox](interfaces/PlanarBoundingBox.md)
 - [PlanarValidationReport](interfaces/PlanarValidationReport.md)
 - [PlanarValidationViolation](interfaces/PlanarValidationViolation.md)
+- [ResolvedLinearWaterway](interfaces/ResolvedLinearWaterway.md)
 - [ResolvedPlanarLayer](interfaces/ResolvedPlanarLayer.md)
 - [ResolvePlanarPolygonsOptions](interfaces/ResolvePlanarPolygonsOptions.md)
 

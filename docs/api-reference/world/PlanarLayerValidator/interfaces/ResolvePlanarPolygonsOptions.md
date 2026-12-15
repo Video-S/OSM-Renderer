@@ -6,7 +6,7 @@
 
 # Interface: ResolvePlanarPolygonsOptions
 
-Defined in: world/PlanarLayerValidator.ts:89
+Defined in: world/PlanarLayerValidator.ts:107
 
 ## Properties
 
@@ -14,6 +14,6 @@ Defined in: world/PlanarLayerValidator.ts:89
 
 > `optional` **runPostResolutionAudit?**: `boolean`
 
-Defined in: world/PlanarLayerValidator.ts:91
+Defined in: world/PlanarLayerValidator.ts:109
 
 Whether to run Stage 4 post-resolution pairwise mutual-exclusion audit (default: true).

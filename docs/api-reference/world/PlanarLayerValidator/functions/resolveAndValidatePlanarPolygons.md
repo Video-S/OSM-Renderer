@@ -8,7 +8,7 @@
 
 > **resolveAndValidatePlanarPolygons**(`landuse`, `parks`, `waterBodies?`, `linearWaterways?`, `options?`): `object`
 
-Defined in: world/PlanarLayerValidator.ts:1299
+Defined in: world/PlanarLayerValidator.ts:1436
 
 Resolves all planar surface polygons (`landuse`, `parks`, and `waterBodies`/`linearWaterways`)
 using the v5 4-Stage Semantic Surface Resolution Engine:
@@ -50,3 +50,7 @@ using the v5 4-Stage Semantic Surface Resolution Engine:
 ### resolvedById
 
 > **resolvedById**: `Map`\<`string`, [`ResolvedPlanarLayer`](../interfaces/ResolvedPlanarLayer.md)\>
+
+### resolvedLinearWaterwaysById
+
+> **resolvedLinearWaterwaysById**: `Map`\<`string`, [`ResolvedLinearWaterway`](../interfaces/ResolvedLinearWaterway.md)\>

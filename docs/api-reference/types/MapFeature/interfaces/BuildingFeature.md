@@ -6,7 +6,7 @@
 
 # Interface: BuildingFeature
 
-Defined in: types/MapFeature.ts:277
+Defined in: types/MapFeature.ts:291
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:277
 
 > `optional` **amenity?**: `string`
 
-Defined in: types/MapFeature.ts:295
+Defined in: types/MapFeature.ts:309
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:295
 
 > `optional` **association?**: `"relation"` \| `"contained"` \| `"orphan"` \| `"ambiguous"`
 
-Defined in: types/MapFeature.ts:280
+Defined in: types/MapFeature.ts:294
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:280
 
 > `optional` **buildingArchetype?**: `"residential"` \| `"commercial"` \| `"industrial"` \| `"civic"` \| `"religious"` \| `"transit"` \| `"historic"`
 
-Defined in: types/MapFeature.ts:293
+Defined in: types/MapFeature.ts:307
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:293
 
 > **buildingType**: `string`
 
-Defined in: types/MapFeature.ts:292
+Defined in: types/MapFeature.ts:306
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:292
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:296
+Defined in: types/MapFeature.ts:310
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:296
 
 > **footprint**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:288
+Defined in: types/MapFeature.ts:302
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:288
 
 > `optional` **fullFootprint?**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:283
+Defined in: types/MapFeature.ts:297
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:283
 
 > **height**: `number`
 
-Defined in: types/MapFeature.ts:289
+Defined in: types/MapFeature.ts:303
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:289
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:284
+Defined in: types/MapFeature.ts:298
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:284
 
 > `optional` **incomplete?**: `boolean`
 
-Defined in: types/MapFeature.ts:281
+Defined in: types/MapFeature.ts:295
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: types/MapFeature.ts:281
 
 > `optional` **isRoofOnly?**: `boolean`
 
-Defined in: types/MapFeature.ts:294
+Defined in: types/MapFeature.ts:308
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: types/MapFeature.ts:294
 
 > `optional` **levels?**: `number`
 
-Defined in: types/MapFeature.ts:291
+Defined in: types/MapFeature.ts:305
 
 ***
 
@@ -110,7 +110,7 @@ Defined in: types/MapFeature.ts:291
 
 > `optional` **liveClip?**: `number`
 
-Defined in: types/MapFeature.ts:282
+Defined in: types/MapFeature.ts:296
 
 ***
 
@@ -118,7 +118,7 @@ Defined in: types/MapFeature.ts:282
 
 > **minHeight**: `number`
 
-Defined in: types/MapFeature.ts:290
+Defined in: types/MapFeature.ts:304
 
 ***
 
@@ -126,7 +126,7 @@ Defined in: types/MapFeature.ts:290
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:287
+Defined in: types/MapFeature.ts:301
 
 ***
 
@@ -134,7 +134,7 @@ Defined in: types/MapFeature.ts:287
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:298
+Defined in: types/MapFeature.ts:312
 
 ***
 
@@ -142,7 +142,7 @@ Defined in: types/MapFeature.ts:298
 
 > `optional` **parentId?**: `string`
 
-Defined in: types/MapFeature.ts:279
+Defined in: types/MapFeature.ts:293
 
 ***
 
@@ -150,7 +150,7 @@ Defined in: types/MapFeature.ts:279
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:297
+Defined in: types/MapFeature.ts:311
 
 ***
 
@@ -158,7 +158,7 @@ Defined in: types/MapFeature.ts:297
 
 > `optional` **roofPlan?**: `object`
 
-Defined in: types/MapFeature.ts:278
+Defined in: types/MapFeature.ts:292
 
 #### baseSource
 
@@ -214,7 +214,7 @@ Defined in: types/MapFeature.ts:278
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:285
+Defined in: types/MapFeature.ts:299
 
 ***
 
@@ -222,4 +222,4 @@ Defined in: types/MapFeature.ts:285
 
 > **type**: `"building"`
 
-Defined in: types/MapFeature.ts:286
+Defined in: types/MapFeature.ts:300

@@ -6,7 +6,7 @@
 
 # Interface: PlanarValidationViolation
 
-Defined in: world/PlanarLayerValidator.ts:63
+Defined in: world/PlanarLayerValidator.ts:81
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/PlanarLayerValidator.ts:63
 
 > **elevationA**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:68
+Defined in: world/PlanarLayerValidator.ts:86
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/PlanarLayerValidator.ts:68
 
 > **elevationB**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:69
+Defined in: world/PlanarLayerValidator.ts:87
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: world/PlanarLayerValidator.ts:69
 
 > `optional` **overlapAreaSqMeters?**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:71
+Defined in: world/PlanarLayerValidator.ts:89
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: world/PlanarLayerValidator.ts:71
 
 > **polygonAId**: `string`
 
-Defined in: world/PlanarLayerValidator.ts:64
+Defined in: world/PlanarLayerValidator.ts:82
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: world/PlanarLayerValidator.ts:64
 
 > **polygonBId**: `string`
 
-Defined in: world/PlanarLayerValidator.ts:65
+Defined in: world/PlanarLayerValidator.ts:83
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: world/PlanarLayerValidator.ts:65
 
 > **reason**: `string`
 
-Defined in: world/PlanarLayerValidator.ts:72
+Defined in: world/PlanarLayerValidator.ts:90
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: world/PlanarLayerValidator.ts:72
 
 > **separationMeters**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:70
+Defined in: world/PlanarLayerValidator.ts:88
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: world/PlanarLayerValidator.ts:70
 
 > **subtypeA**: `string`
 
-Defined in: world/PlanarLayerValidator.ts:66
+Defined in: world/PlanarLayerValidator.ts:84
 
 ***
 
@@ -78,4 +78,4 @@ Defined in: world/PlanarLayerValidator.ts:66
 
 > **subtypeB**: `string`
 
-Defined in: world/PlanarLayerValidator.ts:67
+Defined in: world/PlanarLayerValidator.ts:85

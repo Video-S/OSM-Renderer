@@ -158,6 +158,14 @@ export function disposeIngestedStudyRegionPlans(ingested: IngestedStudyRegion): 
     }
     unclipped.clear();
   }
+  const unclippedWaterways =
+    ingested.precomputedGlobalPlans.planarResolution?.unclippedWaterwayGeometriesById;
+  if (unclippedWaterways) {
+    for (const geo of unclippedWaterways.values()) {
+      geo.dispose();
+    }
+    unclippedWaterways.clear();
+  }
   const roadPlan = ingested.precomputedGlobalPlans.atGradeRoadPlan;
   if (roadPlan) {
     roadPlan.roadsByClass.forEach((items) => {

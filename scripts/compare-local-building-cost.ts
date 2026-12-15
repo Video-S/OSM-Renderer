@@ -18,6 +18,26 @@ function inc(c: Counts, k: string, n: number) {
 }
 export function geometryCost(t: DecodedTilePayload, m: TileManifestEntry) {
   const g = computeDecodedTileGeometryStats(t, 'lod0');
+  const materialSlots = new Set<string>();
+  const staticBatchesByLayer: Counts = {};
+  const instancedBatchesByLayer: Counts = {};
+  const instancesByLayer: Counts = {};
+  for (const mesh of t.meshes) {
+    inc(staticBatchesByLayer, mesh.layer, 1);
+    for (const slot of mesh.materialSlotKeys) materialSlots.add(slot);
+  }
+  for (const batch of t.instancedBatches) {
+    inc(instancedBatchesByLayer, batch.layer, 1);
+    inc(instancesByLayer, batch.layer, batch.instanceCount);
+    materialSlots.add(batch.materialSlotKey);
+  }
+  const landuseTris = g.byLayer.landuse?.triangles ?? 0;
+  const parksTris = g.byLayer.parks?.triangles ?? 0;
+  const waterTris = g.byLayer.water?.triangles ?? 0;
+  const foliageTris = g.byLayer.foliage?.triangles ?? 0;
+  const landAndWaterStatic = landuseTris + parksTris + waterTris;
+  const landAndWater = landAndWaterStatic + foliageTris;
+
   const counts: Counts = {
     manifest: m.triCount,
     header: t.totalTriangles,
@@ -25,6 +45,9 @@ export function geometryCost(t: DecodedTilePayload, m: TileManifestEntry) {
     static: g.staticTriangles,
     instanced: g.instancedTriangles,
     instances: g.totalInstances,
+    staticBatches: t.meshes.length,
+    instancedBatches: t.instancedBatches.length,
+    materialSlots: materialSlots.size,
     manifestVertices: m.vertexCount,
     headerVertices: t.totalVertices,
     decodedVertices: g.totalVertices,
@@ -32,16 +55,60 @@ export function geometryCost(t: DecodedTilePayload, m: TileManifestEntry) {
     rawBytes: m.rawBytes,
     buildingBatches: g.byLayer.buildings?.meshCount ?? 0,
     nonBuilding: g.totalTriangles - (g.byLayer.buildings?.triangles ?? 0),
+    landAndWaterStatic,
+    landAndWater,
+    nonLandAndWater: g.totalTriangles - landAndWater,
     decodedMinusHeader: g.totalTriangles - t.totalTriangles,
     headerMinusManifest: t.totalTriangles - m.triCount,
   };
   for (const [layer, s] of Object.entries(g.byLayer)) {
     counts['triangles.' + layer] = s.triangles;
     counts['vertices.' + layer] = s.vertices;
+    counts['staticBatches.' + layer] = staticBatchesByLayer[layer] ?? 0;
+    counts['instancedBatches.' + layer] = instancedBatchesByLayer[layer] ?? 0;
+    counts['instances.' + layer] = instancesByLayer[layer] ?? 0;
   }
   for (const b of t.instancedBatches)
     inc(counts, 'prototype.' + b.prototypeKind, getInstancedBatchTriangleCount(b));
   return counts;
+}
+
+function readOptionalBakeTelemetry(baseDir: string): {
+  durationMs?: number;
+  peakRssMb?: number;
+  peakHeapUsedMb?: number;
+} | null {
+  for (const name of ['bake-report.json', 'pilot-bake-report.json', 'report.json']) {
+    const candidate = path.join(baseDir, name);
+    if (!fs.existsSync(candidate)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+      const durationMs =
+        typeof parsed.totalWallTimeMs === 'number'
+          ? parsed.totalWallTimeMs
+          : typeof parsed.durationMs === 'number'
+            ? parsed.durationMs
+            : undefined;
+      const peakRssMb =
+        typeof parsed.peakRssMb === 'number'
+          ? parsed.peakRssMb
+          : typeof parsed.peakMemory?.rssMb === 'number'
+            ? parsed.peakMemory.rssMb
+            : undefined;
+      const peakHeapUsedMb =
+        typeof parsed.peakHeapUsedMb === 'number'
+          ? parsed.peakHeapUsedMb
+          : typeof parsed.peakMemory?.heapUsedMb === 'number'
+            ? parsed.peakMemory.heapUsedMb
+            : undefined;
+      if (durationMs !== undefined || peakRssMb !== undefined || peakHeapUsedMb !== undefined) {
+        return { durationMs, peakRssMb, peakHeapUsedMb };
+      }
+    } catch {
+      // Ignore malformed optional sibling report
+    }
+  }
+  return null;
 }
 
 function open(file: string) {
@@ -54,6 +121,8 @@ function read(input: ReturnType<typeof open>, target: Set<string>) {
   const totals: Counts = {},
     tiles = new Map<string, { counts: Counts; origin: string }>();
   const volumes = new Set<string>();
+  const landWaterFeatures = new Set<string>();
+  const uniqueMaterialSlots = new Set<string>();
   let policy = '';
   for (const shard of plan.shards) {
     const selected = shard.grid.tiles.filter((t) => target.has(t.id));
@@ -98,13 +167,32 @@ function read(input: ReturnType<typeof open>, target: Set<string>) {
           throw Error('Tile mismatch ' + id);
         const counts = geometryCost(t, m);
         const ids = new Set<string>();
-        for (const mesh of t.meshes.filter((m) => m.layer === 'buildings')) {
-          const indices = mesh.faceRanges.map((r) => r.infoIdx);
-          if (mesh.singleFeatureIdx >= 0) indices.push(mesh.singleFeatureIdx);
-          for (const i of indices) ids.add(t.featureInfos[i].id);
+        const lwIds = new Set<string>();
+        for (const mesh of t.meshes) {
+          for (const slot of mesh.materialSlotKeys) uniqueMaterialSlots.add(slot);
+          if (mesh.layer === 'buildings') {
+            const indices = mesh.faceRanges.map((r) => r.infoIdx);
+            if (mesh.singleFeatureIdx >= 0) indices.push(mesh.singleFeatureIdx);
+            for (const i of indices) ids.add(t.featureInfos[i].id);
+          } else if (
+            mesh.layer === 'landuse' ||
+            mesh.layer === 'parks' ||
+            mesh.layer === 'water'
+          ) {
+            const indices = mesh.faceRanges
+              .filter((r) => r.endFace > r.startFace)
+              .map((r) => r.infoIdx);
+            if (mesh.singleFeatureIdx >= 0) indices.push(mesh.singleFeatureIdx);
+            for (const i of indices) lwIds.add(t.featureInfos[i].id);
+          }
+        }
+        for (const batch of t.instancedBatches) {
+          uniqueMaterialSlots.add(batch.materialSlotKey);
         }
         for (const fid of ids) volumes.add(fid);
+        for (const fid of lwIds) landWaterFeatures.add(fid);
         counts.buildingFragments = ids.size;
+        counts.landAndWaterFragments = lwIds.size;
         tiles.set(id, { counts, origin: [meta.minTx, meta.minTy].join('/') });
         for (const [k, v] of Object.entries(counts)) inc(totals, k, v);
       }
@@ -114,7 +202,9 @@ function read(input: ReturnType<typeof open>, target: Set<string>) {
   }
   if (tiles.size !== target.size) throw Error('Incomplete matched coverage');
   totals.buildingVolumes = volumes.size;
-  return { policy, totals, tiles };
+  totals.landAndWaterFeatures = landWaterFeatures.size;
+  totals.uniqueMaterialSlots = uniqueMaterialSlots.size;
+  return { policy, totals, tiles, bakeTelemetry: readOptionalBakeTelemetry(base) };
 }
 export function compareMosaics(candidatePath: string, baselinePath: string) {
   const a = open(candidatePath),
@@ -144,6 +234,9 @@ export function compareMosaics(candidatePath: string, baselinePath: string) {
       id,
       sameShardOrigin: x.origin === y.origin,
       nonBuildingDelta: x.counts.nonBuilding - y.counts.nonBuilding,
+      buildingDelta: (x.counts['triangles.buildings'] ?? 0) - (y.counts['triangles.buildings'] ?? 0),
+      landAndWaterDelta: x.counts.landAndWater - y.counts.landAndWater,
+      nonLandAndWaterDelta: x.counts.nonLandAndWater - y.counts.nonLandAndWater,
     };
   });
   return {
@@ -154,9 +247,16 @@ export function compareMosaics(candidatePath: string, baselinePath: string) {
     baseline: baseline.totals,
     candidate: candidate.totals,
     delta,
+    bakeTelemetry:
+      baseline.bakeTelemetry || candidate.bakeTelemetry
+        ? { baseline: baseline.bakeTelemetry, candidate: candidate.bakeTelemetry }
+        : undefined,
     nonBuildingChanges: differences
       .filter((t) => t.nonBuildingDelta !== 0)
       .sort((a, b) => Math.abs(b.nonBuildingDelta) - Math.abs(a.nonBuildingDelta)),
+    nonLandAndWaterChanges: differences
+      .filter((t) => t.nonLandAndWaterDelta !== 0)
+      .sort((a, b) => Math.abs(b.nonLandAndWaterDelta) - Math.abs(a.nonLandAndWaterDelta)),
   };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

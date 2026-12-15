@@ -40,6 +40,10 @@ import {
   TopologicalNodeIndex,
   DEFAULT_NODE_SNAP_TOLERANCE_METERS,
 } from './TopologicalNodeIndex';
+import {
+  isBuriedOrNonSurfaceWaterway,
+  resolveIntermittentWater,
+} from './LocalLandWaterSemantics';
 import type { GeoJsonParseSubTimingsMs } from './dev/MapLoadDiagnostics';
 
 export { TopologicalNodeIndex, DEFAULT_NODE_SNAP_TOLERANCE_METERS };
@@ -1159,7 +1163,7 @@ export class LocalGeoJsonProvider implements MapDataProvider {
           : `feat-${idx + 1}`;
       rProps.id = rId;
       const ww = String(rProps.waterway || '').toLowerCase();
-      if (ww === 'stream' || ww === 'ditch' || ww === 'drain') {
+      if (ww === 'stream' || ww === 'ditch' || ww === 'drain' || ww === 'brook') {
         const lines = this.extractLineStrings(rf.geometry, coords);
         for (const l of lines) {
           if (l.length >= 2) narrowStreamLines.push(l);
@@ -1512,6 +1516,10 @@ export class LocalGeoJsonProvider implements MapDataProvider {
 
       // B. Category: Linear Waterways (rivers, streams, canals, drains)
       if (classification.category === 'water_line') {
+        if (hasNonFiniteCoordinates(geom.coordinates)) {
+          recordRejected('invalid_non_finite_waterway_coordinates', id);
+          continue;
+        }
         const rawLines = this.extractLineStrings(geom, coords);
         if (rawLines.length === 0) {
           recordRejected('degenerate_waterway_linestring (< 2 points)', id);
@@ -1538,6 +1546,11 @@ export class LocalGeoJsonProvider implements MapDataProvider {
           recordClipped(id, false);
         }
 
+        const hydro = resolveIntermittentWater(props);
+        const waterIsTunnel = Boolean(
+          classification.isTunnel ||
+            isBuriedOrNonSurfaceWaterway(props, classification.placementClassification)
+        );
         let addedAny = false;
         for (let partIdx = 0; partIdx < lines.length; partIdx++) {
           const line = lines[partIdx];
@@ -1556,10 +1569,12 @@ export class LocalGeoJsonProvider implements MapDataProvider {
               points: line,
               waterwayType: (classification.subtype as WaterwayType) || 'river',
               width: classification.defaultWidth || 12.0,
+              widthSource: classification.widthSource,
               isBridge: classification.isBridge,
-              isTunnel: classification.isTunnel,
+              isTunnel: waterIsTunnel,
               layer: classification.layer,
-              intermittent: Boolean(props.intermittent && props.intermittent !== 'no'),
+              intermittent: Boolean(classification.intermittent || hydro.intermittent),
+              seasonal: Boolean(classification.seasonal || hydro.seasonal),
               cartoLabel: classification.cartoLabel,
               primaryTag: classification.primaryTag,
               osmTags: cleanLegacyOsmTags(props),
@@ -1583,15 +1598,25 @@ export class LocalGeoJsonProvider implements MapDataProvider {
 
       // C. Category: Polygonal Water Bodies
       if (classification.category === 'water_polygon') {
+        if (hasNonFiniteCoordinates(geom.coordinates)) {
+          recordRejected('invalid_non_finite_water_coordinates', id);
+          continue;
+        }
         const rawRings = this.extractPolygonRings(geom, coords);
         if (rawRings.length === 0) {
           recordRejected('degenerate_water_polygon (< 3 points)', id);
           continue;
         }
 
+        const sanitizedRawRings = this.sanitizePlanarPolygonRings(rawRings);
+        if (sanitizedRawRings.length === 0) {
+          recordRejected('degenerate_water_ring (< 3 points or zero area)', id);
+          continue;
+        }
+
         const rings: [number, number][][][] = [];
         let wasFeatureClipped = false;
-        for (const rr of rawRings) {
+        for (const rr of sanitizedRawRings) {
           if (shouldClipToRegion) {
             const clipped = clipPolygonRingsToBox(rr, -clipExtent, -clipExtent, clipExtent, clipExtent);
             if (clipped.wasClipped) wasFeatureClipped = true;
@@ -1609,6 +1634,11 @@ export class LocalGeoJsonProvider implements MapDataProvider {
           recordClipped(id, false);
         }
 
+        const hydro = resolveIntermittentWater(props);
+        const waterIsTunnel = Boolean(
+          classification.isTunnel ||
+            isBuriedOrNonSurfaceWaterway(props, classification.placementClassification)
+        );
         let addedAny = false;
         for (let partIdx = 0; partIdx < rings.length; partIdx++) {
           const ring = rings[partIdx];
@@ -1621,9 +1651,11 @@ export class LocalGeoJsonProvider implements MapDataProvider {
               polygon: ring,
               waterType: (classification.subtype as WaterBodyType) || 'water',
               isBridge: classification.isBridge,
-              isTunnel: classification.isTunnel,
+              isTunnel: waterIsTunnel,
               layer: classification.layer,
-              intermittent: Boolean(props.intermittent && props.intermittent !== 'no'),
+              placementClassification: classification.placementClassification,
+              intermittent: Boolean(classification.intermittent || hydro.intermittent),
+              seasonal: Boolean(classification.seasonal || hydro.seasonal),
               cartoLabel: classification.cartoLabel,
               primaryTag: classification.primaryTag,
               osmTags: cleanLegacyOsmTags(props),
@@ -1646,15 +1678,25 @@ export class LocalGeoJsonProvider implements MapDataProvider {
 
       // D. Category: Parks, Forests, Wetlands, Nature & Sports Areas
       if (classification.category === 'park') {
+        if (hasNonFiniteCoordinates(geom.coordinates)) {
+          recordRejected('invalid_non_finite_park_coordinates', id);
+          continue;
+        }
         const rawRings = this.extractPolygonRings(geom, coords);
         if (rawRings.length === 0) {
           recordRejected('degenerate_park_polygon (< 3 points)', id);
           continue;
         }
 
+        const sanitizedRawRings = this.sanitizePlanarPolygonRings(rawRings);
+        if (sanitizedRawRings.length === 0) {
+          recordRejected('degenerate_park_ring (< 3 points or zero area)', id);
+          continue;
+        }
+
         const rings: [number, number][][][] = [];
         let wasFeatureClipped = false;
-        for (const rr of rawRings) {
+        for (const rr of sanitizedRawRings) {
           if (shouldClipToRegion) {
             const clipped = clipPolygonRingsToBox(rr, -clipExtent, -clipExtent, clipExtent, clipExtent);
             if (clipped.wasClipped) wasFeatureClipped = true;
@@ -1683,6 +1725,8 @@ export class LocalGeoJsonProvider implements MapDataProvider {
               name: props.name,
               polygon: ring,
               subtype: classification.subtype || 'park',
+              physicalSurface: classification.physicalSurface,
+              surfaceRole: classification.surfaceRole,
               has3DFoliage: classification.has3DFoliage,
               leafType: classification.leafType,
               cartoLabel: classification.cartoLabel,
@@ -2020,15 +2064,25 @@ export class LocalGeoJsonProvider implements MapDataProvider {
 
       // G. Category: Landuse, Agriculture, Civic & Transport Areas
       if (classification.category === 'landuse') {
+        if (hasNonFiniteCoordinates(geom.coordinates)) {
+          recordRejected('invalid_non_finite_landuse_coordinates', id);
+          continue;
+        }
         const rawRings = this.extractPolygonRings(geom, coords);
         if (rawRings.length === 0) {
           recordRejected('degenerate_landuse_polygon (< 3 points)', id);
           continue;
         }
 
+        const sanitizedRawRings = this.sanitizePlanarPolygonRings(rawRings);
+        if (sanitizedRawRings.length === 0) {
+          recordRejected('degenerate_landuse_ring (< 3 points or zero area)', id);
+          continue;
+        }
+
         const rings: [number, number][][][] = [];
         let wasFeatureClipped = false;
-        for (const rr of rawRings) {
+        for (const rr of sanitizedRawRings) {
           if (shouldClipToRegion) {
             const clipped = clipPolygonRingsToBox(rr, -clipExtent, -clipExtent, clipExtent, clipExtent);
             if (clipped.wasClipped) wasFeatureClipped = true;
@@ -2058,6 +2112,8 @@ export class LocalGeoJsonProvider implements MapDataProvider {
               polygon: ring,
               landuseType: (classification.subtype as LanduseType) || 'landuse',
               subtype: classification.subtype,
+              physicalSurface: classification.physicalSurface,
+              surfaceRole: classification.surfaceRole,
               cartoLabel: classification.cartoLabel,
               primaryTag: classification.primaryTag,
               osmTags: cleanLegacyOsmTags(props),
@@ -2499,6 +2555,34 @@ export class LocalGeoJsonProvider implements MapDataProvider {
     }
 
     return result;
+  }
+
+  /**
+   * Sanitizes planar land/park/water polygon rings: rejects degenerate/zero-area outer rings
+   * while dropping malformed sliver/self-intersecting interior holes without discarding valid outers.
+   */
+  private sanitizePlanarPolygonRings(rawRings: [number, number][][][]): [number, number][][][] {
+    const valid: [number, number][][][] = [];
+    for (const polyRings of rawRings) {
+      const outer = polyRings[0];
+      if (!outer || outer.length < 3 || computeRingArea2D(outer) < 0.05) {
+        continue;
+      }
+      const validHoles: [number, number][][] = [];
+      for (let h = 1; h < polyRings.length; h++) {
+        const hole = polyRings[h];
+        if (
+          hole &&
+          hole.length >= 3 &&
+          computeRingArea2D(hole) >= 0.05 &&
+          !hasPolygonRingSelfIntersection(hole)
+        ) {
+          validHoles.push(hole);
+        }
+      }
+      valid.push([outer, ...validHoles]);
+    }
+    return valid;
   }
 
   private extractLineStrings(geom: any, coords: CoordinateTransformer): [number, number][][] {

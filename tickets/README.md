@@ -8,6 +8,7 @@ Welcome to the repository-local issue tracking system. This directory hosts Git-
 
 - [Ticket status index](../docs/STATUS.md#dual-map-migration--world-builder-transition-tickets-updated-2026-12-15)
 - [TKT-051 — Local 3D building correctness and coverage](TKT-051-local-3d-building-correctness-and-coverage.md) closed on 2026-12-15 with owner acceptance of the implementation. Full Twente asset work remains deferred.
+- [TKT-052 — Local 3D land, ground cover and water coverage](TKT-052-local-3d-land-and-water-coverage.md) `in_progress` (2026-12-15) — implemented and verified on sandbox/Hengelo fixtures; canonical 9-shard bake, matched comparison vs. TKT-051 v2, and owner visual QA pending.
 
 - **Template**: [`TEMPLATE.md`](TEMPLATE.md)
 - **Detailed Workflow Guide**: [`docs/guides/ticket-workflow.md`](../docs/guides/ticket-workflow.md)

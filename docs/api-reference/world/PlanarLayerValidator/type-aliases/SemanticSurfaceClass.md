@@ -8,4 +8,4 @@
 
 > **SemanticSurfaceClass** = `"MACRO_LANDUSE"` \| `"SUBZONING"` \| `"NATURAL_PARK"` \| `"FINE_LANDSCAPE"` \| `"PAVED_LOT"` \| `"SPORTS_PITCH"` \| `"WATER_BODY"` \| `"PARKING_SPACE_DECAL"`
 
-Defined in: world/PlanarLayerValidator.ts:7
+Defined in: world/PlanarLayerValidator.ts:12

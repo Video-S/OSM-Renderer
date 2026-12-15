@@ -8,7 +8,7 @@
 
 > **resolvePairwiseOutcome**(`a`, `b`, `aContainedInB`, `bContainedInA`, `isDuplicateOrLogicalUnion?`): [`PairwiseOwnershipOutcome`](../type-aliases/PairwiseOwnershipOutcome.md)
 
-Defined in: world/PlanarLayerValidator.ts:778
+Defined in: world/PlanarLayerValidator.ts:914
 
 Exhaustive, Antisymmetric Pairwise Ownership Policy (v5):
 Given two intersecting surface features A and B and their geometric containment flags
@@ -30,7 +30,7 @@ Guaranteed antisymmetric: if outcome(A, B) === 'A_REPLACES_B', then outcome(B, A
 
 #### category
 
-`"water"` \| `"park"` \| `"landuse"`
+`"water"` \| `"landuse"` \| `"park"`
 
 #### id
 
@@ -60,7 +60,7 @@ Guaranteed antisymmetric: if outcome(A, B) === 'A_REPLACES_B', then outcome(B, A
 
 #### category
 
-`"water"` \| `"park"` \| `"landuse"`
+`"water"` \| `"landuse"` \| `"park"`
 
 #### id
 

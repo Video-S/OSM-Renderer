@@ -6,7 +6,7 @@
 
 # Interface: RoadPortalConnectionSpec
 
-Defined in: types/MapFeature.ts:242
+Defined in: types/MapFeature.ts:256
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:242
 
 > **endpoint**: `"start"` \| `"end"`
 
-Defined in: types/MapFeature.ts:245
+Defined in: types/MapFeature.ts:259
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:245
 
 > **left**: \[`number`, `number`\]
 
-Defined in: types/MapFeature.ts:246
+Defined in: types/MapFeature.ts:260
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:246
 
 > **right**: \[`number`, `number`\]
 
-Defined in: types/MapFeature.ts:247
+Defined in: types/MapFeature.ts:261
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:247
 
 > **roadFeatureId**: `string`
 
-Defined in: types/MapFeature.ts:243
+Defined in: types/MapFeature.ts:257
 
 ***
 
@@ -46,4 +46,4 @@ Defined in: types/MapFeature.ts:243
 
 > **sourceFeatureId**: `string`
 
-Defined in: types/MapFeature.ts:244
+Defined in: types/MapFeature.ts:258

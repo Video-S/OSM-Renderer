@@ -16,6 +16,7 @@ import {
   applyTunnelPortalGroundCutoutsToPlanarLayers,
   buildGraphAtGradeRoadGeometries,
   createShapesFromMultiPolygon,
+  generateRoadRibbon,
   GeometryBuilder,
   resolveBarrierStructuralContexts,
   SceneResourceManager,
@@ -25,6 +26,10 @@ import {
 } from '../GeometryBuilder';
 import type { RoadGeometryTraceTarget } from '../infrastructure/roads/GraphRoadGeometryBuilder';
 import { resolveAndValidatePlanarPolygons } from '../PlanarLayerValidator';
+import {
+  isSurfaceExposedLinearWaterway,
+  isSurfaceExposedWaterBody,
+} from '../LocalLandWaterSemantics';
 import { LocalGeoJsonProvider } from '../LocalGeoJsonProvider';
 import {
   DEFAULT_INFRASTRUCTURE_RENDER_OPTIONS,
@@ -421,7 +426,11 @@ export function ingestCanonicalStudyGeoJson(
     }
   }
 
-  const { resolvedById: planarResolvedById, report: planarReport } = resolveAndValidatePlanarPolygons(
+  const {
+    resolvedById: planarResolvedById,
+    resolvedLinearWaterwaysById,
+    report: planarReport,
+  } = resolveAndValidatePlanarPolygons(
     data.landuse || [],
     data.parks || [],
     data.waterBodies || [],
@@ -475,7 +484,7 @@ export function ingestCanonicalStudyGeoJson(
     }
   }
   for (const item of data.waterBodies || []) {
-    if (resolveSurfaceVisibility(item) !== 'surface') continue;
+    if (!isSurfaceExposedWaterBody(item)) continue;
     try {
       buildUnclippedPlanarGeo(item.id, item.polygon, ELEVATION_POLICY.WATER_SURFACE);
     } catch {
@@ -489,6 +498,47 @@ export function ingestCanonicalStudyGeoJson(
       buildUnclippedPlanarGeo(item.id, item.polygon, exactParkY);
     } catch {
       // Skip invalid polygon
+    }
+  }
+
+  // Precompute unclipped 3D linear waterway geometries once so every tile clips the exact same triangles
+  const unclippedWaterwayGeometriesById = new Map<string, THREE.BufferGeometry>();
+  for (const item of data.linearWaterways || []) {
+    if (!isSurfaceExposedLinearWaterway(item)) continue;
+    try {
+      const resolvedWw = resolvedLinearWaterwaysById.get(item.id);
+      if (resolvedWw?.fullySupersededByWaterBody) continue;
+      let g: THREE.BufferGeometry | null = null;
+      if (resolvedWw?.clippedAgainstWaterBodies) {
+        const shapes =
+          resolvedWw.resolvedMultiPolygon.length > 0
+            ? createShapesFromMultiPolygon(resolvedWw.resolvedMultiPolygon)
+            : [];
+        if (shapes.length > 0) {
+          g = new THREE.ShapeGeometry(shapes);
+          g.rotateX(-Math.PI / 2);
+          g.translate(0, ELEVATION_POLICY.WATER_SURFACE, 0);
+          if (g.hasAttribute('uv')) g.deleteAttribute('uv');
+          g.clearGroups();
+        }
+      } else {
+        const width = item.width || 10.0;
+        const ribbon = generateRoadRibbon(item.points, width, ELEVATION_POLICY.WATER_SURFACE, {
+          roundCaps: true,
+        });
+        if (ribbon) {
+          g = new THREE.BufferGeometry();
+          g.setAttribute('position', new THREE.BufferAttribute(ribbon.positions, 3));
+          g.setAttribute('normal', new THREE.BufferAttribute(ribbon.normals, 3));
+          g.setIndex(new THREE.BufferAttribute(ribbon.indices, 1));
+        }
+      }
+      if (g) {
+        g.computeBoundingBox();
+        unclippedWaterwayGeometriesById.set(item.id, g);
+      }
+    } catch {
+      // Skip invalid linear waterway
     }
   }
 
@@ -558,10 +608,12 @@ export function ingestCanonicalStudyGeoJson(
       existingParkingSpaceBoxes,
       planarResolution: {
         resolvedById: planarResolvedById,
+        resolvedLinearWaterwaysById,
         report: planarReport,
         polygonRingsById,
         portalCutoutsApplied: true,
         unclippedGeometriesById: unclippedPlanarGeometriesById,
+        unclippedWaterwayGeometriesById,
       },
     },
     ingestTimeMs,

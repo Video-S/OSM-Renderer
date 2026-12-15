@@ -289,6 +289,9 @@ export function resolveMaterialSlotKeysFromMesh(
   if (layer === 'ground' || baseName === 'GroundPlane') {
     return ['ground'];
   }
+  if (baseName === 'WaterSurfaces_intermittent') {
+    return ['water:intermittent'];
+  }
   if (layer === 'water' || baseName === 'WaterSurfaces') {
     return ['water'];
   }

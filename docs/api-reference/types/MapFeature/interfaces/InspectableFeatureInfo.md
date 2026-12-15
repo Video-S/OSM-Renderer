@@ -6,7 +6,7 @@
 
 # Interface: InspectableFeatureInfo
 
-Defined in: types/MapFeature.ts:253
+Defined in: types/MapFeature.ts:267
 
 Rich metadata attached to every 3D geometry range / mesh / instance for universal hover & click inspection.
 
@@ -16,7 +16,7 @@ Rich metadata attached to every 3D geometry range / mesh / instance for universa
 
 > `optional` **amenity?**: `string`
 
-Defined in: types/MapFeature.ts:273
+Defined in: types/MapFeature.ts:287
 
 ***
 
@@ -24,7 +24,7 @@ Defined in: types/MapFeature.ts:273
 
 > **cartoLabel**: `string`
 
-Defined in: types/MapFeature.ts:260
+Defined in: types/MapFeature.ts:274
 
 ***
 
@@ -32,7 +32,7 @@ Defined in: types/MapFeature.ts:260
 
 > **category**: `string`
 
-Defined in: types/MapFeature.ts:259
+Defined in: types/MapFeature.ts:273
 
 ***
 
@@ -40,7 +40,7 @@ Defined in: types/MapFeature.ts:259
 
 > `optional` **elevation?**: `number`
 
-Defined in: types/MapFeature.ts:267
+Defined in: types/MapFeature.ts:281
 
 ***
 
@@ -48,7 +48,7 @@ Defined in: types/MapFeature.ts:267
 
 > `optional` **height?**: `number`
 
-Defined in: types/MapFeature.ts:263
+Defined in: types/MapFeature.ts:277
 
 ***
 
@@ -56,7 +56,7 @@ Defined in: types/MapFeature.ts:263
 
 > `optional` **heightFormatted?**: `string`
 
-Defined in: types/MapFeature.ts:264
+Defined in: types/MapFeature.ts:278
 
 ***
 
@@ -64,7 +64,7 @@ Defined in: types/MapFeature.ts:264
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:254
+Defined in: types/MapFeature.ts:268
 
 ***
 
@@ -72,7 +72,7 @@ Defined in: types/MapFeature.ts:254
 
 > `optional` **isBridge?**: `boolean`
 
-Defined in: types/MapFeature.ts:269
+Defined in: types/MapFeature.ts:283
 
 ***
 
@@ -80,7 +80,7 @@ Defined in: types/MapFeature.ts:269
 
 > `optional` **isTunnel?**: `boolean`
 
-Defined in: types/MapFeature.ts:270
+Defined in: types/MapFeature.ts:284
 
 ***
 
@@ -88,7 +88,7 @@ Defined in: types/MapFeature.ts:270
 
 > `optional` **layer?**: `number`
 
-Defined in: types/MapFeature.ts:268
+Defined in: types/MapFeature.ts:282
 
 ***
 
@@ -96,7 +96,7 @@ Defined in: types/MapFeature.ts:268
 
 > `optional` **levels?**: `number`
 
-Defined in: types/MapFeature.ts:265
+Defined in: types/MapFeature.ts:279
 
 ***
 
@@ -104,7 +104,7 @@ Defined in: types/MapFeature.ts:265
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:258
+Defined in: types/MapFeature.ts:272
 
 ***
 
@@ -112,7 +112,7 @@ Defined in: types/MapFeature.ts:258
 
 > **osmTags**: `Record`\<`string`, `string` \| `number` \| `boolean`\>
 
-Defined in: types/MapFeature.ts:274
+Defined in: types/MapFeature.ts:288
 
 ***
 
@@ -120,7 +120,7 @@ Defined in: types/MapFeature.ts:274
 
 > `optional` **placementClassification?**: [`InfrastructurePlacementClassification`](InfrastructurePlacementClassification.md)
 
-Defined in: types/MapFeature.ts:271
+Defined in: types/MapFeature.ts:285
 
 ***
 
@@ -128,7 +128,7 @@ Defined in: types/MapFeature.ts:271
 
 > `optional` **portalConnections?**: [`RoadPortalConnectionSpec`](RoadPortalConnectionSpec.md)[]
 
-Defined in: types/MapFeature.ts:257
+Defined in: types/MapFeature.ts:271
 
 ***
 
@@ -136,7 +136,7 @@ Defined in: types/MapFeature.ts:257
 
 > **primaryTag**: `string`
 
-Defined in: types/MapFeature.ts:261
+Defined in: types/MapFeature.ts:275
 
 ***
 
@@ -144,7 +144,7 @@ Defined in: types/MapFeature.ts:261
 
 > **sourceFeatureId**: `string`
 
-Defined in: types/MapFeature.ts:255
+Defined in: types/MapFeature.ts:269
 
 ***
 
@@ -152,7 +152,7 @@ Defined in: types/MapFeature.ts:255
 
 > `optional` **sourceFeatureIds?**: `string`[]
 
-Defined in: types/MapFeature.ts:256
+Defined in: types/MapFeature.ts:270
 
 ***
 
@@ -160,7 +160,7 @@ Defined in: types/MapFeature.ts:256
 
 > **subtype**: `string`
 
-Defined in: types/MapFeature.ts:262
+Defined in: types/MapFeature.ts:276
 
 ***
 
@@ -168,7 +168,7 @@ Defined in: types/MapFeature.ts:262
 
 > `optional` **type?**: `string`
 
-Defined in: types/MapFeature.ts:272
+Defined in: types/MapFeature.ts:286
 
 ***
 
@@ -176,4 +176,4 @@ Defined in: types/MapFeature.ts:272
 
 > `optional` **width?**: `number`
 
-Defined in: types/MapFeature.ts:266
+Defined in: types/MapFeature.ts:280

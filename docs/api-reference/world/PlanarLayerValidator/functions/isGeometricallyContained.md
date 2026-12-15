@@ -8,7 +8,7 @@
 
 > **isGeometricallyContained**(`innerMp`, `outerMp`, `innerPerimeter?`): `boolean`
 
-Defined in: world/PlanarLayerValidator.ts:547
+Defined in: world/PlanarLayerValidator.ts:624
 
 Pure Geometric Containment Test (v5):
 Determines whether `innerMp` is geometrically contained within `outerMp`

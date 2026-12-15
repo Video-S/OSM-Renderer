@@ -8,7 +8,7 @@
 
 > **computeMultiPolygonPerimeter**(`mp`): `number`
 
-Defined in: world/PlanarLayerValidator.ts:393
+Defined in: world/PlanarLayerValidator.ts:470
 
 ## Parameters
 

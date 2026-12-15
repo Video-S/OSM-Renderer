@@ -71,8 +71,15 @@ import {
   filterDegenerateBooleanArtifacts,
   resolveAndValidatePlanarPolygons,
   type PlanarValidationReport,
+  type ResolvedLinearWaterway,
   type ResolvedPlanarLayer,
 } from './PlanarLayerValidator';
+import {
+  getVisualSurfaceBucketKey,
+  isPavedPhysicalSurface,
+  isSurfaceExposedLinearWaterway,
+  isSurfaceExposedWaterBody,
+} from './LocalLandWaterSemantics';
 import {
   buildRailwayInfrastructure,
   type RailwayPrototypeResult,
@@ -210,10 +217,12 @@ export interface GeometryBuilderOptions {
     existingParkingSpaceBoxes?: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
     planarResolution?: {
       resolvedById: Map<string, ResolvedPlanarLayer>;
+      resolvedLinearWaterwaysById?: Map<string, ResolvedLinearWaterway>;
       report: PlanarValidationReport;
       polygonRingsById: Map<string, [number, number][][]>;
       portalCutoutsApplied: boolean;
       unclippedGeometriesById?: Map<string, THREE.BufferGeometry>;
+      unclippedWaterwayGeometriesById?: Map<string, THREE.BufferGeometry>;
     };
   };
 }
@@ -2262,8 +2271,16 @@ export class GeometryBuilder {
     // ==========================================================================
     const prePlanar = this.options.precomputedGlobalPlans?.planarResolution;
     const tPlanarResolution0 = performance.now();
-    const { resolvedById: resolvedPlanarById, report: planarValidationReport } = prePlanar
-      ? { resolvedById: prePlanar.resolvedById, report: prePlanar.report }
+    const {
+      resolvedById: resolvedPlanarById,
+      resolvedLinearWaterwaysById,
+      report: planarValidationReport,
+    } = prePlanar
+      ? {
+          resolvedById: prePlanar.resolvedById,
+          resolvedLinearWaterwaysById: prePlanar.resolvedLinearWaterwaysById,
+          report: prePlanar.report,
+        }
       : resolveAndValidatePlanarPolygons(
           data.landuse || [],
           data.parks || [],
@@ -2412,26 +2429,35 @@ export class GeometryBuilder {
           osmTags: sanitizeOsmTags(item.osmTags),
         };
 
-        if (!landuseBySubtype.has(subtype)) {
-          landuseBySubtype.set(subtype, []);
+        const landuseBucketKey = getVisualSurfaceBucketKey(subtype, item.physicalSurface);
+        if (!landuseBySubtype.has(landuseBucketKey)) {
+          landuseBySubtype.set(landuseBucketKey, []);
         }
-        landuseBySubtype.get(subtype)!.push({
+        landuseBySubtype.get(landuseBucketKey)!.push({
           geom,
           info: featureInfo,
           sortY: exactElevation,
         });
 
-        // Generate procedural painted stall lines for surface parking lots and individual parking spaces
-        const isUndergroundParking =
-          item.osmTags?.parking === 'underground' ||
-          item.osmTags?.location === 'underground' ||
-          item.osmTags?.parking === 'multi-storey';
+        // Generate procedural painted stall lines for paved surface parking lots and individual parking spaces
+        const parkingTag = String(item.osmTags?.parking || '').trim().toLowerCase();
+        const isNonSurfaceParking =
+          parkingTag === 'underground' ||
+          parkingTag === 'multi-storey' ||
+          parkingTag === 'rooftop' ||
+          parkingTag === 'carports' ||
+          parkingTag === 'sheds' ||
+          parkingTag === 'garage_boxes' ||
+          String(item.osmTags?.location || '').trim().toLowerCase() === 'underground';
+        const isUnpavedSurface =
+          Boolean(item.physicalSurface) && !isPavedPhysicalSurface(item.physicalSurface);
 
         const isBicycleParking = item.osmTags?.amenity === 'bicycle_parking';
 
         if (
           (subtype === 'parking' || subtype === 'parking_space') &&
-          !isUndergroundParking &&
+          !isNonSurfaceParking &&
+          !isUnpavedSurface &&
           !isBicycleParking
         ) {
           // Only exclude explicitly mapped individual `amenity=parking_space` decals via bounding boxes;
@@ -2465,28 +2491,45 @@ export class GeometryBuilder {
       }
     }
 
-    landuseBySubtype.forEach((items, subtype) => {
+    landuseBySubtype.forEach((items, bucketKey) => {
       items.sort((a, b) => a.sortY - b.sortY);
       const tMergeLu0 = performance.now();
       const { merged: mergedLanduseGeo, faceRanges } = mergeWithFaceRanges(items, resourceManager);
       planarMergeMs += performance.now() - tMergeLu0;
       if (mergedLanduseGeo) {
         resourceManager.registerGeometry(mergedLanduseGeo);
-        const tierInfo = getLanduseElevationAndOffset(subtype);
-        const color = theme.landuseColors[subtype] || theme.landuseColors.landuse || '#0f172a';
+        const isExplicitSurface = bucketKey.startsWith('surface_');
+        const surfaceKey = isExplicitSurface ? bucketKey.slice('surface_'.length) : undefined;
+        const tierInfo = getLanduseElevationAndOffset(
+          isExplicitSurface
+            ? isPavedPhysicalSurface(surfaceKey)
+              ? 'parking'
+              : 'landuse'
+            : bucketKey
+        );
+        const color = isExplicitSurface
+          ? theme.surfaceColors?.[surfaceKey!] || theme.landuseColors.landuse || '#0f172a'
+          : theme.landuseColors[bucketKey] || theme.landuseColors.landuse || '#0f172a';
+        const roughness = isExplicitSurface
+          ? isPavedPhysicalSurface(surfaceKey)
+            ? 0.82
+            : 0.88
+          : bucketKey === 'parking' || bucketKey === 'parking_space'
+            ? 0.82
+            : 0.9;
         const landuseMat = resourceManager.registerMaterial(
           new THREE.MeshStandardMaterial({
             color,
-            roughness: subtype === 'parking' || subtype === 'parking_space' ? 0.82 : 0.9,
+            roughness,
             metalness: 0.05,
             side: THREE.DoubleSide,
             ...tierInfo.depthOffset,
           })
         );
-        landuseMaterialsBySubtype.set(subtype, landuseMat);
+        landuseMaterialsBySubtype.set(bucketKey, landuseMat);
 
         const landuseMesh = new THREE.Mesh(mergedLanduseGeo, landuseMat);
-        landuseMesh.name = `Landuse_${subtype}`;
+        landuseMesh.name = `Landuse_${bucketKey}`;
         landuseMesh.position.y = 0;
         landuseMesh.receiveShadow = true;
         landuseMesh.renderOrder = tierInfo.renderOrder;
@@ -2543,10 +2586,11 @@ export class GeometryBuilder {
     // 3. WATER BODIES & LINEAR WATERWAYS
     // ==========================================================================
     const waterItems: Array<{ geom: THREE.BufferGeometry; info: InspectableFeatureInfo }> = [];
+    const intermittentWaterItems: Array<{ geom: THREE.BufferGeometry; info: InspectableFeatureInfo }> = [];
     const placedWaterMultiPolygons: MultiPolygonCoords = [];
 
     for (const item of data.waterBodies) {
-      if (resolveSurfaceVisibility(item) !== 'surface') continue;
+      if (!isSurfaceExposedWaterBody(item)) continue;
       try {
         const resolved = resolvedPlanarById.get(item.id);
         if (resolved?.isDeduplicatedInto) {
@@ -2605,7 +2649,8 @@ export class GeometryBuilder {
             ? resolved.sourceFeatureIds
             : [item.sourceFeatureId || item.id];
 
-        waterItems.push({
+        const waterTarget = item.intermittent || item.seasonal ? intermittentWaterItems : waterItems;
+        waterTarget.push({
           geom,
           info: {
             id: item.id,
@@ -2630,20 +2675,56 @@ export class GeometryBuilder {
     }
 
     for (const item of data.linearWaterways) {
-      if (item.isTunnel || (item.layer !== undefined && item.layer < 0)) continue;
+      if (!isSurfaceExposedLinearWaterway(item)) continue;
       try {
         const width = item.width || 10.0;
-        const ribbon = generateRoadRibbon(item.points, width, ELEVATION_POLICY.WATER_SURFACE, {
-          roundCaps: true,
-        });
-        if (!ribbon) continue;
-        const rawWaterGeom = new THREE.BufferGeometry();
-        rawWaterGeom.setAttribute('position', new THREE.BufferAttribute(ribbon.positions, 3));
-        rawWaterGeom.setAttribute('normal', new THREE.BufferAttribute(ribbon.normals, 3));
-        rawWaterGeom.setIndex(new THREE.BufferAttribute(ribbon.indices, 1));
-        const geom = clipGeomToTile(rawWaterGeom);
+        const resolvedWw = resolvedLinearWaterwaysById?.get(item.id);
+        if (resolvedWw?.fullySupersededByWaterBody) {
+          if (!tileClipBounds && item.sourceFeatureId) renderedSourceIds.add(item.sourceFeatureId);
+          continue;
+        }
+
+        let geom: THREE.BufferGeometry | null = null;
+        const cachedWaterwayGeo = prePlanar?.unclippedWaterwayGeometriesById?.get(item.id);
+        if (cachedWaterwayGeo) {
+          if (tileClipBounds) {
+            const clipped = clipBufferGeometryToBoxXZ(cachedWaterwayGeo, tileClipBounds);
+            if (clipped) {
+              geom = resourceManager.registerGeometry(clipped);
+            }
+          } else {
+            geom = resourceManager.registerGeometry(cachedWaterwayGeo.clone());
+          }
+        } else if (resolvedWw?.clippedAgainstWaterBodies) {
+          const shapes =
+            resolvedWw.resolvedMultiPolygon.length > 0
+              ? createShapesFromMultiPolygon(resolvedWw.resolvedMultiPolygon)
+              : [];
+          if (shapes.length > 0) {
+            const rawWaterGeom = new THREE.ShapeGeometry(shapes);
+            rawWaterGeom.rotateX(-Math.PI / 2);
+            rawWaterGeom.translate(0, ELEVATION_POLICY.WATER_SURFACE, 0);
+            if (rawWaterGeom.hasAttribute('uv')) {
+              rawWaterGeom.deleteAttribute('uv');
+            }
+            rawWaterGeom.clearGroups();
+            geom = clipGeomToTile(rawWaterGeom);
+          }
+        } else {
+          const ribbon = generateRoadRibbon(item.points, width, ELEVATION_POLICY.WATER_SURFACE, {
+            roundCaps: true,
+          });
+          if (!ribbon) continue;
+          const rawWaterGeom = new THREE.BufferGeometry();
+          rawWaterGeom.setAttribute('position', new THREE.BufferAttribute(ribbon.positions, 3));
+          rawWaterGeom.setAttribute('normal', new THREE.BufferAttribute(ribbon.normals, 3));
+          rawWaterGeom.setIndex(new THREE.BufferAttribute(ribbon.indices, 1));
+          geom = clipGeomToTile(rawWaterGeom);
+        }
+
         if (!geom) continue;
-        waterItems.push({
+        const waterTarget = item.intermittent || item.seasonal ? intermittentWaterItems : waterItems;
+        waterTarget.push({
           geom,
           info: {
             id: item.id,
@@ -2698,6 +2779,43 @@ export class GeometryBuilder {
 
         totalVertices += mergedWaterGeo.attributes.position.count;
         totalTriangles += getTriangleCount(mergedWaterGeo);
+      }
+    }
+
+    let intermittentWaterMat: THREE.MeshStandardMaterial | undefined;
+    if (intermittentWaterItems.length > 0) {
+      const tMergeInterWater0 = performance.now();
+      const { merged: mergedInterWaterGeo, faceRanges } = mergeWithFaceRanges(
+        intermittentWaterItems,
+        resourceManager
+      );
+      planarMergeMs += performance.now() - tMergeInterWater0;
+      if (mergedInterWaterGeo) {
+        resourceManager.registerGeometry(mergedInterWaterGeo);
+        mergedInterWaterGeo.computeBoundingBox();
+        mergedInterWaterGeo.computeBoundingSphere();
+        intermittentWaterMat = resourceManager.registerMaterial(
+          new THREE.MeshStandardMaterial({
+            color: theme.intermittentWaterColor || theme.waterColor,
+            roughness: 0.38,
+            metalness: 0.2,
+            side: THREE.DoubleSide,
+            ...DEPTH_OFFSET_CONFIG.water,
+          })
+        );
+        const interWaterMesh = new THREE.Mesh(mergedInterWaterGeo, intermittentWaterMat);
+        interWaterMesh.name = 'WaterSurfaces_intermittent';
+        interWaterMesh.position.y = 0;
+        interWaterMesh.receiveShadow = true;
+        interWaterMesh.renderOrder = 2;
+        interWaterMesh.frustumCulled = false;
+        interWaterMesh.userData = { faceRanges };
+        waterGroup.renderOrder = 2;
+        waterGroup.add(interWaterMesh);
+        drawCalls++;
+
+        totalVertices += mergedInterWaterGeo.attributes.position.count;
+        totalTriangles += getTriangleCount(mergedInterWaterGeo);
       }
     }
 
@@ -2798,11 +2916,12 @@ export class GeometryBuilder {
         };
 
         if (geom) {
-          if (!parksBySubtype.has(subtype)) {
-            parksBySubtype.set(subtype, []);
+          const parkBucketKey = getVisualSurfaceBucketKey(subtype, item.physicalSurface);
+          if (!parksBySubtype.has(parkBucketKey)) {
+            parksBySubtype.set(parkBucketKey, []);
           }
 
-          parksBySubtype.get(subtype)!.push({ geom, info: featureInfo, sortY: exactParkY });
+          parksBySubtype.get(parkBucketKey)!.push({ geom, info: featureInfo, sortY: exactParkY });
           for (const sid of mergedSourceIds) {
             if (sid) renderedSourceIds.add(sid);
           }
@@ -2894,27 +3013,36 @@ export class GeometryBuilder {
       }
     }
 
-    parksBySubtype.forEach((items, subtype) => {
+    parksBySubtype.forEach((items, bucketKey) => {
       items.sort((a, b) => a.sortY - b.sortY);
       const tMergePk0 = performance.now();
       const { merged: mergedParkGeo, faceRanges } = mergeWithFaceRanges(items, resourceManager);
       planarMergeMs += performance.now() - tMergePk0;
       if (mergedParkGeo) {
         resourceManager.registerGeometry(mergedParkGeo);
-        const color = theme.terrainColors?.[subtype] || theme.parkColor;
+        const isExplicitSurface = bucketKey.startsWith('surface_');
+        const surfaceKey = isExplicitSurface ? bucketKey.slice('surface_'.length) : undefined;
+        const color = isExplicitSurface
+          ? theme.surfaceColors?.[surfaceKey!] || theme.parkColor
+          : theme.terrainColors?.[bucketKey] || theme.parkColor;
+        const roughness = isExplicitSurface
+          ? isPavedPhysicalSurface(surfaceKey)
+            ? 0.82
+            : 0.86
+          : 0.78;
         const parkMat = resourceManager.registerMaterial(
           new THREE.MeshStandardMaterial({
             color,
-            roughness: 0.78,
+            roughness,
             metalness: 0.05,
             side: THREE.DoubleSide,
             ...DEPTH_OFFSET_CONFIG.parks,
           })
         );
-        parkMaterialsBySubtype.set(subtype, parkMat);
+        parkMaterialsBySubtype.set(bucketKey, parkMat);
 
         const parkMesh = new THREE.Mesh(mergedParkGeo, parkMat);
-        parkMesh.name = `ParkSurfaces_${subtype}`;
+        parkMesh.name = `ParkSurfaces_${bucketKey}`;
         parkMesh.position.y = 0;
         parkMesh.receiveShadow = true;
         parkMesh.renderOrder = 3;
@@ -4901,14 +5029,14 @@ export class GeometryBuilder {
       });
       let waterBodyParts = 0;
       let linearWaterwayParts = 0;
-      for (const wItem of waterItems) {
+      for (const wItem of [...waterItems, ...intermittentWaterItems]) {
         if (wItem.info.primaryTag?.startsWith('waterway=')) {
           linearWaterwayParts++;
         } else {
           waterBodyParts++;
         }
       }
-      const waterParts = waterItems.length;
+      const waterParts = waterItems.length + intermittentWaterItems.length;
       const landmarkParts =
         treePlacements.length + structuralLandmarks.length + streetFurnitureLandmarks.length;
 
@@ -4970,10 +5098,18 @@ export class GeometryBuilder {
     const updateTheme = (newTheme: MapStyleTheme) => {
       groundMat.color.set(newTheme.groundColor);
       if (waterMat) waterMat.color.set(newTheme.waterColor);
+      if (intermittentWaterMat) {
+        intermittentWaterMat.color.set(newTheme.intermittentWaterColor || newTheme.waterColor);
+      }
       railwayInfrastructureResult?.updateTheme(newTheme);
 
-      parkMaterialsBySubtype.forEach((mat, subtype) => {
-        mat.color.set(newTheme.terrainColors?.[subtype] || newTheme.parkColor);
+      parkMaterialsBySubtype.forEach((mat, bucketKey) => {
+        if (bucketKey.startsWith('surface_')) {
+          const surfaceKey = bucketKey.slice('surface_'.length);
+          mat.color.set(newTheme.surfaceColors?.[surfaceKey] || newTheme.parkColor);
+        } else {
+          mat.color.set(newTheme.terrainColors?.[bucketKey] || newTheme.parkColor);
+        }
       });
 
       roadMaterialsByClass.forEach((mat, cls) => {
@@ -5006,10 +5142,17 @@ export class GeometryBuilder {
         );
       }
 
-      landuseMaterialsBySubtype.forEach((mat, subtype) => {
-        mat.color.set(
-          newTheme.landuseColors[subtype] || newTheme.landuseColors.landuse || '#0f172a'
-        );
+      landuseMaterialsBySubtype.forEach((mat, bucketKey) => {
+        if (bucketKey.startsWith('surface_')) {
+          const surfaceKey = bucketKey.slice('surface_'.length);
+          mat.color.set(
+            newTheme.surfaceColors?.[surfaceKey] || newTheme.landuseColors.landuse || '#0f172a'
+          );
+        } else {
+          mat.color.set(
+            newTheme.landuseColors[bucketKey] || newTheme.landuseColors.landuse || '#0f172a'
+          );
+        }
       });
 
       barrierMaterialsByType.forEach((mat, bKey) => {

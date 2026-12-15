@@ -27,5 +27,6 @@ Preserved measurement artifacts and their accompanying reports. Read each report
 | [TKT-049 regional road & path coverage](./tkt049-regional-road-and-path-coverage.md) | Closed (`2026-12-14`) `RVMAP1` v1.4.0 progressive 4-tier transport (`589,916` Twente features / `127,466` highways / `454,890` buildings [`17,061` major + `437,829` detail], `23.27 MiB`, `0` unexplained deltas, owner visual & perceived performance acceptance) |
 | [TKT-050 regional land and water coverage](./tkt050-regional-land-and-water-coverage.md) | Closed. Owner accepted Twente v1.5.0 with 147,949 land and water features. |
 | [TKT-051 Local 3D buildings](./tkt051-local-3d-building-correctness-and-coverage.md) | Closed 2026-12-15. Canonical v2 audit and matched geometry comparison accepted. Full Twente rebake and verification deferred. |
+| [TKT-052 Local 3D land, ground cover & water](./tkt052-local-3d-land-and-water-coverage.md) | In progress (2026-12-15). Implemented & verified in sandbox/Hengelo fixtures; canonical 9-shard bake, comparison vs. TKT-051 v2 & owner visual QA pending. |
 
 Other benchmark datasets and raw harness code remain in the repository's top-level `benchmarks/` directory because they are used by executable tooling. The writers for the M2.1 and M2.2 reports now output to this directory.

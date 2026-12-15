@@ -50,8 +50,11 @@ describe('TKT-020 Phase 2: Planar Surface Resolution Spatial Index & Equivalence
       { runPostResolutionAudit: false }
     );
 
-    assert.equal(withAudit.report.violations.length, 3);
-    assert.equal(withAudit.report.maxResidualFillOverlapSqMeters, 0.000343);
+    // Updated under TKT-052: recovering 15 natural=shrubbery polygons and excluding 4 non-surface
+    // parking structures in Hengelo S2 reduced residual fill overlap violations from 3 -> 1
+    // (0.000343 -> 0.000156 sq m).
+    assert.equal(withAudit.report.violations.length, 1);
+    assert.equal(withAudit.report.maxResidualFillOverlapSqMeters, 0.000156);
     assert.equal(withoutAudit.report.violations.length, 0);
     assert.equal(withoutAudit.report.conflictsResolved, withAudit.report.conflictsResolved);
     assert.equal(withoutAudit.report.booleanSubtractionsCount, withAudit.report.booleanSubtractionsCount);
@@ -83,33 +86,37 @@ describe('TKT-020 Phase 2: Planar Surface Resolution Spatial Index & Equivalence
         maxResidualFillOverlapSqMeters: number;
       }
     > = {
+      // Golden counts updated under TKT-052:
+      // - S1: -1 non-surface underground parking (way/440413738), explicit surface=* union separation
+      // - S2: +15 natural=shrubbery, -4 non-surface parking, violations reduced 3 -> 1
+      // - S3: +55 natural=shrubbery, -4 non-surface parking, violations unchanged (13)
       S1: {
-        totalPolygons: 60,
-        overlappingPairsChecked: 49,
-        conflictsResolved: 50,
+        totalPolygons: 59,
+        overlappingPairsChecked: 46,
+        conflictsResolved: 48,
         deduplicatedCount: 0,
-        unionedCount: 1,
-        booleanSubtractionsCount: 13,
+        unionedCount: 0,
+        booleanSubtractionsCount: 12,
         violationsCount: 0,
         maxResidualFillOverlapSqMeters: 0.000088,
       },
       S2: {
-        totalPolygons: 271,
-        overlappingPairsChecked: 226,
-        conflictsResolved: 216,
+        totalPolygons: 285,
+        overlappingPairsChecked: 238,
+        conflictsResolved: 233,
         deduplicatedCount: 0,
-        unionedCount: 2,
-        booleanSubtractionsCount: 54,
-        violationsCount: 3,
-        maxResidualFillOverlapSqMeters: 0.000343,
+        unionedCount: 0,
+        booleanSubtractionsCount: 57,
+        violationsCount: 1,
+        maxResidualFillOverlapSqMeters: 0.000156,
       },
       S3: {
-        totalPolygons: 857,
-        overlappingPairsChecked: 723,
-        conflictsResolved: 713,
-        deduplicatedCount: 1,
-        unionedCount: 3,
-        booleanSubtractionsCount: 134,
+        totalPolygons: 911,
+        overlappingPairsChecked: 777,
+        conflictsResolved: 778,
+        deduplicatedCount: 0,
+        unionedCount: 1,
+        booleanSubtractionsCount: 152,
         violationsCount: 13,
         maxResidualFillOverlapSqMeters: 0.001259,
       },

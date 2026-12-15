@@ -6,7 +6,7 @@
 
 # Interface: SceneBuildStageTimingsMs
 
-Defined in: world/GeometryBuilder.ts:227
+Defined in: world/GeometryBuilder.ts:236
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/GeometryBuilder.ts:227
 
 > **barriersAndFoliageGeometryMs**: `number`
 
-Defined in: world/GeometryBuilder.ts:239
+Defined in: world/GeometryBuilder.ts:248
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/GeometryBuilder.ts:239
 
 > **buildingGeometryMs**: `number`
 
-Defined in: world/GeometryBuilder.ts:240
+Defined in: world/GeometryBuilder.ts:249
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: world/GeometryBuilder.ts:240
 
 > **bvhConstructionMs**: `number`
 
-Defined in: world/GeometryBuilder.ts:248
+Defined in: world/GeometryBuilder.ts:257
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: world/GeometryBuilder.ts:248
 
 > **bvhSubTimingsMs**: `object`
 
-Defined in: world/GeometryBuilder.ts:249
+Defined in: world/GeometryBuilder.ts:258
 
 #### buildingsMs
 
@@ -62,7 +62,7 @@ Defined in: world/GeometryBuilder.ts:249
 
 > **geometryMergingMs**: `number`
 
-Defined in: world/GeometryBuilder.ts:241
+Defined in: world/GeometryBuilder.ts:250
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: world/GeometryBuilder.ts:241
 
 > **mergeSubTimingsMs**: `object`
 
-Defined in: world/GeometryBuilder.ts:242
+Defined in: world/GeometryBuilder.ts:251
 
 #### barriersAndLandmarksMs
 
@@ -94,7 +94,7 @@ Defined in: world/GeometryBuilder.ts:242
 
 > **planarResolutionMs**: `number`
 
-Defined in: world/GeometryBuilder.ts:228
+Defined in: world/GeometryBuilder.ts:237
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: world/GeometryBuilder.ts:228
 
 > **planarSurfaceGeometryMs**: `number`
 
-Defined in: world/GeometryBuilder.ts:229
+Defined in: world/GeometryBuilder.ts:238
 
 ***
 
@@ -110,7 +110,7 @@ Defined in: world/GeometryBuilder.ts:229
 
 > **railwayGeometryMs**: `number`
 
-Defined in: world/GeometryBuilder.ts:230
+Defined in: world/GeometryBuilder.ts:239
 
 ***
 
@@ -118,7 +118,7 @@ Defined in: world/GeometryBuilder.ts:230
 
 > **roadGeometryMs**: `number`
 
-Defined in: world/GeometryBuilder.ts:231
+Defined in: world/GeometryBuilder.ts:240
 
 ***
 
@@ -126,7 +126,7 @@ Defined in: world/GeometryBuilder.ts:231
 
 > **roadSubTimingsMs**: `object`
 
-Defined in: world/GeometryBuilder.ts:232
+Defined in: world/GeometryBuilder.ts:241
 
 #### atGradeRibbonsAndClippingMs
 
@@ -154,4 +154,4 @@ Defined in: world/GeometryBuilder.ts:232
 
 > **totalBuildSceneMs**: `number`
 
-Defined in: world/GeometryBuilder.ts:255
+Defined in: world/GeometryBuilder.ts:264

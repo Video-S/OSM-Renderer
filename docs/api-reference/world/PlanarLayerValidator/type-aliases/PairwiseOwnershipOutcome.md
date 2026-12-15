@@ -8,4 +8,4 @@
 
 > **PairwiseOwnershipOutcome** = `"UNION"` \| `"A_REPLACES_B"` \| `"B_REPLACES_A"` \| `"INTENTIONAL_OVERLAY"`
 
-Defined in: world/PlanarLayerValidator.ts:17
+Defined in: world/PlanarLayerValidator.ts:22

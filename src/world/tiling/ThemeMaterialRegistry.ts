@@ -11,6 +11,7 @@ import {
   configureProceduralSleeperMaterial,
   type ProceduralRailwayMaterialControl,
 } from '../infrastructure/rendering/InfrastructureShaderChunks';
+import { CANONICAL_PHYSICAL_SURFACES } from '../LocalLandWaterSemantics';
 
 interface RegisteredMaterialEntry {
   slotKey: string;
@@ -127,6 +128,7 @@ export class ThemeMaterialRegistry {
     const fixedSlots: string[] = [
       'ground',
       'water',
+      'water:intermittent',
       'parking_markings',
       'pitch_markings',
       'bridge_substructure',
@@ -177,6 +179,10 @@ export class ThemeMaterialRegistry {
     for (const terrainSubtype of Object.keys(themeRef.terrainColors ?? {})) {
       this.getMaterial(`park:${terrainSubtype}`);
     }
+    for (const surfaceKey of CANONICAL_PHYSICAL_SURFACES) {
+      this.getMaterial(`landuse:surface_${surfaceKey}`);
+      this.getMaterial(`park:surface_${surfaceKey}`);
+    }
     for (const archKey of Object.keys(themeRef.buildingArchetypeColors ?? {})) {
       this.getMaterial(`building:roof:arch_${archKey}`);
       this.getMaterial(`building:wall:arch_${archKey}`);
@@ -211,6 +217,22 @@ export class ThemeMaterialRegistry {
         slotKey,
         material: mat,
         applyTheme: (t) => mat.color.set(t.waterColor),
+      };
+    }
+
+    if (slotKey === 'water:intermittent') {
+      const resolveColor = (t: MapStyleTheme) => t.intermittentWaterColor || t.waterColor;
+      const mat = new THREE.MeshStandardMaterial({
+        color: resolveColor(theme),
+        roughness: 0.38,
+        metalness: 0.2,
+        side: THREE.DoubleSide,
+        ...DEPTH_OFFSET_CONFIG.water,
+      });
+      return {
+        slotKey,
+        material: mat,
+        applyTheme: (t) => mat.color.set(resolveColor(t)),
       };
     }
 
@@ -250,12 +272,26 @@ export class ThemeMaterialRegistry {
 
     if (slotKey.startsWith('landuse:')) {
       const subtype = slotKey.slice('landuse:'.length);
+      const isSurfaceOverride = subtype.startsWith('surface_');
+      const surfaceKey = isSurfaceOverride ? subtype.slice('surface_'.length) : undefined;
       const tierInfo = getLanduseElevationAndOffset(subtype);
       const resolveColor = (t: MapStyleTheme) =>
-        t.landuseColors[subtype] || t.landuseColors.landuse || '#0f172a';
+        (surfaceKey ? t.surfaceColors?.[surfaceKey] : undefined) ||
+        t.landuseColors[subtype] ||
+        t.landuseColors.landuse ||
+        '#0f172a';
+      const roughness = surfaceKey
+        ? surfaceKey === 'asphalt' || surfaceKey === 'concrete' || surfaceKey === 'paving_stones'
+          ? 0.82
+          : surfaceKey === 'grass' || surfaceKey === 'artificial_turf'
+            ? 0.84
+            : 0.9
+        : subtype === 'parking' || subtype === 'parking_space' || subtype === 'plaza'
+          ? 0.82
+          : 0.9;
       const mat = new THREE.MeshStandardMaterial({
         color: resolveColor(theme),
-        roughness: subtype === 'parking' || subtype === 'parking_space' ? 0.82 : 0.9,
+        roughness,
         metalness: 0.05,
         side: THREE.DoubleSide,
         ...tierInfo.depthOffset,
@@ -269,10 +305,22 @@ export class ThemeMaterialRegistry {
 
     if (slotKey.startsWith('park:')) {
       const subtype = slotKey.slice('park:'.length);
-      const resolveColor = (t: MapStyleTheme) => t.terrainColors?.[subtype] || t.parkColor;
+      const isSurfaceOverride = subtype.startsWith('surface_');
+      const surfaceKey = isSurfaceOverride ? subtype.slice('surface_'.length) : undefined;
+      const resolveColor = (t: MapStyleTheme) =>
+        (surfaceKey ? t.surfaceColors?.[surfaceKey] : undefined) ||
+        t.terrainColors?.[subtype] ||
+        t.parkColor;
+      const roughness = surfaceKey
+        ? surfaceKey === 'asphalt' || surfaceKey === 'concrete' || surfaceKey === 'paving_stones'
+          ? 0.82
+          : surfaceKey === 'grass' || surfaceKey === 'artificial_turf'
+            ? 0.84
+            : 0.9
+        : 0.78;
       const mat = new THREE.MeshStandardMaterial({
         color: resolveColor(theme),
-        roughness: 0.78,
+        roughness,
         metalness: 0.05,
         side: THREE.DoubleSide,
         ...DEPTH_OFFSET_CONFIG.parks,

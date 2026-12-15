@@ -8,7 +8,7 @@
 
 > **computeBBoxContainmentRatio**(`inner`, `outer`): `number`
 
-Defined in: world/PlanarLayerValidator.ts:437
+Defined in: world/PlanarLayerValidator.ts:514
 
 ## Parameters
 

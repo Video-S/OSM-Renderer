@@ -6,9 +6,9 @@
 
 # Function: classifyPlanarTier()
 
-> **classifyPlanarTier**(`category`, `subtype`, `area`, `osmTags?`): `object`
+> **classifyPlanarTier**(`category`, `subtype`, `area`, `osmTags?`, `physicalSurface?`): `object`
 
-Defined in: world/PlanarLayerValidator.ts:635
+Defined in: world/PlanarLayerValidator.ts:715
 
 Classifies any surface polygon into its canonical SemanticSurfaceClass and rendering metadata.
 
@@ -16,7 +16,7 @@ Classifies any surface polygon into its canonical SemanticSurfaceClass and rende
 
 ### category
 
-`"water"` \| `"park"` \| `"landuse"`
+`"water"` \| `"landuse"` \| `"park"`
 
 ### subtype
 
@@ -29,6 +29,10 @@ Classifies any surface polygon into its canonical SemanticSurfaceClass and rende
 ### osmTags?
 
 `Record`\<`string`, `unknown`\>
+
+### physicalSurface?
+
+`string`
 
 ## Returns
 

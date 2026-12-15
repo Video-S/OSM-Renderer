@@ -8,7 +8,7 @@
 
 > **isConfirmedDuplicateSurface**(`a`, `b`): `boolean`
 
-Defined in: world/PlanarLayerValidator.ts:581
+Defined in: world/PlanarLayerValidator.ts:658
 
 Symmetric Multi-Criteria Duplicate Detection (v5):
 1. Identical (category, subtype) and no conflicting distinguishing metadata (name, ref, sport).
@@ -39,6 +39,10 @@ Symmetric Multi-Criteria Duplicate Detection (v5):
 
 `number`
 
+#### physicalSurface?
+
+`string`
+
 #### subtype
 
 `string`
@@ -64,6 +68,10 @@ Symmetric Multi-Criteria Duplicate Detection (v5):
 #### perimeter
 
 `number`
+
+#### physicalSurface?
+
+`string`
 
 #### subtype
 

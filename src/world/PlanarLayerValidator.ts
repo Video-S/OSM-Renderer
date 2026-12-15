@@ -1,6 +1,11 @@
 import polygonClipping from 'polygon-clipping';
 import { LanduseFeature, LinearWaterwayFeature, ParkFeature, WaterBodyFeature } from '../types/MapFeature';
 import { ELEVATION_POLICY, DEPTH_OFFSET_CONFIG } from './ElevationPolicy';
+import {
+  isPavedPhysicalSurface,
+  isSurfaceExposedLinearWaterway,
+  isSurfaceExposedWaterBody,
+} from './LocalLandWaterSemantics';
 
 export type MultiPolygonCoords = [number, number][][][];
 
@@ -58,6 +63,19 @@ export interface ResolvedPlanarLayer {
   resolvedMultiPolygon: MultiPolygonCoords;
   /** True if merged into another canonical duplicate polygon */
   isDeduplicatedInto?: string;
+}
+
+export interface ResolvedLinearWaterway {
+  id: string;
+  sourceFeatureId: string;
+  /** True if this waterway intersected one or more surface water polygons and was clipped against them */
+  clippedAgainstWaterBodies: boolean;
+  /** True if the entire waterway ribbon lies inside surface water polygons and emits no extra surface fill */
+  fullySupersededByWaterBody: boolean;
+  /** IDs of surface water polygons that supersede this linear waterway */
+  supersedingWaterBodyIds: string[];
+  /** Clipped residual polygon geometry (empty when not clipped or when fully superseded) */
+  resolvedMultiPolygon: MultiPolygonCoords;
 }
 
 export interface PlanarValidationViolation {
@@ -154,16 +172,27 @@ const PAVED_LOT_LANDUSE_SUBTYPES = new Set<string>([
   'apron',
   'pedestrian_area',
   'platform_area',
+  'plaza',
+  'square',
+  'civic_square',
+  'marketplace',
+  'aeroway',
 ]);
 
 const FINE_LANDSCAPE_SUBTYPES = new Set<string>([
   'grass',
   'garden',
   'flowerbed',
+  'shrubbery',
+  'village_green',
   'sand',
   'beach',
   'shoal',
   'islet',
+  'bare_rock',
+  'mud',
+  'shingle',
+  'scree',
   'playground',
   'dog_park',
   'fitness_station',
@@ -178,7 +207,28 @@ const SPORTS_PITCH_SUBTYPES = new Set<string>([
 ]);
 
 /**
+ * Functional park/recreation containers where an explicit physical `surface=*` attribute
+ * should promote the surface above generic functional containers.
+ */
+const FUNCTIONAL_PARK_CONTAINER_SUBTYPES = new Set<string>([
+  'park',
+  'recreation_ground',
+  'common',
+  'resort',
+  'sports_centre',
+  'stadium',
+  'golf_course',
+  'water_park',
+  'horse_riding',
+  'nature_reserve',
+  'protected_area',
+  'national_park',
+]);
+
+/**
  * Specific subtype specificity rank within the same SemanticSurfaceClass for deterministic partial-overlap tie-breaking.
+ * Within NATURAL_PARK, physical ground cover (woodland, forest, wetland, scrub, heath, meadow)
+ * outranks broad functional containers (park, recreation_ground, nature_reserve).
  */
 const SUBTYPE_SPECIFICITY: Record<string, number> = {
   sand: 95,
@@ -186,6 +236,7 @@ const SUBTYPE_SPECIFICITY: Record<string, number> = {
   flowerbed: 92,
   garden: 90,
   playground: 88,
+  shrubbery: 87,
   dog_park: 86,
   fitness_station: 85,
   pitch: 84,
@@ -193,23 +244,49 @@ const SUBTYPE_SPECIFICITY: Record<string, number> = {
   ice_rink: 79,
   parking: 78,
   pedestrian_area: 76,
+  plaza: 76,
+  square: 76,
+  civic_square: 76,
   platform_area: 75,
+  marketplace: 75,
   apron: 74,
+  aeroway: 73,
+  bare_rock: 72,
+  mud: 72,
+  shingle: 72,
+  scree: 72,
   grass: 70,
-  stadium: 68,
-  sports_centre: 66,
-  marina: 64,
-  recreation_ground: 60,
-  village_green: 58,
-  park: 55,
-  golf_course: 52,
-  meadow: 48,
-  scrub: 46,
-  heath: 45,
-  wetland: 44,
-  wood: 42,
-  forest: 40,
+  village_green: 69,
+  wood: 58,
+  forest: 56,
+  orchard: 55,
+  vineyard: 55,
+  plant_nursery: 54,
+  wetland: 54,
+  marsh: 54,
+  reedbed: 54,
+  bog: 54,
+  fen: 54,
+  swamp: 54,
+  mangrove: 54,
+  tidalflat: 54,
+  scrub: 53,
+  heath: 52,
+  moor: 52,
+  fell: 51,
+  meadow: 50,
+  grassland: 50,
+  marina: 48,
+  stadium: 46,
+  sports_centre: 45,
+  golf_course: 43,
+  recreation_ground: 42,
+  park: 40,
+  common: 39,
+  resort: 39,
   nature_reserve: 35,
+  protected_area: 34,
+  national_park: 34,
 };
 
 const FOLD_BACK_SPIKE_DOT_THRESHOLD = -0.999;
@@ -582,6 +659,7 @@ export function isConfirmedDuplicateSurface(
   a: {
     category: string;
     subtype: string;
+    physicalSurface?: string;
     name?: string;
     osmTags?: Record<string, unknown>;
     mp: MultiPolygonCoords;
@@ -590,6 +668,7 @@ export function isConfirmedDuplicateSurface(
   b: {
     category: string;
     subtype: string;
+    physicalSurface?: string;
     name?: string;
     osmTags?: Record<string, unknown>;
     mp: MultiPolygonCoords;
@@ -597,6 +676,7 @@ export function isConfirmedDuplicateSurface(
   }
 ): boolean {
   if (a.category !== b.category || a.subtype !== b.subtype) return false;
+  if ((a.physicalSurface || '') !== (b.physicalSurface || '')) return false;
 
   const nameA = (a.name || String(a.osmTags?.name || '')).trim().toLowerCase();
   const nameB = (b.name || String(b.osmTags?.name || '')).trim().toLowerCase();
@@ -636,7 +716,8 @@ export function classifyPlanarTier(
   category: 'landuse' | 'park' | 'water',
   subtype: string,
   area: number,
-  osmTags?: Record<string, unknown>
+  osmTags?: Record<string, unknown>,
+  physicalSurface?: string
 ): {
   semanticClass: SemanticSurfaceClass;
   band: 'substrate' | 'above_water';
@@ -662,10 +743,17 @@ export function classifyPlanarTier(
     };
   }
 
-  const isUndergroundParking =
-    osmTags?.parking === 'underground' ||
-    osmTags?.location === 'underground' ||
-    osmTags?.parking === 'multi-storey';
+  const parkingTag = String(osmTags?.parking || '').trim().toLowerCase();
+  const isNonSurfaceParking =
+    parkingTag === 'underground' ||
+    parkingTag === 'multi-storey' ||
+    parkingTag === 'rooftop' ||
+    parkingTag === 'carports' ||
+    parkingTag === 'sheds' ||
+    parkingTag === 'garage_boxes' ||
+    String(osmTags?.location || '').trim().toLowerCase() === 'underground';
+  const hasExplicitUnpavedSurface =
+    Boolean(physicalSurface) && !isPavedPhysicalSurface(physicalSurface);
 
   if (category === 'landuse') {
     if (subtype === 'parking_space') {
@@ -674,7 +762,7 @@ export function classifyPlanarTier(
         band: 'above_water',
         baseTier: 80,
         baseElevationY: ELEVATION_POLICY.PARKING_SPACE_SURFACE,
-        hasSurfaceMarkings: !isUndergroundParking,
+        hasSurfaceMarkings: !isNonSurfaceParking && !hasExplicitUnpavedSurface,
         renderOrder: 4,
         depthOffset: DEPTH_OFFSET_CONFIG.parkingSpaces,
       };
@@ -686,13 +774,38 @@ export function classifyPlanarTier(
         band: 'above_water',
         baseTier: 50,
         baseElevationY: ELEVATION_POLICY.GROUND_COVER_SURFACE,
-        hasSurfaceMarkings: subtype === 'parking' && !isUndergroundParking,
+        hasSurfaceMarkings:
+          subtype === 'parking' && !isNonSurfaceParking && !hasExplicitUnpavedSurface,
         renderOrder: 3,
         depthOffset: DEPTH_OFFSET_CONFIG.pavedLots,
       };
     }
 
     if (FINE_LANDSCAPE_SUBTYPES.has(subtype)) {
+      return {
+        semanticClass: 'FINE_LANDSCAPE',
+        band: 'above_water',
+        baseTier: 40,
+        baseElevationY: ELEVATION_POLICY.GROUND_COVER_SURFACE,
+        hasSurfaceMarkings: false,
+        renderOrder: 3,
+        depthOffset: DEPTH_OFFSET_CONFIG.parks,
+      };
+    }
+
+    // Explicit physical surface=* on functional landuse/subzoning takes precedence over broad zoning defaults
+    if (physicalSurface) {
+      if (isPavedPhysicalSurface(physicalSurface)) {
+        return {
+          semanticClass: 'PAVED_LOT',
+          band: 'above_water',
+          baseTier: 50,
+          baseElevationY: ELEVATION_POLICY.GROUND_COVER_SURFACE,
+          hasSurfaceMarkings: false,
+          renderOrder: 3,
+          depthOffset: DEPTH_OFFSET_CONFIG.pavedLots,
+        };
+      }
       return {
         semanticClass: 'FINE_LANDSCAPE',
         band: 'above_water',
@@ -742,6 +855,29 @@ export function classifyPlanarTier(
   }
 
   if (FINE_LANDSCAPE_SUBTYPES.has(subtype)) {
+    return {
+      semanticClass: 'FINE_LANDSCAPE',
+      band: 'above_water',
+      baseTier: 40,
+      baseElevationY: ELEVATION_POLICY.GROUND_COVER_SURFACE,
+      hasSurfaceMarkings: false,
+      renderOrder: 3,
+      depthOffset: DEPTH_OFFSET_CONFIG.parks,
+    };
+  }
+
+  if (physicalSurface && FUNCTIONAL_PARK_CONTAINER_SUBTYPES.has(subtype)) {
+    if (isPavedPhysicalSurface(physicalSurface)) {
+      return {
+        semanticClass: 'PAVED_LOT',
+        band: 'above_water',
+        baseTier: 50,
+        baseElevationY: ELEVATION_POLICY.GROUND_COVER_SURFACE,
+        hasSurfaceMarkings: false,
+        renderOrder: 3,
+        depthOffset: DEPTH_OFFSET_CONFIG.pavedLots,
+      };
+    }
     return {
       semanticClass: 'FINE_LANDSCAPE',
       band: 'above_water',
@@ -1271,6 +1407,7 @@ interface InternalSurfaceNode {
   sourceFeatureIds: string[];
   category: 'landuse' | 'park' | 'water';
   subtype: string;
+  physicalSurface?: string;
   semanticClass: SemanticSurfaceClass;
   band: 'substrate' | 'above_water';
   baseTier: number;
@@ -1304,6 +1441,7 @@ export function resolveAndValidatePlanarPolygons(
   options: ResolvePlanarPolygonsOptions = {}
 ): {
   resolvedById: Map<string, ResolvedPlanarLayer>;
+  resolvedLinearWaterwaysById: Map<string, ResolvedLinearWaterway>;
   report: PlanarValidationReport;
 } {
   const runPostResolutionAudit = options.runPostResolutionAudit !== false;
@@ -1318,12 +1456,13 @@ export function resolveAndValidatePlanarPolygons(
     const perimeter = computeMultiPolygonPerimeter(mp);
     const bbox = computeMultiPolygonBBox(mp);
     const subtype = item.landuseType || 'landuse';
-    const tier = classifyPlanarTier('landuse', subtype, area, item.osmTags);
+    const tier = classifyPlanarTier('landuse', subtype, area, item.osmTags, item.physicalSurface);
     nodes.push({
       id: item.id,
       sourceFeatureIds: [item.sourceFeatureId || item.id],
       category: 'landuse',
       subtype,
+      physicalSurface: item.physicalSurface,
       semanticClass: tier.semanticClass,
       band: tier.band,
       baseTier: tier.baseTier,
@@ -1350,12 +1489,13 @@ export function resolveAndValidatePlanarPolygons(
     const perimeter = computeMultiPolygonPerimeter(mp);
     const bbox = computeMultiPolygonBBox(mp);
     const subtype = item.subtype || 'park';
-    const tier = classifyPlanarTier('park', subtype, area, item.osmTags);
+    const tier = classifyPlanarTier('park', subtype, area, item.osmTags, item.physicalSurface);
     nodes.push({
       id: item.id,
       sourceFeatureIds: [item.sourceFeatureId || item.id],
       category: 'park',
       subtype,
+      physicalSurface: item.physicalSurface,
       semanticClass: tier.semanticClass,
       band: tier.band,
       baseTier: tier.baseTier,
@@ -1374,7 +1514,7 @@ export function resolveAndValidatePlanarPolygons(
   }
 
   for (const item of waterBodies || []) {
-    if (item.isTunnel || (item.layer !== undefined && item.layer < 0)) continue;
+    if (!isSurfaceExposedWaterBody(item)) continue;
     if (!item.polygon || !item.polygon[0] || item.polygon[0].length < 3) continue;
     const mp = conditionPolygonToMultiPolygon(item.polygon);
     if (mp.length === 0) continue;
@@ -1407,12 +1547,24 @@ export function resolveAndValidatePlanarPolygons(
   }
 
   // Also include surface linear waterways as water replacement footprints so ground cover is cut back along canals/streams
-  const waterwayFootprints: Array<{ mp: MultiPolygonCoords; bbox: PlanarBoundingBox }> = [];
+  const waterwayFootprints: Array<{
+    id: string;
+    sourceFeatureId: string;
+    mp: MultiPolygonCoords;
+    compMeta: PolygonComponentMeta[];
+    bbox: PlanarBoundingBox;
+  }> = [];
   for (const ww of linearWaterways || []) {
-    if (ww.isTunnel || (ww.layer !== undefined && ww.layer < 0)) continue;
+    if (!isSurfaceExposedLinearWaterway(ww)) continue;
     const wwMp = bufferPolylineToMultiPolygon(ww.points, ww.width || 10.0);
     if (wwMp.length > 0) {
-      waterwayFootprints.push({ mp: wwMp, bbox: computeMultiPolygonBBox(wwMp) });
+      waterwayFootprints.push({
+        id: ww.id,
+        sourceFeatureId: ww.sourceFeatureId || ww.id,
+        mp: wwMp,
+        compMeta: buildMultiPolygonComponentMeta(wwMp),
+        bbox: computeMultiPolygonBBox(wwMp),
+      });
     }
   }
 
@@ -1428,7 +1580,7 @@ export function resolveAndValidatePlanarPolygons(
   const n = nodes.length;
   const stage1Buckets = new Map<string, number[]>();
   for (let i = 0; i < n; i++) {
-    const key = `${nodes[i].category}::${nodes[i].subtype}`;
+    const key = `${nodes[i].category}::${nodes[i].subtype}::${nodes[i].physicalSurface || ''}`;
     let bucket = stage1Buckets.get(key);
     if (!bucket) {
       bucket = [];
@@ -1839,6 +1991,131 @@ export function resolveAndValidatePlanarPolygons(
   }
 
   // ============================================================================
+  // STAGE 3B: Linear Waterway vs. Water Polygon Coplanar Deduplication
+  //           Prevents centerline ribbons (`waterway=river|canal|stream`) from
+  //           z-fighting inside mapped `natural=water` / `waterway=riverbank` polygons.
+  // ============================================================================
+  const resolvedLinearWaterwaysById = new Map<string, ResolvedLinearWaterway>();
+  if (waterwayFootprints.length > 0) {
+    const activeWaterBodies: Array<{
+      id: string;
+      mp: MultiPolygonCoords;
+      compMeta: PolygonComponentMeta[];
+      bbox: PlanarBoundingBox;
+    }> = [];
+    for (let i = 0; i < n; i++) {
+      const layer = resolvedById.get(nodes[i].id);
+      if (
+        layer &&
+        layer.category === 'water' &&
+        !layer.isDeduplicatedInto &&
+        layer.resolvedMultiPolygon.length > 0
+      ) {
+        activeWaterBodies.push({
+          id: layer.id,
+          mp: layer.resolvedMultiPolygon,
+          compMeta: buildMultiPolygonComponentMeta(layer.resolvedMultiPolygon),
+          bbox: layer.bbox,
+        });
+      }
+    }
+
+    const waterBodyGrid =
+      activeWaterBodies.length > 0 ? new PlanarSpatialGrid(activeWaterBodies.length) : null;
+    if (waterBodyGrid) {
+      for (let wi = 0; wi < activeWaterBodies.length; wi++) {
+        waterBodyGrid.insert(wi, activeWaterBodies[wi].bbox);
+      }
+    }
+
+    const wbCandidates: number[] = [];
+    for (let w = 0; w < waterwayFootprints.length; w++) {
+      const ww = waterwayFootprints[w];
+      if (!waterBodyGrid) {
+        resolvedLinearWaterwaysById.set(ww.id, {
+          id: ww.id,
+          sourceFeatureId: ww.sourceFeatureId,
+          clippedAgainstWaterBodies: false,
+          fullySupersededByWaterBody: false,
+          supersedingWaterBodyIds: [],
+          resolvedMultiPolygon: [],
+        });
+        continue;
+      }
+
+      waterBodyGrid.queryAfter(-1, ww.bbox, wbCandidates);
+      const overlappingGeoms: polygonClipping.Geom[] = [];
+      const supersedingIds: string[] = [];
+
+      for (let ci = 0; ci < wbCandidates.length; ci++) {
+        const wb = activeWaterBodies[wbCandidates[ci]];
+        if (!doBoundingBoxesOverlap(ww.bbox, wb.bbox)) continue;
+        let interArea = 0;
+        try {
+          interArea = computeClippedIntersectionAreaWithMeta(
+            ww.mp,
+            ww.compMeta,
+            wb.mp,
+            wb.compMeta
+          );
+        } catch {
+          interArea = 0;
+        }
+        if (interArea > MAX_ALLOWED_SURFACE_FILL_OVERLAP_AREA) {
+          overlappingGeoms.push(wb.mp as polygonClipping.Geom);
+          supersedingIds.push(wb.id);
+        }
+      }
+
+      if (overlappingGeoms.length === 0) {
+        resolvedLinearWaterwaysById.set(ww.id, {
+          id: ww.id,
+          sourceFeatureId: ww.sourceFeatureId,
+          clippedAgainstWaterBodies: false,
+          fullySupersededByWaterBody: false,
+          supersedingWaterBodyIds: [],
+          resolvedMultiPolygon: [],
+        });
+        continue;
+      }
+
+      try {
+        const waterUnion =
+          overlappingGeoms.length === 1
+            ? overlappingGeoms[0]
+            : (polygonClipping.union(
+                overlappingGeoms[0],
+                ...overlappingGeoms.slice(1)
+              ) as unknown as polygonClipping.Geom);
+        const diff = polygonClipping.difference(
+          ww.mp as polygonClipping.Geom,
+          waterUnion
+        ) as unknown as MultiPolygonCoords;
+        const cleaned = filterDegenerateBooleanArtifacts(diff);
+        booleanSubtractionsCount++;
+        conflictsResolved++;
+        resolvedLinearWaterwaysById.set(ww.id, {
+          id: ww.id,
+          sourceFeatureId: ww.sourceFeatureId,
+          clippedAgainstWaterBodies: true,
+          fullySupersededByWaterBody: cleaned.length === 0,
+          supersedingWaterBodyIds: supersedingIds,
+          resolvedMultiPolygon: cleaned,
+        });
+      } catch {
+        resolvedLinearWaterwaysById.set(ww.id, {
+          id: ww.id,
+          sourceFeatureId: ww.sourceFeatureId,
+          clippedAgainstWaterBodies: false,
+          fullySupersededByWaterBody: false,
+          supersedingWaterBodyIds: [],
+          resolvedMultiPolygon: [],
+        });
+      }
+    }
+  }
+
+  // ============================================================================
   // STAGE 4: Post-Resolution Surface Fill Mutual-Exclusion Audit
   //          (Component-Level Spatial Grid + Interior Hole BBox Pruning)
   // ============================================================================
@@ -1976,7 +2253,7 @@ export function resolveAndValidatePlanarPolygons(
     violations,
   };
 
-  return { resolvedById, report };
+  return { resolvedById, resolvedLinearWaterwaysById, report };
 }
 
 /**

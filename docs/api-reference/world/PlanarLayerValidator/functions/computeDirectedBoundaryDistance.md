@@ -8,7 +8,7 @@
 
 > **computeDirectedBoundaryDistance**(`sourceMp`, `targetMp`, `maxStepMeters?`): `number`
 
-Defined in: world/PlanarLayerValidator.ts:496
+Defined in: world/PlanarLayerValidator.ts:573
 
 Computes directed segment-to-segment boundary excursion:
 sup_{p in boundary(source)} dist(p, boundary(target))

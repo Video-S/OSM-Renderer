@@ -8,7 +8,7 @@
 
 > **computeRingMetrics**(`ring`): `object`
 
-Defined in: world/PlanarLayerValidator.ts:348
+Defined in: world/PlanarLayerValidator.ts:425
 
 ## Parameters
 

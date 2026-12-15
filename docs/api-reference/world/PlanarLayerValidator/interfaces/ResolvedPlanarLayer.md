@@ -6,7 +6,7 @@
 
 # Interface: ResolvedPlanarLayer
 
-Defined in: world/PlanarLayerValidator.ts:30
+Defined in: world/PlanarLayerValidator.ts:35
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/PlanarLayerValidator.ts:30
 
 > **area**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:39
+Defined in: world/PlanarLayerValidator.ts:44
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/PlanarLayerValidator.ts:39
 
 > **band**: `"substrate"` \| `"above_water"`
 
-Defined in: world/PlanarLayerValidator.ts:36
+Defined in: world/PlanarLayerValidator.ts:41
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: world/PlanarLayerValidator.ts:36
 
 > **baseTier**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:37
+Defined in: world/PlanarLayerValidator.ts:42
 
 ***
 
@@ -38,15 +38,15 @@ Defined in: world/PlanarLayerValidator.ts:37
 
 > **bbox**: [`PlanarBoundingBox`](PlanarBoundingBox.md)
 
-Defined in: world/PlanarLayerValidator.ts:42
+Defined in: world/PlanarLayerValidator.ts:47
 
 ***
 
 ### category
 
-> **category**: `"water"` \| `"park"` \| `"landuse"`
+> **category**: `"water"` \| `"landuse"` \| `"park"`
 
-Defined in: world/PlanarLayerValidator.ts:33
+Defined in: world/PlanarLayerValidator.ts:38
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: world/PlanarLayerValidator.ts:33
 
 > **depthOffset**: `object`
 
-Defined in: world/PlanarLayerValidator.ts:48
+Defined in: world/PlanarLayerValidator.ts:53
 
 #### polygonOffset?
 
@@ -74,7 +74,7 @@ Defined in: world/PlanarLayerValidator.ts:48
 
 > **elevationY**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:44
+Defined in: world/PlanarLayerValidator.ts:49
 
 Uniform flush physical elevation (+0.025m for all mutually exclusive ground-cover fills)
 
@@ -84,7 +84,7 @@ Uniform flush physical elevation (+0.025m for all mutually exclusive ground-cove
 
 > **hasSurfaceMarkings**: `boolean`
 
-Defined in: world/PlanarLayerValidator.ts:45
+Defined in: world/PlanarLayerValidator.ts:50
 
 ***
 
@@ -92,7 +92,7 @@ Defined in: world/PlanarLayerValidator.ts:45
 
 > **higherOverlappingIds**: `string`[]
 
-Defined in: world/PlanarLayerValidator.ts:54
+Defined in: world/PlanarLayerValidator.ts:59
 
 IDs of polygons that replace (carve out) this polygon in their shared 2D region
 
@@ -102,7 +102,7 @@ IDs of polygons that replace (carve out) this polygon in their shared 2D region
 
 > **higherOverlappingMultiPolygon**: [`MultiPolygonCoords`](../type-aliases/MultiPolygonCoords.md)
 
-Defined in: world/PlanarLayerValidator.ts:56
+Defined in: world/PlanarLayerValidator.ts:61
 
 MultiPolygon geometry of higher-priority replacing features (for clipping procedural markings)
 
@@ -112,7 +112,7 @@ MultiPolygon geometry of higher-priority replacing features (for clipping proced
 
 > **id**: `string`
 
-Defined in: world/PlanarLayerValidator.ts:31
+Defined in: world/PlanarLayerValidator.ts:36
 
 ***
 
@@ -120,7 +120,7 @@ Defined in: world/PlanarLayerValidator.ts:31
 
 > `optional` **isDeduplicatedInto?**: `string`
 
-Defined in: world/PlanarLayerValidator.ts:60
+Defined in: world/PlanarLayerValidator.ts:65
 
 True if merged into another canonical duplicate polygon
 
@@ -130,7 +130,7 @@ True if merged into another canonical duplicate polygon
 
 > **markingElevationY**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:46
+Defined in: world/PlanarLayerValidator.ts:51
 
 ***
 
@@ -138,7 +138,7 @@ Defined in: world/PlanarLayerValidator.ts:46
 
 > **perimeter**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:41
+Defined in: world/PlanarLayerValidator.ts:46
 
 ***
 
@@ -146,7 +146,7 @@ Defined in: world/PlanarLayerValidator.ts:41
 
 > **renderOrder**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:47
+Defined in: world/PlanarLayerValidator.ts:52
 
 ***
 
@@ -154,7 +154,7 @@ Defined in: world/PlanarLayerValidator.ts:47
 
 > **resolvedArea**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:40
+Defined in: world/PlanarLayerValidator.ts:45
 
 ***
 
@@ -162,7 +162,7 @@ Defined in: world/PlanarLayerValidator.ts:40
 
 > **resolvedMultiPolygon**: [`MultiPolygonCoords`](../type-aliases/MultiPolygonCoords.md)
 
-Defined in: world/PlanarLayerValidator.ts:58
+Defined in: world/PlanarLayerValidator.ts:63
 
 Final non-overlapping MultiPolygon geometry after batch Boolean union subtraction
 
@@ -172,7 +172,7 @@ Final non-overlapping MultiPolygon geometry after batch Boolean union subtractio
 
 > **semanticClass**: [`SemanticSurfaceClass`](../type-aliases/SemanticSurfaceClass.md)
 
-Defined in: world/PlanarLayerValidator.ts:35
+Defined in: world/PlanarLayerValidator.ts:40
 
 ***
 
@@ -180,7 +180,7 @@ Defined in: world/PlanarLayerValidator.ts:35
 
 > **sourceFeatureIds**: `string`[]
 
-Defined in: world/PlanarLayerValidator.ts:32
+Defined in: world/PlanarLayerValidator.ts:37
 
 ***
 
@@ -188,7 +188,7 @@ Defined in: world/PlanarLayerValidator.ts:32
 
 > **subtype**: `string`
 
-Defined in: world/PlanarLayerValidator.ts:34
+Defined in: world/PlanarLayerValidator.ts:39
 
 ***
 
@@ -196,4 +196,4 @@ Defined in: world/PlanarLayerValidator.ts:34
 
 > **topologicalRank**: `number`
 
-Defined in: world/PlanarLayerValidator.ts:38
+Defined in: world/PlanarLayerValidator.ts:43

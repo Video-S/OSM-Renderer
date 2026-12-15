@@ -6,7 +6,7 @@
 
 # Interface: MapStyleTheme
 
-Defined in: types/MapFeature.ts:641
+Defined in: types/MapFeature.ts:663
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:641
 
 > `optional` **barrierColors?**: `object`
 
-Defined in: types/MapFeature.ts:665
+Defined in: types/MapFeature.ts:689
 
 #### city\_wall
 
@@ -42,7 +42,7 @@ Defined in: types/MapFeature.ts:665
 
 > `optional` **buildingArchetypeColors?**: `object`
 
-Defined in: types/MapFeature.ts:648
+Defined in: types/MapFeature.ts:670
 
 #### civic
 
@@ -122,7 +122,7 @@ Defined in: types/MapFeature.ts:648
 
 > **buildingRoofColor**: `string`
 
-Defined in: types/MapFeature.ts:647
+Defined in: types/MapFeature.ts:669
 
 ***
 
@@ -130,7 +130,7 @@ Defined in: types/MapFeature.ts:647
 
 > **buildingWallColor**: `string`
 
-Defined in: types/MapFeature.ts:646
+Defined in: types/MapFeature.ts:668
 
 ***
 
@@ -138,7 +138,7 @@ Defined in: types/MapFeature.ts:646
 
 > **fogColor**: `string`
 
-Defined in: types/MapFeature.ts:680
+Defined in: types/MapFeature.ts:704
 
 ***
 
@@ -146,7 +146,7 @@ Defined in: types/MapFeature.ts:680
 
 > `optional` **foliageColors?**: `object`
 
-Defined in: types/MapFeature.ts:659
+Defined in: types/MapFeature.ts:683
 
 #### broadleaved
 
@@ -170,7 +170,7 @@ Defined in: types/MapFeature.ts:659
 
 > **gridColor**: `string`
 
-Defined in: types/MapFeature.ts:645
+Defined in: types/MapFeature.ts:667
 
 ***
 
@@ -178,7 +178,7 @@ Defined in: types/MapFeature.ts:645
 
 > **groundColor**: `string`
 
-Defined in: types/MapFeature.ts:644
+Defined in: types/MapFeature.ts:666
 
 ***
 
@@ -186,7 +186,15 @@ Defined in: types/MapFeature.ts:644
 
 > **id**: `"tactical"` \| `"daylight"` \| `"dusk"` \| `"blueprint"` \| `"natural_daylight"` \| `"natural_cartographic"` \| `"natural_game"`
 
-Defined in: types/MapFeature.ts:642
+Defined in: types/MapFeature.ts:664
+
+***
+
+### intermittentWaterColor?
+
+> `optional` **intermittentWaterColor?**: `string`
+
+Defined in: types/MapFeature.ts:679
 
 ***
 
@@ -194,7 +202,7 @@ Defined in: types/MapFeature.ts:642
 
 > **landuseColors**: `Record`\<`string`, `string`\>
 
-Defined in: types/MapFeature.ts:678
+Defined in: types/MapFeature.ts:702
 
 ***
 
@@ -202,7 +210,7 @@ Defined in: types/MapFeature.ts:678
 
 > **lightIntensity**: `number`
 
-Defined in: types/MapFeature.ts:681
+Defined in: types/MapFeature.ts:705
 
 ***
 
@@ -210,7 +218,7 @@ Defined in: types/MapFeature.ts:681
 
 > **name**: `string`
 
-Defined in: types/MapFeature.ts:643
+Defined in: types/MapFeature.ts:665
 
 ***
 
@@ -218,7 +226,7 @@ Defined in: types/MapFeature.ts:643
 
 > **parkColor**: `string`
 
-Defined in: types/MapFeature.ts:657
+Defined in: types/MapFeature.ts:680
 
 ***
 
@@ -226,7 +234,7 @@ Defined in: types/MapFeature.ts:657
 
 > **railwayColors**: `object`
 
-Defined in: types/MapFeature.ts:673
+Defined in: types/MapFeature.ts:697
 
 #### ballast
 
@@ -246,7 +254,7 @@ Defined in: types/MapFeature.ts:673
 
 > **roadColors**: `Record`\<[`RoadClass`](../type-aliases/RoadClass.md), `string`\>
 
-Defined in: types/MapFeature.ts:672
+Defined in: types/MapFeature.ts:696
 
 ***
 
@@ -254,7 +262,15 @@ Defined in: types/MapFeature.ts:672
 
 > **skyColor**: `string`
 
-Defined in: types/MapFeature.ts:679
+Defined in: types/MapFeature.ts:703
+
+***
+
+### surfaceColors?
+
+> `optional` **surfaceColors?**: `Record`\<`string`, `string`\>
+
+Defined in: types/MapFeature.ts:682
 
 ***
 
@@ -262,7 +278,7 @@ Defined in: types/MapFeature.ts:679
 
 > `optional` **terrainColors?**: `Record`\<`string`, `string`\>
 
-Defined in: types/MapFeature.ts:658
+Defined in: types/MapFeature.ts:681
 
 ***
 
@@ -270,4 +286,4 @@ Defined in: types/MapFeature.ts:658
 
 > **waterColor**: `string`
 
-Defined in: types/MapFeature.ts:656
+Defined in: types/MapFeature.ts:678

@@ -8,7 +8,7 @@
 
 > **doBoundingBoxesOverlap**(`a`, `b`, `margin?`): `boolean`
 
-Defined in: world/PlanarLayerValidator.ts:424
+Defined in: world/PlanarLayerValidator.ts:501
 
 ## Parameters
 

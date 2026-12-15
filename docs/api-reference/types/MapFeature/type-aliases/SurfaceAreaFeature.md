@@ -8,4 +8,4 @@
 
 > **SurfaceAreaFeature** = [`WaterBodyFeature`](../interfaces/WaterBodyFeature.md) \| [`ParkFeature`](../interfaces/ParkFeature.md)
 
-Defined in: types/MapFeature.ts:439
+Defined in: types/MapFeature.ts:461

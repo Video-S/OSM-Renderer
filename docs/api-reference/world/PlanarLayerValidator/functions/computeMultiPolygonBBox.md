@@ -8,7 +8,7 @@
 
 > **computeMultiPolygonBBox**(`mp`): [`PlanarBoundingBox`](../interfaces/PlanarBoundingBox.md)
 
-Defined in: world/PlanarLayerValidator.ts:403
+Defined in: world/PlanarLayerValidator.ts:480
 
 ## Parameters
 

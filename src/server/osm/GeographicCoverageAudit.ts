@@ -1,4 +1,5 @@
 import { LocalBuildingAudit } from './LocalBuildingAudit';
+import { LocalLandWaterAudit } from './LocalLandWaterAudit';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -326,6 +327,7 @@ export interface BakedLocalMosaicAudit {
   totalCompressedBytes: number;
   totalRawBytes: number;
   buildingVolumes?: ReturnType<LocalBuildingAudit['report']>;
+  landAndWater?: ReturnType<LocalLandWaterAudit['report']>;
   sampledTilesDecoded: number;
   sampledFeatureInfosTotal: number;
   sampledFeaturesByCategory: Record<string, number>;
@@ -2335,6 +2337,7 @@ function auditLocalBakedMosaic(
       .slice(0, options.maxSampleTiles);
 
     const volumes = new LocalBuildingAudit();
+    const landAndWater = new LocalLandWaterAudit();
     const sampledFeaturesByCategory: Record<string, number> = {};
     const sampledTagKeyCounts = new Map<string, number>();
     let sampledFeatureInfosTotal = 0;
@@ -2361,6 +2364,7 @@ function auditLocalBakedMosaic(
           const decoded = store.getTileDecoded(ref.lod, ref.tx, ref.ty);
           if (!decoded) continue;
           volumes.observe(decoded);
+          landAndWater.observe(decoded);
           for (const fi of decoded.featureInfos) {
             sampledFeatureInfosTotal += 1;
             sampledFeaturesByCategory[fi.category] =
@@ -2391,9 +2395,13 @@ function auditLocalBakedMosaic(
 
     const reconcile = Boolean((matchesCanonical || options.allowCustomSnapshot) && options.indexPath && fs.existsSync(options.indexPath)
       && selectedSampleRefs.length === nonEmptyTileRefs.length);
-    if (reconcile) volumes.reconcile(raw,options.indexPath);
+    if (reconcile) {
+      volumes.reconcile(raw, options.indexPath);
+      landAndWater.reconcile(raw, options.indexPath);
+    }
     const audit: BakedLocalMosaicAudit = {
       buildingVolumes: volumes.report(reconcile),
+      landAndWater: landAndWater.report(reconcile),
       mosaicPath: resolved,
       snapshotId: raw.snapshotId,
       sourceSha256: raw.sourceSha256,
@@ -5618,12 +5626,12 @@ function buildCoverageMatrix(params: {
         local3dLive: {
           state: 'supported',
           evidenceBasis: 'implementation_and_tests',
-          rationale: 'Renders polygonal water bodies and linear river/canal/stream/ditch/drain ribbons; culvert waterways suppressed on surface.',
+          rationale: 'Renders polygonal water bodies and linear river/canal/stream/brook/ditch/drain ribbons with explicit width parsing, intermittent/seasonal styling, buried-culvert exclusion, open-air layer<0 surface retention, and linear-vs-water-body coplanar deduplication (TKT-052).',
         },
         local3dBaked: {
           state: localMosaic ? 'partially_supported' : 'unverified',
           evidenceBasis: bakedLocalBasis,
-          rationale: 'Baked in OSMTILE1 water layer; large multipolygon water bodies across shard borders remain subject to TKT-032 seam validation.',
+          rationale: 'Baked in OSMTILE1 water layer (including WaterSurfaces_intermittent); check landAndWater audit diagnostics and open TKT-032 cross-shard seam validation.',
         },
         regional2d: {
           state: isRegionalPackTkt050Verified ? 'supported' : 'partially_supported',
@@ -5667,14 +5675,14 @@ function buildCoverageMatrix(params: {
             'Local 3D classifies most common landuse/natural/leisure polygons with surface-priority subtraction, but flattens fine distinctions (e.g. crop, wood density, private vs public access) and ignores non-forest open-area traversability semantics.',
         },
         local3dLive: {
-          state: 'partially_supported',
+          state: 'supported',
           evidenceBasis: 'implementation_and_tests',
-          rationale: 'Renders broad landuse/park/forest/wetland/meadow/farmland/pitch polygons and procedural forest trees; some rarer natural/landuse values fall through to unsupported.',
+          rationale: 'Renders landuse, natural ground cover (including natural=shrubbery, scrub, heath, moor, wetland, fell, meadow, grass, woodland/forest), parks/gardens/pitches/playgrounds, and civic/parking plazas with physical surface=* precedence and semantic surface ownership (TKT-052).',
         },
         local3dBaked: {
           state: localMosaic ? 'partially_supported' : 'unverified',
           evidenceBasis: bakedLocalBasis,
-          rationale: 'Baked into landuse/parks/foliage layers; cross-shard multipolygon seam parity remains open (TKT-032).',
+          rationale: 'Baked into landuse/parks/foliage layers with theme-registered explicit surface slots; check landAndWater audit diagnostics and open TKT-032 cross-shard seam parity.',
         },
         regional2d: {
           state: isRegionalPackTkt050Verified ? 'supported' : 'partially_supported',
@@ -7077,6 +7085,44 @@ export function formatGeographicCoverageAuditMarkdown(
       for (const [k,n] of Object.entries(v.roofTransitions)) lines.push(`| ${k} | ${n} |`);
       lines.push("", "Rejected ring identities including partial component rejections = " + v.rejectedRingIdentities + ". See JSON for source checks, group areas, conversion dispositions and inconsistent roof IDs.");
       lines.push('', 'Query counts include surrounding context. See JSON samples for source IDs and missing tile fragments.', '');
+    }
+    if (m.landAndWater) {
+      const lw = m.landAndWater;
+      lines.push(
+        '',
+        '### Local 3D land, ground cover and water',
+        '',
+        `Decoded ${fmtNum(lw.generatedGeometryFragments)} geometry-backed land/water tile fragments (${fmtNum(lw.metadataOnlyFeatureInfos)} metadata-only featureInfos without backing triangles). Source comparison ${lw.reconciled ? 'ran for the full mosaic' : 'was unavailable or sampled'}.`,
+        '',
+        '| Metric | Count |',
+        '|---|---:|',
+        `| Rendered unique source IDs (total) | ${fmtNum(lw.renderedUniqueSourceIds.total)} |`,
+        `| Rendered landuse source IDs | ${fmtNum(lw.renderedUniqueSourceIds.landuse)} |`,
+        `| Rendered park / ground-cover source IDs | ${fmtNum(lw.renderedUniqueSourceIds.parks)} |`,
+        `| Rendered water body source IDs | ${fmtNum(lw.renderedUniqueSourceIds.waterBodies)} |`,
+        `| Rendered linear waterway source IDs | ${fmtNum(lw.renderedUniqueSourceIds.linearWaterways)} |`,
+        `| Rendered natural=shrubbery source IDs | ${fmtNum(lw.renderedUniqueSourceIds.shrubbery)} |`,
+        `| Rendered explicit surface=* override IDs | ${fmtNum(lw.renderedUniqueSourceIds.explicitSurfaceOverrides)} |`,
+        `| Rendered intermittent/seasonal water IDs | ${fmtNum(lw.renderedUniqueSourceIds.intermittentWater)} |`,
+        `| Landuse decoded triangles / batches | ${fmtNum(lw.geometryByLayer.landuse.triangles)} / ${fmtNum(lw.geometryByLayer.landuse.staticBatches)} |`,
+        `| Parks decoded triangles / batches | ${fmtNum(lw.geometryByLayer.parks.triangles)} / ${fmtNum(lw.geometryByLayer.parks.staticBatches)} |`,
+        `| Water decoded triangles / batches | ${fmtNum(lw.geometryByLayer.water.triangles)} / ${fmtNum(lw.geometryByLayer.water.staticBatches)} |`,
+        `| Foliage instanced batches / instances | ${fmtNum(lw.geometryByLayer.foliage.instancedBatches)} / ${fmtNum(lw.geometryByLayer.foliage.instances)} |`,
+        `| Unique land/water/foliage material slots | ${fmtNum(lw.uniqueMaterialSlotsTotal)} |`
+      );
+      if (lw.reconciled) {
+        const rec = lw.reconciliation;
+        lines.push(
+          `| Raw source identities (query scope) | ${fmtNum(rec.rawSourceIdentities)} |`,
+          `| Logical assembled features | ${fmtNum(rec.logicalAssembledFeatures)} |`,
+          `| Eligible physical surfaces | ${fmtNum(rec.eligiblePhysicalSurfaces)} |`,
+          `| Intentionally excluded | ${fmtNum(rec.intentionallyExcluded.total)} |`,
+          `| Invalid source geometry | ${fmtNum(rec.invalidSourceGeometry.total)} |`,
+          `| Superseded by specific surface | ${fmtNum(rec.supersededBySpecificSurface.total)} |`,
+          `| Unexplained feature loss | ${fmtNum(rec.unexplainedLoss.total)} |`
+        );
+      }
+      lines.push('');
     }
     lines.push(`- **Scope caveat:** ${m.coverageNote}`);
     lines.push('');

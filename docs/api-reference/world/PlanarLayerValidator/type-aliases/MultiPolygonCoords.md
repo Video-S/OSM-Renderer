@@ -8,4 +8,4 @@
 
 > **MultiPolygonCoords** = \[`number`, `number`\][][][]
 
-Defined in: world/PlanarLayerValidator.ts:5
+Defined in: world/PlanarLayerValidator.ts:10

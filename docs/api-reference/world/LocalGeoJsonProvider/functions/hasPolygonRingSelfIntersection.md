@@ -8,7 +8,7 @@
 
 > **hasPolygonRingSelfIntersection**(`ring`): `boolean`
 
-Defined in: world/LocalGeoJsonProvider.ts:344
+Defined in: world/LocalGeoJsonProvider.ts:348
 
 ## Parameters
 

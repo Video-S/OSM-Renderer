@@ -106,6 +106,11 @@ export type WaterwayType =
   | 'canal'
   | 'drain'
   | 'ditch'
+  | 'brook'
+  | 'fairway'
+  | 'tidal_channel'
+  | 'fish_pass'
+  | 'wadi'
   | 'dock'
   | 'weir'
   | 'dam'
@@ -157,6 +162,15 @@ export type LanduseType =
   | 'aerodrome'
   | 'platform_area'
   | 'pedestrian_area'
+  | 'plaza'
+  | 'aeroway'
+  | 'port'
+  | 'depot'
+  | 'static_caravan'
+  | 'animal_keeping'
+  | 'aquaculture'
+  | 'winter_sports'
+  | 'greenhouse_horticulture'
   | 'power'
   | 'water_works'
   | 'leisure_Select'
@@ -349,7 +363,9 @@ export interface WaterBodyFeature {
   isBridge?: boolean;
   isTunnel?: boolean;
   layer?: number;
+  placementClassification?: InfrastructurePlacementClassification;
   intermittent?: boolean;
+  seasonal?: boolean;
   cartoLabel?: string;
   primaryTag?: string;
   osmTags?: RawGeoJsonProperties;
@@ -363,11 +379,13 @@ export interface LinearWaterwayFeature {
   points: [number, number][]; // polyline points in local meters [x, z]
   waterwayType: WaterwayType;
   width: number; // meters
+  widthSource?: 'explicit_width' | 'estimated_width' | 'default';
   isBridge: boolean;
   isTunnel: boolean;
   layer: number;
   placementClassification?: InfrastructurePlacementClassification;
   intermittent?: boolean;
+  seasonal?: boolean;
   cartoLabel?: string;
   primaryTag?: string;
   osmTags?: RawGeoJsonProperties;
@@ -380,6 +398,8 @@ export interface ParkFeature {
   name?: string;
   polygon: [number, number][][]; // outer ring + optional hole rings in local meters [x, z]
   subtype: string;
+  physicalSurface?: string;
+  surfaceRole?: 'physical_ground_cover' | 'functional_area' | 'paved_civic';
   has3DFoliage?: boolean;
   leafType?: 'broadleaved' | 'needleleaved' | 'mixed' | 'leafless';
   cartoLabel?: string;
@@ -395,6 +415,8 @@ export interface LanduseFeature {
   polygon: [number, number][][];
   landuseType: LanduseType;
   subtype?: string;
+  physicalSurface?: string;
+  surfaceRole?: 'physical_ground_cover' | 'functional_area' | 'paved_civic';
   cartoLabel?: string;
   primaryTag?: string;
   osmTags?: RawGeoJsonProperties;
@@ -654,8 +676,10 @@ export interface MapStyleTheme {
     historic: { wall: string; roof: string };
   };
   waterColor: string;
+  intermittentWaterColor?: string;
   parkColor: string;
   terrainColors?: Record<string, string>;
+  surfaceColors?: Record<string, string>;
   foliageColors?: {
     trunk: string;
     broadleaved: string;

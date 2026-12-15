@@ -6,7 +6,7 @@
 
 # Interface: LanduseFeature
 
-Defined in: types/MapFeature.ts:390
+Defined in: types/MapFeature.ts:410
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:390
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:398
+Defined in: types/MapFeature.ts:420
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:398
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:391
+Defined in: types/MapFeature.ts:411
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:391
 
 > **landuseType**: [`LanduseType`](../type-aliases/LanduseType.md)
 
-Defined in: types/MapFeature.ts:396
+Defined in: types/MapFeature.ts:416
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:396
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:394
+Defined in: types/MapFeature.ts:414
 
 ***
 
@@ -46,7 +46,15 @@ Defined in: types/MapFeature.ts:394
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:400
+Defined in: types/MapFeature.ts:422
+
+***
+
+### physicalSurface?
+
+> `optional` **physicalSurface?**: `string`
+
+Defined in: types/MapFeature.ts:418
 
 ***
 
@@ -54,7 +62,7 @@ Defined in: types/MapFeature.ts:400
 
 > **polygon**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:395
+Defined in: types/MapFeature.ts:415
 
 ***
 
@@ -62,7 +70,7 @@ Defined in: types/MapFeature.ts:395
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:399
+Defined in: types/MapFeature.ts:421
 
 ***
 
@@ -70,7 +78,7 @@ Defined in: types/MapFeature.ts:399
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:392
+Defined in: types/MapFeature.ts:412
 
 ***
 
@@ -78,7 +86,15 @@ Defined in: types/MapFeature.ts:392
 
 > `optional` **subtype?**: `string`
 
-Defined in: types/MapFeature.ts:397
+Defined in: types/MapFeature.ts:417
+
+***
+
+### surfaceRole?
+
+> `optional` **surfaceRole?**: `"physical_ground_cover"` \| `"functional_area"` \| `"paved_civic"`
+
+Defined in: types/MapFeature.ts:419
 
 ***
 
@@ -86,4 +102,4 @@ Defined in: types/MapFeature.ts:397
 
 > **type**: `"landuse"`
 
-Defined in: types/MapFeature.ts:393
+Defined in: types/MapFeature.ts:413

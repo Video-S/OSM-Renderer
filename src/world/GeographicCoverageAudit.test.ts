@@ -1,3 +1,4 @@
+import { compareMosaics } from '../../scripts/compare-local-building-cost';
 import { LocalGeoJsonProvider } from "./LocalGeoJsonProvider";
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -833,6 +834,11 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     assert.equal(report1.bakedLocalMosaic!.totalTiles, 1);
     assert.ok(report1.bakedLocalMosaic!.sampledFeatureInfosTotal > 0);
     assert.ok(report1.bakedLocalMosaic!.sampledFeaturesWithOsmTags > 0);
+    const comparison = compareMosaics(mosaicPath, mosaicPath);
+    assert.equal(comparison.matchedTiles, 1);
+    assert.equal(comparison.delta.decoded, 0);
+    assert.ok(comparison.candidate.decoded > 0);
+    assert.deepEqual(comparison.nonBuildingChanges, []);
     const volumesAudit = report1.bakedLocalMosaic!.buildingVolumes!;
     assert.equal(volumesAudit.reconciled,true);
     assert.ok(volumesAudit.fragments>0);

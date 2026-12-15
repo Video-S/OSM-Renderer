@@ -7073,6 +7073,9 @@ export function formatGeographicCoverageAuditMarkdown(
         `Decoded ${v.fragments} volume fragments. Source comparison ${v.reconciled ? 'ran for the full mosaic' : 'was unavailable or sampled'}.`,
         '', '| Metric | Count |', '|---|---:|');
       for (const [k,n] of Object.entries({...v.counts,...v.unique})) lines.push(`| ${k} | ${n} |`);
+      lines.push("", "#### Requested and emitted roofs by component", "", "| Transition | Components |", "|---|---:|");
+      for (const [k,n] of Object.entries(v.roofTransitions)) lines.push(`| ${k} | ${n} |`);
+      lines.push("", "Rejected ring identities including partial component rejections = " + v.rejectedRingIdentities + ". See JSON for source checks, group areas, conversion dispositions and inconsistent roof IDs.");
       lines.push('', 'Query counts include surrounding context. See JSON samples for source IDs and missing tile fragments.', '');
     }
     lines.push(`- **Scope caveat:** ${m.coverageNote}`);

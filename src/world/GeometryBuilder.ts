@@ -4726,7 +4726,7 @@ export class GeometryBuilder {
           materials[1] = tint(materials[1],wallColor);
           bucketKey += '|'+(roofColor||'')+'|'+(wallColor||'');
         }
-        const membership = [tags._partRelations,tags._outlineRelations].filter(Boolean).join(',').split(',').filter(Boolean);
+        const membership = [tags._partRelations,tags._outlineRelations,tags._outerWays,tags._levelRelations].filter(Boolean).join(',').split(',').filter(Boolean);
         const buildingInfo: InspectableFeatureInfo = {
           sourceFeatureIds: membership.length || bldg.parentId
             ? [...new Set([bldg.sourceFeatureId || bldg.id, bldg.parentId, ...membership].filter(Boolean))] : undefined,

@@ -44,7 +44,7 @@ export interface OverijsselStoreOpenOptions {
 }
 
 export interface OverijsselBBoxQuery {
-  auditBuildingSource?: (id:string,tags:Record<string,string>)=>void;
+  auditBuildingSource?: (id:string,tags:Record<string,string>,members?:StoredRelationMember[])=>void;
   minLon: number;
   minLat: number;
   maxLon: number;
@@ -657,7 +657,7 @@ export class OverijsselOsmStore {
     if (query.auditBuildingSource) {
       for (const e of elements) {
         if (e.type !== 'node' && (e.tags?.building || e.tags?.['building:part'] || e.tags?.type==='building')) {
-          query.auditBuildingSource(e.type+'/'+e.id,e.tags);
+          query.auditBuildingSource(e.type+'/'+e.id,e.tags,e.members);
         }
       }
     }
@@ -722,6 +722,10 @@ export function convertBuildingMembers(overpassPayload: {elements: any[]}) {
         const tags = obj.tags ??= {};
         const key = m.role === 'part' ? '_partRelations' : '_outlineRelations';
         tags[key] = [...new Set([...(tags[key]?.split(',') ?? []), 'relation/'+rel.id])].sort().join(',');
+        if(m.role==='outline'){
+          const levels=rel.members.filter((x:StoredRelationMember)=>x.type==='relation'&&/^level_-?\d+$/.test(x.role));
+          if(levels.length)tags._levelRelations=levels.map((x:StoredRelationMember)=>'relation/'+x.ref).sort().join(',');
+        }
         if (m.role === 'part') tags['building:part'] ??= tags.building ?? 'yes';
         else tags.building ??= rel.tags.building ?? 'yes';
       }
@@ -729,11 +733,17 @@ export function convertBuildingMembers(overpassPayload: {elements: any[]}) {
     const geojson: any = osmtogeojson(overpassPayload);
     // A separately tagged outer can be emitted twice. Suppress only its
     // duplicate building semantics when the assembled geometry survived.
-    const assembled = new Set(geojson.features.map((f:any)=>f.id));
+    const assembled = new Map<string,any>(geojson.features.filter((f:any)=>['Polygon','MultiPolygon'].includes(f.geometry?.type)).map((f:any)=>[f.id,f]));
+    const taggedParts = new Map(overpassPayload.elements.filter(e=>e.type==='way'&&e.tags?.['building:part']&&e.tags['building:part']!=='no').map(e=>[e.id,e.tags]));
     const outlines = new Set<string>();
     for (const r of relations) {
       if (r.tags?.type !== 'multipolygon' || !(r.tags.building || r.tags['building:part'])
           || !assembled.has('relation/'+r.id)) continue;
+      const outerMembers=r.members.filter((m:StoredRelationMember)=>m.type==='way'&&(!m.role||m.role==='outer'));
+      const props=assembled.get('relation/'+r.id).properties;
+      props._outerWays=outerMembers.map((m:StoredRelationMember)=>'way/'+m.ref).sort().join(',');
+      const tagged=outerMembers.filter((m:StoredRelationMember)=>taggedParts.has(m.ref));
+      if(tagged.length)props._outerPartTags=JSON.stringify(Object.fromEntries(tagged.map((m:StoredRelationMember)=>['way/'+m.ref,taggedParts.get(m.ref)])));
       for (const m of r.members ?? []) {
         if (m.type==='way' && (!m.role || m.role==='outer')) outlines.add('way/'+m.ref);
       }

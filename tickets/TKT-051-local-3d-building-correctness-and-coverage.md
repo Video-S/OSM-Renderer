@@ -5,7 +5,7 @@ type: feature
 status: in_progress
 priority: high
 created: 2026-12-14
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 # TKT-051 — Local 3D Building Correctness and Coverage
@@ -39,6 +39,8 @@ Resolve explicit and inferred groups on complete source polygons, expose mapped 
 - [x] Building-specific coverage diagnostics implemented.
 - [x] Automated tests pass without new regressions.
 - [x] Owner-side candidate bake and verification commands supplied.
+- [x] Owner inspected v1 and supplied the canonical nine-shard audit.
+- [ ] Verify v2 host recovery, provenance and matched decoded cost.
 - [ ] Owner empirical and visual acceptance completed.
 - [ ] Full Twente rebake completed and verified when explicitly authorized by the owner.
 

@@ -136,7 +136,16 @@ function area(poly: Point[][]) {
     0,
   );
 }
-export function resolveBuildings(all: B[]) {
+export type GroupReview = {
+  parent: string;
+  component: string;
+  partIds: string[];
+  elevated: number;
+  area: number;
+  uncovered: number | null;
+  retained: number;
+};
+export function resolveBuildings(all: B[], review?: (group: GroupReview) => void) {
   const parts = all.filter((b) => isPart(b.osmTags ?? {}));
   if (!parts.length) return all;
   const parents = all
@@ -181,18 +190,76 @@ export function resolveBuildings(all: B[]) {
       groups.set(b, group);
     }
   }
-  for (const [b, parts] of groups) {
-    try {
-      if (
-        pc.difference(b.footprint, ...parts.map((p) => p.footprint)).reduce((a, r) => a + area(r), 0) >
-        0.05
-      )
-        for (const p of parts) p.incomplete = true;
-    } catch {
-      for (const p of parts) p.incomplete = true;
+  const remnants: B[] = [];
+  for (const [b, members] of groups) {
+    const total = area(b.footprint);
+    let uncovered: number | null = null;
+    let retained = 0;
+    for (const p of members) {
+      for (const key of ['_outerWays', '_outerPartTags', '_levelRelations']) {
+        const value = b.osmTags?.[key];
+        if (!value) continue;
+        const own = p.osmTags?.[key];
+        if (key === '_outerPartTags' && own) {
+          p.osmTags = { ...p.osmTags, _parentOuterPartTags: value };
+          continue;
+        }
+        const merged = own ? [...new Set([own, value].join(',').split(','))].sort().join(',') : value;
+        p.osmTags = { ...p.osmTags, [key]: merged };
+      }
     }
+    try {
+      const remaining = pc.difference(b.footprint, ...members.map((p) => p.footprint));
+      uncovered = remaining.reduce((a, r) => a + area(r), 0);
+      // A lone elevated accessory is weak evidence for deleting a mapped
+      // multi-storey host. Keep only the host outside the accessory footprint.
+      const accessory = members[0];
+      // Match the provider's outer-ring threshold. Tiny disconnected
+      // overlay slivers cannot invalidate an otherwise intact host.
+      const viable = remaining.filter((poly) => area(poly) >= 0.05);
+      if (
+        members.length === 1 &&
+        accessory.association === 'contained' &&
+        accessory.minHeight > 0 &&
+        (b.levels ?? 0) > 1 &&
+        !b.isRoofOnly &&
+        b.roofPlan?.shape === 'flat' &&
+        !b.osmTags?._outlineRelations &&
+        viable.length === 1 &&
+        area(viable[0]) >= total * 0.9
+      ) {
+        const footprint = viable[0];
+        // An overlapping orphan or another group makes the gap ambiguous.
+        const conflict = parts.some(
+          (p) => p !== accessory && pc.intersection(footprint, p.footprint).some((r) => area(r) > 0.05),
+        );
+        if (!conflict) {
+          retained = area(footprint);
+          remnants.push({
+            ...b,
+            footprint,
+            id: b.id + '-remainder',
+            osmTags: { ...b.osmTags, '_3d:remainder': true },
+          });
+        }
+      }
+    } catch {
+      /* No inferred solid on a failed overlay. */
+    }
+    if (uncovered === null || uncovered > 0.05) for (const p of members) p.incomplete = true;
+    review?.({
+      parent: b.sourceFeatureId ?? b.id,
+      component: b.id,
+      partIds: members.map((p) => p.id),
+      elevated: members.filter(
+        (p) => p.minHeight > 0 || p.isRoofOnly || p.osmTags?.location === 'overhead',
+      ).length,
+      area: total,
+      uncovered,
+      retained,
+    });
   }
-  return all.filter((b) => !groups.has(b));
+  return all.filter((b) => !groups.has(b)).concat(remnants);
 }
 const palette: Record<string, string> = {
   brick: '#a26149',

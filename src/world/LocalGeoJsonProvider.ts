@@ -894,6 +894,8 @@ export function clipPolygonRingsToBox(
 export interface GeoJsonParseOptions {
   coordinateTransformer?: CoordinateTransformer;
   disableRegionClipping?: boolean;
+  onBuildingGroup?: Parameters<typeof resolveBuildings>[1];
+  onRejectedBuildingRing?: (id:string,ring:[number,number][])=>void;
 }
 
 export interface LocalGeoJsonProviderOptions {
@@ -1725,6 +1727,7 @@ export class LocalGeoJsonProvider implements MapDataProvider {
             continue;
           }
           if (hasPolygonRingSelfIntersection(outer)) {
+            parseOptions?.onRejectedBuildingRing?.(id,outer);
             lastRejectionReason = 'invalid_self_intersecting_building_polygon';
             continue;
           }
@@ -2301,7 +2304,7 @@ export class LocalGeoJsonProvider implements MapDataProvider {
       }
     };
 
-    buildings = resolveBuildings(buildings);
+    buildings = resolveBuildings(buildings,parseOptions?.onBuildingGroup);
     if (shouldClipToRegion) {
       buildings = buildings.flatMap(b => {
         const {polygons, wasClipped} = clipPolygonRingsToBox(b.footprint,-clipExtent,-clipExtent,clipExtent,clipExtent);

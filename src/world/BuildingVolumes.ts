@@ -211,35 +211,50 @@ export function resolveBuildings(all: B[], review?: (group: GroupReview) => void
     try {
       const remaining = pc.difference(b.footprint, ...members.map((p) => p.footprint));
       uncovered = remaining.reduce((a, r) => a + area(r), 0);
-      // A lone elevated accessory is weak evidence for deleting a mapped
-      // multi-storey host. Keep only the host outside the accessory footprint.
-      const accessory = members[0];
-      // Match the provider's outer-ring threshold. Tiny disconnected
-      // overlay slivers cannot invalidate an otherwise intact host.
-      const viable = remaining.filter((poly) => area(poly) >= 0.05);
-      if (
-        members.length === 1 &&
-        accessory.association === 'contained' &&
-        accessory.minHeight > 0 &&
-        (b.levels ?? 0) > 1 &&
+      // Parts describe mapped volumes, but their presence alone is not proof
+      // that the outline is fully decomposed. Retain the uncovered portion of
+      // a mapped solid outline as inferred geometry. Subtract every part in
+      // plan view, including elevated and roof-only parts, so we never invent
+      // solid mass underneath an explicitly open/elevated structure.
+      const tags = b.osmTags ?? {};
+      const solidOutline =
+        Boolean(tags.building) &&
+        !exclusion(tags) &&
         !b.isRoofOnly &&
-        b.roofPlan?.shape === 'flat' &&
-        !b.osmTags?._outlineRelations &&
-        viable.length === 1 &&
-        area(viable[0]) >= total * 0.9
-      ) {
-        const footprint = viable[0];
-        // An overlapping orphan or another group makes the gap ambiguous.
-        const conflict = parts.some(
-          (p) => p !== accessory && pc.intersection(footprint, p.footprint).some((r) => area(r) > 0.05),
+        !['roof', 'carport', 'canopy', 'grandstand', 'shelter'].includes(b.buildingType) &&
+        tags.location !== 'overhead' &&
+        !tags._levelRelations;
+      if (solidOutline) {
+        const viable = remaining.filter((poly) => area(poly) >= 0.05);
+        // Polygon-clipping outputs ordered rings; use the first outer vertex
+        // to give split remainders stable component identities before clipping.
+        viable.sort((a, d) => a[0][0][0] - d[0][0][0] || a[0][0][1] - d[0][0][1]);
+        const host = parents.find((o) => o.b === b)!;
+        const otherOutlines = parents.filter(
+          (o) =>
+            o.b !== b &&
+            o.b.sourceFeatureId !== b.sourceFeatureId &&
+            o.x < host.X && o.X > host.x && o.z < host.Z && o.Z > host.z,
         );
-        if (!conflict) {
-          retained = area(footprint);
+        const otherParts = parts.filter((p) => !members.includes(p));
+        for (let i = 0; i < viable.length; i++) {
+          const footprint = viable[i];
+          // Ambiguous associations must not cause inferred overlapping solids.
+          const conflict = [...otherParts, ...otherOutlines.map((o) => o.b)].some((p) =>
+            pc.intersection(footprint, p.footprint).some((r) => area(r) > 0.05),
+          );
+          if (conflict) continue;
+          retained += area(footprint);
           remnants.push({
             ...b,
             footprint,
-            id: b.id + '-remainder',
-            osmTags: { ...b.osmTags, '_3d:remainder': true },
+            // Difference rings contain new vertices; original per-vertex
+            // node identities cannot be reused for entrance associations.
+            outerRingOsmNodeIds: undefined,
+            fullFootprint: undefined,
+            id: b.id + '-remainder' + (i ? '-' + i : ''),
+            incomplete: true,
+            osmTags: { ...tags, '_3d:remainder': true },
           });
         }
       }

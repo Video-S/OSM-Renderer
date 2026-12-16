@@ -92,3 +92,13 @@ Prior to TKT-053, inspection of the Overijssel audit (`overijssel-261114-8ae2819
 - Guiding product principle: [`docs/plans/colony-sim-design-discussion.md`](../docs/plans/colony-sim-design-discussion.md) (Section 18)
 - Prior Local 3D reports: [`docs/reports/tkt051-local-3d-building-correctness-and-coverage.md`](../docs/reports/tkt051-local-3d-building-correctness-and-coverage.md), [`docs/reports/tkt052-local-3d-land-and-water-coverage.md`](../docs/reports/tkt052-local-3d-land-and-water-coverage.md)
 - Geographic coverage audit baseline: [`docs/reports/tkt047-geographic-coverage-audit.md`](../docs/reports/tkt047-geographic-coverage-audit.md)
+
+### Owner QA follow-up (2026-12-16)
+
+- [x] Initial canonical 144-tile audit and matched comparison supplied; owner accepted overall visual quality and perceived performance, with a specific missing Enschede Centraal exterior defect.
+- [x] Read-only mesh comparison established matching building mesh data across TKT-052/TKT-053 in the two inspected tiles; the prior parent suppression rule left 1,744.68 m² uncovered at `way/371743831`.
+- [x] Owner-authorized generalized incomplete-outline fallback and regression test changes implemented; see the report and ADR-0021 qualification.
+- [ ] Execute updated targeted tests, full regression suite, lint/build/docs:api; no execution claimed for the follow-up.
+- [ ] Fresh bounded bake and owner visual verification, then matched candidate rebake/audit/cost comparison. Preserve initial candidate; expected building changes must be explained by inferred remainder policy. Outstanding physical-object accounting issues remain open.
+
+TKT-053 stays `in_progress`.

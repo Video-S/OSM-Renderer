@@ -148,13 +148,13 @@ export type GroupReview = {
 export function resolveBuildings(all: B[], review?: (group: GroupReview) => void) {
   const parts = all.filter((b) => isPart(b.osmTags ?? {}));
   if (!parts.length) return all;
-  const parents = all
-    .filter((b) => !isPart(b.osmTags ?? {}))
-    .map((b) => {
-      const xs = b.footprint[0].map((p) => p[0]),
-        zs = b.footprint[0].map((p) => p[1]);
-      return { b, x: Math.min(...xs), z: Math.min(...zs), X: Math.max(...xs), Z: Math.max(...zs) };
-    });
+  const bounds = (b: B) => {
+    const xs = b.footprint[0].map((p) => p[0]),
+      zs = b.footprint[0].map((p) => p[1]);
+    return { b, x: Math.min(...xs), z: Math.min(...zs), X: Math.max(...xs), Z: Math.max(...zs) };
+  };
+  const parents = all.filter((b) => !isPart(b.osmTags ?? {})).map(bounds);
+  const partBounds = parts.map(bounds);
   const groups = new Map<B, B[]>();
   for (const p of parts) {
     delete p.parentId;
@@ -225,25 +225,25 @@ export function resolveBuildings(all: B[], review?: (group: GroupReview) => void
         tags.location !== 'overhead' &&
         !tags._levelRelations;
       if (solidOutline) {
-        const viable = remaining.filter((poly) => area(poly) >= 0.05);
+        const host = parents.find((o) => o.b === b)!;
+        const overlapsHost = (o: ReturnType<typeof bounds>) =>
+          o.x < host.X && o.X > host.x && o.z < host.Z && o.Z > host.z;
+        const otherOutlines = parents.filter(
+          (o) => o.b !== b && o.b.sourceFeatureId !== b.sourceFeatureId && overlapsHost(o),
+        );
+        const otherParts = partBounds.filter((o) => !members.includes(o.b) && overlapsHost(o));
+        // A mapped neighbouring structure wins only where its footprint
+        // overlaps the inferred remainder. Do not lose a whole building
+        // because a canopy or unassociated part intersects a small edge.
+        const blockers = [...otherOutlines, ...otherParts].map((o) => o.b.footprint);
+        const available =
+          remaining.length && blockers.length ? pc.difference(remaining, ...blockers) : remaining;
+        const viable = available.filter((poly) => area(poly) >= 0.05);
         // Polygon-clipping outputs ordered rings; use the first outer vertex
         // to give split remainders stable component identities before clipping.
         viable.sort((a, d) => a[0][0][0] - d[0][0][0] || a[0][0][1] - d[0][0][1]);
-        const host = parents.find((o) => o.b === b)!;
-        const otherOutlines = parents.filter(
-          (o) =>
-            o.b !== b &&
-            o.b.sourceFeatureId !== b.sourceFeatureId &&
-            o.x < host.X && o.X > host.x && o.z < host.Z && o.Z > host.z,
-        );
-        const otherParts = parts.filter((p) => !members.includes(p));
         for (let i = 0; i < viable.length; i++) {
           const footprint = viable[i];
-          // Ambiguous associations must not cause inferred overlapping solids.
-          const conflict = [...otherParts, ...otherOutlines.map((o) => o.b)].some((p) =>
-            pc.intersection(footprint, p.footprint).some((r) => area(r) > 0.05),
-          );
-          if (conflict) continue;
           retained += area(footprint);
           remnants.push({
             ...b,

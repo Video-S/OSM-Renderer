@@ -66,14 +66,20 @@ test('Sub-threshold islands from a diagonal accessory do not discard the large r
   assert.equal(computeRingArea2D(result[1].footprint[0]), 399.5);
   assert.equal(resolveBuildings([{ ...host(), levels: undefined }, accessory()]).length, 2);
 });
-test('Incomplete explicit groups and ordinary parts retain a remainder, but ambiguous overlap does not', () => {
+test('Incomplete groups retain their non-overlapping remainder, including explicit groups', () => {
   const b = host(),
     p = accessory();
   assert.equal(resolveBuildings([b, { ...p, minHeight: 0 }]).length, 2);
   assert.equal(resolveBuildings([b, { ...p, footprint: [box(10, 10, 9)] }]).length, 2);
+  const clipped = resolveBuildings([
+    b,
+    p,
+    { ...accessory(), id: 'other', sourceFeatureId: 'way/3', footprint: [box(-1, 1, 3)] },
+  ]);
+  assert.equal(clipped.length, 3);
   assert.equal(
-    resolveBuildings([b, p, { ...accessory(), id: 'other', footprint: [box(-1, 1, 3)] }]).length,
-    2,
+    clipped[2].footprint.reduce((n, r, i) => n + (i ? -1 : 1) * computeRingArea2D(r), 0),
+    381,
   );
   b.osmTags._outlineRelations = 'relation/8';
   p.osmTags._partRelations = 'relation/8';
@@ -122,6 +128,38 @@ test('Station-like partial roof and tower retain the remaining mapped exterior',
   assert.equal(remainder.outerRingOsmNodeIds, undefined);
   assert.equal(groups[0].uncovered, 320);
   assert.equal(groups[0].retained, 320);
+});
+
+
+test('A 0.116 m² neighbouring canopy overlap clips only that area, not the entire remainder', () => {
+  const b = host();
+  const part = accessory();
+  const canopy: B = {
+    ...host(),
+    id: 'way/3-0',
+    sourceFeatureId: 'way/3',
+    buildingType: 'roof',
+    isRoofOnly: true,
+    height: 4,
+    minHeight: 0,
+    osmTags: { building: 'roof', layer: '1' },
+    footprint: [[[-1, 7], [0.058, 7], [0.058, 9], [-1, 9], [-1, 7]]],
+  };
+  const groups: Parameters<NonNullable<Parameters<typeof resolveBuildings>[1]>>[0][] = [];
+  const result = resolveBuildings([b, part, canopy], (g) => groups.push(g));
+  assert.equal(result.length, 3);
+  assert.ok(result.includes(canopy));
+  assert.ok(result.includes(part));
+  const remainder = result.find((p) => p.osmTags?.['_3d:remainder'])!;
+  assert.ok(remainder);
+  assert.equal(remainder.sourceFeatureId, b.sourceFeatureId);
+  const retainedArea = remainder.footprint.reduce(
+    (n, ring, i) => n + (i ? -1 : 1) * computeRingArea2D(ring),
+    0,
+  );
+  assert.ok(Math.abs(retainedArea - 386.884) < 1e-8);
+  assert.ok(Math.abs(groups[0].retained - retainedArea) < 1e-8);
+  assert.equal(groups[0].uncovered, 387);
 });
 
 test('Complete groups need no remainder; open outlines and level collections are not infilled', () => {

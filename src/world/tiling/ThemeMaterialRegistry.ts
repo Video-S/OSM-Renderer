@@ -19,8 +19,28 @@ interface RegisteredMaterialEntry {
   applyTheme: (theme: MapStyleTheme) => void;
 }
 
-const KNOWN_BARRIER_KEYS = ['hedge', 'wall', 'city_wall', 'fence', 'cliff'] as const;
-const KNOWN_FURNITURE_STYLES = ['wood', 'metal', 'lamp', 'stone'] as const;
+const KNOWN_BARRIER_KEYS = [
+  'hedge',
+  'wall',
+  'city_wall',
+  'retaining_wall',
+  'fence',
+  'wood_fence',
+  'guard_rail',
+  'kerb',
+  'ditch',
+  'cliff',
+] as const;
+const KNOWN_FURNITURE_STYLES = [
+  'wood',
+  'metal',
+  'lamp',
+  'stone',
+  'transit',
+  'signal',
+  'marking',
+  'entrance',
+] as const;
 
 export class ThemeMaterialRegistry {
   private entries = new Map<string, RegisteredMaterialEntry>();
@@ -473,10 +493,11 @@ export class ThemeMaterialRegistry {
       const resolveColor = (t: MapStyleTheme) =>
         (t.barrierColors as Record<string, string> | undefined)?.[bKey] ||
         (bKey === 'hedge' ? '#15803d' : '#64748b');
+      const isMetallicBarrier = bKey === 'guard_rail' || bKey === 'fence';
       const mat = new THREE.MeshStandardMaterial({
         color: resolveColor(theme),
-        roughness: bKey === 'hedge' ? 0.85 : 0.7,
-        metalness: 0.1,
+        roughness: bKey === 'hedge' ? 0.85 : isMetallicBarrier ? 0.5 : 0.78,
+        metalness: isMetallicBarrier ? 0.45 : 0.08,
         side: THREE.DoubleSide,
       });
       return {
@@ -545,19 +566,43 @@ export class ThemeMaterialRegistry {
     if (slotKey.startsWith('furniture:')) {
       const styleGroup = slotKey.slice('furniture:'.length);
       const resolveColor = (t: MapStyleTheme) => {
-        if (styleGroup === 'wood') return t.id === 'blueprint' ? '#48cae4' : '#b45309';
-        if (styleGroup === 'metal') return t.id === 'daylight' ? '#475569' : '#94a3b8';
-        if (styleGroup === 'lamp') return t.id === 'daylight' ? '#334155' : '#fde047';
-        return t.id === 'daylight' ? '#94a3b8' : '#38bdf8';
+        if (styleGroup === 'wood') {
+          if (t.id === 'blueprint') return '#48cae4';
+          return t.foliageColors?.trunk ?? '#b45309';
+        }
+        if (styleGroup === 'metal') return t.id === 'daylight' ? '#475569' : '#8b95a1';
+        if (styleGroup === 'lamp') return t.id === 'daylight' ? '#334155' : t.id.startsWith('natural_') ? '#5a636a' : '#fde047';
+        if (styleGroup === 'transit') return t.id === 'blueprint' ? '#90e0ef' : t.id.startsWith('natural_') ? '#2f658d' : '#0284c7';
+        if (styleGroup === 'signal') return t.id === 'blueprint' ? '#caf0f8' : t.id.startsWith('natural_') ? '#475259' : '#334155';
+        if (styleGroup === 'marking') return t.id === 'blueprint' ? '#caf0f8' : '#e2e8f0';
+        if (styleGroup === 'entrance') return t.id === 'blueprint' ? '#48cae4' : t.id.startsWith('natural_') ? '#5c4b3c' : '#78350f';
+        return t.id === 'daylight' ? '#94a3b8' : t.id.startsWith('natural_') ? '#8d8b85' : '#38bdf8';
       };
       const roughness =
-        styleGroup === 'wood' ? 0.75 : styleGroup === 'metal' ? 0.4 : styleGroup === 'lamp' ? 0.3 : 0.5;
+        styleGroup === 'wood' || styleGroup === 'entrance'
+          ? 0.75
+          : styleGroup === 'marking'
+            ? 0.85
+            : styleGroup === 'metal' || styleGroup === 'transit' || styleGroup === 'signal'
+              ? 0.42
+              : styleGroup === 'lamp'
+                ? 0.35
+                : 0.55;
       const metalness =
-        styleGroup === 'wood' ? 0.15 : styleGroup === 'metal' ? 0.7 : styleGroup === 'lamp' ? 0.6 : 0.25;
+        styleGroup === 'wood' || styleGroup === 'entrance' || styleGroup === 'marking'
+          ? 0.08
+          : styleGroup === 'metal' || styleGroup === 'transit' || styleGroup === 'signal'
+            ? 0.62
+            : styleGroup === 'lamp'
+              ? 0.55
+              : 0.2;
       const mat = new THREE.MeshStandardMaterial({
         color: resolveColor(theme),
         roughness,
         metalness,
+        polygonOffset: styleGroup === 'marking',
+        polygonOffsetFactor: styleGroup === 'marking' ? -2 : 0,
+        polygonOffsetUnits: styleGroup === 'marking' ? -2 : 0,
       });
       return {
         slotKey,

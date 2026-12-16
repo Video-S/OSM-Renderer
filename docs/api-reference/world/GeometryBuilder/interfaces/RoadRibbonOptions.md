@@ -6,7 +6,7 @@
 
 # Interface: RoadRibbonOptions
 
-Defined in: world/GeometryBuilder.ts:296
+Defined in: world/GeometryBuilder.ts:314
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/GeometryBuilder.ts:296
 
 > `optional` **capSegments?**: `number`
 
-Defined in: world/GeometryBuilder.ts:300
+Defined in: world/GeometryBuilder.ts:318
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/GeometryBuilder.ts:300
 
 > `optional` **endPortal?**: `object`
 
-Defined in: world/GeometryBuilder.ts:302
+Defined in: world/GeometryBuilder.ts:320
 
 #### left
 
@@ -38,7 +38,7 @@ Defined in: world/GeometryBuilder.ts:302
 
 > `optional` **hasEndCap?**: `boolean`
 
-Defined in: world/GeometryBuilder.ts:299
+Defined in: world/GeometryBuilder.ts:317
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: world/GeometryBuilder.ts:299
 
 > `optional` **hasStartCap?**: `boolean`
 
-Defined in: world/GeometryBuilder.ts:298
+Defined in: world/GeometryBuilder.ts:316
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: world/GeometryBuilder.ts:298
 
 > `optional` **roundCaps?**: `boolean`
 
-Defined in: world/GeometryBuilder.ts:297
+Defined in: world/GeometryBuilder.ts:315
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: world/GeometryBuilder.ts:297
 
 > `optional` **startPortal?**: `object`
 
-Defined in: world/GeometryBuilder.ts:301
+Defined in: world/GeometryBuilder.ts:319
 
 #### left
 

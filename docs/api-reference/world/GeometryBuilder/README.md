@@ -16,6 +16,8 @@
 - [CategorizedRoadOverlapDefect](interfaces/CategorizedRoadOverlapDefect.md)
 - [FaceFeatureRange](interfaces/FaceFeatureRange.md)
 - [GeometryBuilderOptions](interfaces/GeometryBuilderOptions.md)
+- [PhysicalObjectResolutionDiagnostics](interfaces/PhysicalObjectResolutionDiagnostics.md)
+- [PhysicalObjectResolutionResult](interfaces/PhysicalObjectResolutionResult.md)
 - [RoadRibbonOptions](interfaces/RoadRibbonOptions.md)
 - [SceneBuildStageTimingsMs](interfaces/SceneBuildStageTimingsMs.md)
 - [SurfaceCoverageDefect](interfaces/SurfaceCoverageDefect.md)
@@ -57,6 +59,7 @@
 - [mergeBuildingItemsByMaterial](functions/mergeBuildingItemsByMaterial.md)
 - [resolveBarrierStructuralContexts](functions/resolveBarrierStructuralContexts.md)
 - [resolveInspectedFeature](functions/resolveInspectedFeature.md)
+- [resolvePhysicalObjectContexts](functions/resolvePhysicalObjectContexts.md)
 - [sanitizeOsmTags](functions/sanitizeOsmTags.md)
 - [validateSurfaceFirstRoadGeometry](functions/validateSurfaceFirstRoadGeometry.md)
 

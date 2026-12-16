@@ -126,6 +126,8 @@ Geofabrik PBF (overijssel-261114.osm.pbf, 114,506,422 B, SHA-256 8ae281964831675
 ---
 
 > Update, 2026-12-15. The owner accepted [TKT-051](./tkt051-local-3d-building-correctness-and-coverage.md) for Local 3D. The matrix preserves the historical baked baseline and records the revised live path. The full Twente rebake and empirical verification remain deferred. The parking row reflects accepted TKT-050 coverage.
+>
+> Update, 2026-12-16. The owner formally closed [TKT-052](./tkt052-local-3d-land-and-water-coverage.md) on the canonical 9-shard candidate (`39,646` land/water features [`+2,458`], `2,372` shrubbery IDs, `1,352` explicit surface override IDs, `133` intermittent water IDs, `0` unexplained losses in the existing audit, `15,600` fewer unsupported elements in the province-wide catalogue simulation, `0` triangle changes in buildings/roads/railways/barriers; qualified to the 9-shard region, post-GeoJSON scope, qualitative performance acceptance, and deferred full-region asset preparation).
 
 ## 4. Empirical Geographic Coverage Matrix (Overijssel Source + Twente Baseline Packs)
 
@@ -217,8 +219,8 @@ All 10 World Builder geographic information domains are preserved verbatim in th
 | **F-05** | `low` | `deliberate_policy` | `437,830 / 454,892` Twente buildings `< 400 m²` (`<= 6 m/px`) | **Preserved unchanged in `TKT-048`** |
 | **F-06** | `medium` | `pipeline_gap` | `537` `building:part` ways + `42` `type=building` relations | Local 3D implementation accepted in TKT-051, full Twente asset verification deferred |
 | **F-07** | `medium` | `builder_defect` | `2` non-physical building ways in Overijssel | Local 3D implementation accepted in TKT-051, full Twente asset verification deferred |
-| **F-08** | `high` | `pipeline_gap` | `1,833` entrances, `22,344` point barriers, `2,012` turn restrictions, `23,613` access tags | Deferred (World Builder semantic layer) |
-| **F-09** | `medium` | `pipeline_gap` | `654,320 / 735,126` unsupported elements collapsed as `untagged` | Deferred (future ticket) |
+| **F-08** | `high` | `pipeline_gap` | `1,833` entrances, `22,344` point barriers, `2,012` turn restrictions, `23,613` access tags | **Local 3D physical representation in progress (`TKT-053`):** point/closed/polygonal barriers, entrances/doors, transit stops, traffic signals/crossings, and street furniture implemented in sandbox (canonical 9-shard Overijssel bake & visual QA pending); `type=restriction` relations, `access=*` routing permissions, and standalone `addr:housenumber` remain deferred to the independent World Builder semantic layer |
+| **F-09** | `medium` | `pipeline_gap` | `654,320 / 735,126` unsupported elements collapsed as `untagged` | **Partially addressed (`TKT-052` closed; `TKT-053` in progress):** `TKT-052` reduced province-wide unsupported elements by `15,600`; `TKT-053` classifies `entrance`, `door`, `traffic_sign`, `traffic_calming`, `public_transport`, `emergency=fire_hydrant`, and physical point barriers/furniture (canonical province-wide re-audit pending owner run); remaining unmapped domains remain deferred |
 | **F-10** | `medium` | `source_data_deficiency` | `0` unindexed ways, `1` unindexed relation, `1,016` unresolved border members | Deferred (World Builder ingestion policy) |
 | **F-11** | `high` | `topology_boundary_limitation` | `218` shard interfaces / `99` junctions (`TKT-032`/`TKT-034`); western/northern Overijssel unbaked | Open under `TKT-032` / `TKT-034` |
 

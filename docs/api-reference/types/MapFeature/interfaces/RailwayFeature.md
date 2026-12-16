@@ -6,7 +6,7 @@
 
 # Interface: RailwayFeature
 
-Defined in: types/MapFeature.ts:335
+Defined in: types/MapFeature.ts:388
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:335
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:351
+Defined in: types/MapFeature.ts:405
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:351
 
 > `optional` **electrified?**: `boolean`
 
-Defined in: types/MapFeature.ts:350
+Defined in: types/MapFeature.ts:404
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:350
 
 > `optional` **gauge?**: `number`
 
-Defined in: types/MapFeature.ts:349
+Defined in: types/MapFeature.ts:403
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:349
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:336
+Defined in: types/MapFeature.ts:389
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:336
 
 > **isBridge**: `boolean`
 
-Defined in: types/MapFeature.ts:345
+Defined in: types/MapFeature.ts:399
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:345
 
 > **isTunnel**: `boolean`
 
-Defined in: types/MapFeature.ts:346
+Defined in: types/MapFeature.ts:400
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:346
 
 > **layer**: `number`
 
-Defined in: types/MapFeature.ts:347
+Defined in: types/MapFeature.ts:401
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:347
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:340
+Defined in: types/MapFeature.ts:393
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:340
 
 > `optional` **nodeIds?**: (`string` \| `number`)[]
 
-Defined in: types/MapFeature.ts:342
+Defined in: types/MapFeature.ts:395
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:342
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:353
+Defined in: types/MapFeature.ts:407
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: types/MapFeature.ts:353
 
 > `optional` **placementClassification?**: [`InfrastructurePlacementClassification`](InfrastructurePlacementClassification.md)
 
-Defined in: types/MapFeature.ts:348
+Defined in: types/MapFeature.ts:402
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: types/MapFeature.ts:348
 
 > **points**: \[`number`, `number`\][]
 
-Defined in: types/MapFeature.ts:341
+Defined in: types/MapFeature.ts:394
 
 ***
 
@@ -110,7 +110,7 @@ Defined in: types/MapFeature.ts:341
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:352
+Defined in: types/MapFeature.ts:406
 
 ***
 
@@ -118,7 +118,15 @@ Defined in: types/MapFeature.ts:352
 
 > **railwayType**: [`RailwayType`](../type-aliases/RailwayType.md)
 
-Defined in: types/MapFeature.ts:343
+Defined in: types/MapFeature.ts:397
+
+***
+
+### rawOsmNodeIds?
+
+> `optional` **rawOsmNodeIds?**: `string`[]
+
+Defined in: types/MapFeature.ts:396
 
 ***
 
@@ -126,7 +134,7 @@ Defined in: types/MapFeature.ts:343
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:337
+Defined in: types/MapFeature.ts:390
 
 ***
 
@@ -134,7 +142,7 @@ Defined in: types/MapFeature.ts:337
 
 > `optional` **sourceFeatureIds?**: `string`[]
 
-Defined in: types/MapFeature.ts:338
+Defined in: types/MapFeature.ts:391
 
 ***
 
@@ -142,7 +150,7 @@ Defined in: types/MapFeature.ts:338
 
 > **type**: `"railway"`
 
-Defined in: types/MapFeature.ts:339
+Defined in: types/MapFeature.ts:392
 
 ***
 
@@ -150,4 +158,4 @@ Defined in: types/MapFeature.ts:339
 
 > **width**: `number`
 
-Defined in: types/MapFeature.ts:344
+Defined in: types/MapFeature.ts:398

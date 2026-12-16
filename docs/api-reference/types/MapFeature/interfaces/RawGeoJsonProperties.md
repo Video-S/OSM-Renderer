@@ -6,7 +6,7 @@
 
 # Interface: RawGeoJsonProperties
 
-Defined in: types/MapFeature.ts:227
+Defined in: types/MapFeature.ts:276
 
 ## Indexable
 
@@ -18,7 +18,7 @@ Defined in: types/MapFeature.ts:227
 
 > `optional` **\_nodeIds?**: (`string` \| `number`)[]
 
-Defined in: types/MapFeature.ts:251
+Defined in: types/MapFeature.ts:300
 
 ***
 
@@ -26,7 +26,15 @@ Defined in: types/MapFeature.ts:251
 
 > `optional` **\_nodeIdsByPart?**: (`string` \| `number`)[][]
 
-Defined in: types/MapFeature.ts:252
+Defined in: types/MapFeature.ts:301
+
+***
+
+### \_ringNodeIds?
+
+> `optional` **\_ringNodeIds?**: (`string` \| `number`)[]
+
+Defined in: types/MapFeature.ts:302
 
 ***
 
@@ -34,7 +42,7 @@ Defined in: types/MapFeature.ts:252
 
 > `optional` **amenity?**: `string`
 
-Defined in: types/MapFeature.ts:243
+Defined in: types/MapFeature.ts:292
 
 ***
 
@@ -42,7 +50,7 @@ Defined in: types/MapFeature.ts:243
 
 > `optional` **bridge?**: `string` \| `boolean`
 
-Defined in: types/MapFeature.ts:241
+Defined in: types/MapFeature.ts:290
 
 ***
 
@@ -50,7 +58,7 @@ Defined in: types/MapFeature.ts:241
 
 > `optional` **building?**: `string` \| `boolean`
 
-Defined in: types/MapFeature.ts:230
+Defined in: types/MapFeature.ts:279
 
 ***
 
@@ -58,7 +66,7 @@ Defined in: types/MapFeature.ts:230
 
 > `optional` **building:levels?**: `string` \| `number`
 
-Defined in: types/MapFeature.ts:231
+Defined in: types/MapFeature.ts:280
 
 ***
 
@@ -66,7 +74,7 @@ Defined in: types/MapFeature.ts:231
 
 > `optional` **electrified?**: `string` \| `boolean`
 
-Defined in: types/MapFeature.ts:247
+Defined in: types/MapFeature.ts:296
 
 ***
 
@@ -74,7 +82,7 @@ Defined in: types/MapFeature.ts:247
 
 > `optional` **gauge?**: `string` \| `number`
 
-Defined in: types/MapFeature.ts:246
+Defined in: types/MapFeature.ts:295
 
 ***
 
@@ -82,7 +90,7 @@ Defined in: types/MapFeature.ts:246
 
 > `optional` **height?**: `string` \| `number`
 
-Defined in: types/MapFeature.ts:232
+Defined in: types/MapFeature.ts:281
 
 ***
 
@@ -90,7 +98,7 @@ Defined in: types/MapFeature.ts:232
 
 > `optional` **highway?**: `string`
 
-Defined in: types/MapFeature.ts:234
+Defined in: types/MapFeature.ts:283
 
 ***
 
@@ -98,7 +106,7 @@ Defined in: types/MapFeature.ts:234
 
 > `optional` **id?**: `string` \| `number`
 
-Defined in: types/MapFeature.ts:228
+Defined in: types/MapFeature.ts:277
 
 ***
 
@@ -106,7 +114,7 @@ Defined in: types/MapFeature.ts:228
 
 > `optional` **landuse?**: `string`
 
-Defined in: types/MapFeature.ts:240
+Defined in: types/MapFeature.ts:289
 
 ***
 
@@ -114,7 +122,7 @@ Defined in: types/MapFeature.ts:240
 
 > `optional` **layer?**: `string` \| `number`
 
-Defined in: types/MapFeature.ts:244
+Defined in: types/MapFeature.ts:293
 
 ***
 
@@ -122,7 +130,7 @@ Defined in: types/MapFeature.ts:244
 
 > `optional` **leisure?**: `string`
 
-Defined in: types/MapFeature.ts:239
+Defined in: types/MapFeature.ts:288
 
 ***
 
@@ -130,7 +138,7 @@ Defined in: types/MapFeature.ts:239
 
 > `optional` **min\_height?**: `string` \| `number`
 
-Defined in: types/MapFeature.ts:233
+Defined in: types/MapFeature.ts:282
 
 ***
 
@@ -138,7 +146,7 @@ Defined in: types/MapFeature.ts:233
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:229
+Defined in: types/MapFeature.ts:278
 
 ***
 
@@ -146,7 +154,7 @@ Defined in: types/MapFeature.ts:229
 
 > `optional` **natural?**: `string`
 
-Defined in: types/MapFeature.ts:237
+Defined in: types/MapFeature.ts:286
 
 ***
 
@@ -154,7 +162,7 @@ Defined in: types/MapFeature.ts:237
 
 > `optional` **nodeIds?**: (`string` \| `number`)[]
 
-Defined in: types/MapFeature.ts:250
+Defined in: types/MapFeature.ts:299
 
 ***
 
@@ -162,7 +170,7 @@ Defined in: types/MapFeature.ts:250
 
 > `optional` **nodes?**: (`string` \| `number`)[]
 
-Defined in: types/MapFeature.ts:249
+Defined in: types/MapFeature.ts:298
 
 ***
 
@@ -170,7 +178,7 @@ Defined in: types/MapFeature.ts:249
 
 > `optional` **railway?**: `string`
 
-Defined in: types/MapFeature.ts:235
+Defined in: types/MapFeature.ts:284
 
 ***
 
@@ -178,7 +186,7 @@ Defined in: types/MapFeature.ts:235
 
 > `optional` **surface?**: `string`
 
-Defined in: types/MapFeature.ts:248
+Defined in: types/MapFeature.ts:297
 
 ***
 
@@ -186,7 +194,7 @@ Defined in: types/MapFeature.ts:248
 
 > `optional` **tunnel?**: `string` \| `boolean`
 
-Defined in: types/MapFeature.ts:242
+Defined in: types/MapFeature.ts:291
 
 ***
 
@@ -194,7 +202,7 @@ Defined in: types/MapFeature.ts:242
 
 > `optional` **water?**: `string`
 
-Defined in: types/MapFeature.ts:238
+Defined in: types/MapFeature.ts:287
 
 ***
 
@@ -202,7 +210,7 @@ Defined in: types/MapFeature.ts:238
 
 > `optional` **waterway?**: `string`
 
-Defined in: types/MapFeature.ts:236
+Defined in: types/MapFeature.ts:285
 
 ***
 
@@ -210,4 +218,4 @@ Defined in: types/MapFeature.ts:236
 
 > `optional` **width?**: `string` \| `number`
 
-Defined in: types/MapFeature.ts:245
+Defined in: types/MapFeature.ts:294

@@ -6,9 +6,10 @@ Welcome to the repository-local issue tracking system. This directory hosts Git-
 
 ## Quick Reference
 
-- [Ticket status index](../docs/STATUS.md#dual-map-migration--world-builder-transition-tickets-updated-2026-12-15)
+- [Ticket status index](../docs/STATUS.md#dual-map-migration--world-builder-transition-tickets-updated-2026-12-16)
 - [TKT-051 — Local 3D building correctness and coverage](TKT-051-local-3d-building-correctness-and-coverage.md) closed on 2026-12-15 with owner acceptance of the implementation. Full Twente asset work remains deferred.
-- [TKT-052 — Local 3D land, ground cover and water coverage](TKT-052-local-3d-land-and-water-coverage.md) `in_progress` (2026-12-15) — implemented and verified on sandbox/Hengelo fixtures; canonical 9-shard bake, matched comparison vs. TKT-051 v2, and owner visual QA pending.
+- [TKT-052 — Local 3D land, ground cover and water coverage](TKT-052-local-3d-land-and-water-coverage.md) closed on 2026-12-16 with owner acceptance of the 9-shard candidate (`39,646` land/water features, `0` non-land/water triangle deltas, `0` unexplained losses); full-region asset work and `TKT-032`/`TKT-034` remain deferred.
+- [TKT-053 — Local 3D physical objects and access infrastructure](TKT-053-local-3d-physical-objects-and-access-infrastructure.md) `in_progress` (2026-12-16): sandbox implementation, `LocalPhysicalObjectsAudit` + pre-GeoJSON reconciliation, cost comparison extensions, and Hengelo S2/S3/S4 verification complete; canonical 9-shard Overijssel bake and owner visual QA pending.
 
 - **Template**: [`TEMPLATE.md`](TEMPLATE.md)
 - **Detailed Workflow Guide**: [`docs/guides/ticket-workflow.md`](../docs/guides/ticket-workflow.md)

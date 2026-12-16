@@ -184,9 +184,21 @@ export type BarrierType =
   | 'city_wall'
   | 'retaining_wall'
   | 'guard_rail'
+  | 'handrail'
+  | 'chain'
+  | 'kerb'
+  | 'ditch'
+  | 'jersey_barrier'
+  | 'block'
+  | 'bollard'
+  | 'gate'
+  | 'swing_gate'
+  | 'lift_gate'
+  | 'cycle_barrier'
   | 'breakwater'
   | 'groyne'
   | 'embankment'
+  | 'earth_bank'
   | 'cliff'
   | 'tree_row'
   | 'weir'
@@ -215,14 +227,51 @@ export type LandmarkType =
   | 'peak'
   | 'volcano'
   | 'bench'
+  | 'picnic_table'
   | 'waste_basket'
   | 'street_lamp'
   | 'bicycle_parking'
   | 'fountain'
   | 'shelter'
   | 'post_box'
+  | 'information'
+  | 'fire_hydrant'
+  | 'flagpole'
+  | 'surveillance'
+  | 'buffer_stop'
+  | 'bollard'
+  | 'gate'
+  | 'swing_gate'
+  | 'lift_gate'
+  | 'cycle_barrier'
+  | 'stile'
+  | 'kissing_gate'
+  | 'turnstile'
+  | 'block'
+  | 'jersey_barrier_point'
+  | 'cattle_grid'
+  | 'kerb_point'
+  | 'height_restrictor'
+  | 'barrier_chain_point'
+  | 'entrance'
+  | 'door'
+  | 'bus_stop'
+  | 'tram_stop'
+  | 'subway_entrance'
+  | 'traffic_signals'
+  | 'crossing_markings'
+  | 'traffic_sign'
+  | 'railway_signal'
+  | 'railway_level_crossing'
+  | 'traffic_calming'
+  | 'stop_position'
+  | 'transit_station'
+  | 'unmarked_crossing'
+  | 'give_way'
+  | 'stop'
   | 'transit_stop'
-  | 'poi';
+  | 'poi'
+  | (string & {});
 
 export interface RawGeoJsonProperties {
   id?: string | number;
@@ -250,6 +299,7 @@ export interface RawGeoJsonProperties {
   nodeIds?: Array<string | number>;
   _nodeIds?: Array<string | number>;
   _nodeIdsByPart?: Array<Array<string | number>>;
+  _ringNodeIds?: Array<string | number>;
   [key: string]: unknown;
 }
 
@@ -300,6 +350,8 @@ export interface BuildingFeature {
   type: 'building';
   name?: string;
   footprint: [number, number][][]; // outer ring + optional hole rings in local meters [x, z]
+  /** Verified per-vertex OSM node IDs for the outer ring when derived from a closed OSM way */
+  outerRingOsmNodeIds?: (string | undefined)[];
   height: number; // meters
   minHeight: number; // meters from ground
   levels?: number;
@@ -320,6 +372,7 @@ export interface RoadFeature {
   name?: string;
   points: [number, number][]; // polyline points in local meters [x, z]
   nodeIds?: (string | number)[]; // OSM or topological node IDs for each point
+  rawOsmNodeIds?: (string | undefined)[]; // Verified raw OSM node IDs per vertex
   roadClass: RoadClass;
   subtype?: string;
   width: number; // meters
@@ -340,6 +393,7 @@ export interface RailwayFeature {
   name?: string;
   points: [number, number][]; // polyline points in local meters [x, z]
   nodeIds?: (string | number)[]; // OSM or topological node IDs for each point
+  rawOsmNodeIds?: (string | undefined)[]; // Verified raw OSM node IDs per vertex
   railwayType: RailwayType;
   width: number; // track bed width in meters
   isBridge: boolean;
@@ -428,11 +482,46 @@ export interface BarrierFeature {
   type: 'barrier';
   name?: string;
   points: [number, number][];
+  /** Polygonal footprint (outer ring + optional holes) when geometryMode === 'polygonal_footprint' */
+  polygon?: [number, number][][];
   nodeIds?: (string | number)[];
   rawOsmNodeIds?: (string | undefined)[];
   barrierType: BarrierType;
+  geometryMode?:
+    | 'open_linear'
+    | 'closed_perimeter'
+    | 'polygonal_footprint'
+    | 'linear_bollard_row'
+    | 'linear_gate';
+  profileKind?:
+    | 'solid_wall'
+    | 'retaining_wall'
+    | 'hedge'
+    | 'fence_open'
+    | 'guard_rail'
+    | 'handrail'
+    | 'chain'
+    | 'kerb'
+    | 'ditch'
+    | 'jersey_barrier'
+    | 'bollard_row'
+    | 'linear_gate'
+    | 'tree_row';
+  materialBucket?:
+    | 'hedge'
+    | 'wall'
+    | 'city_wall'
+    | 'retaining_wall'
+    | 'fence'
+    | 'wood_fence'
+    | 'guard_rail'
+    | 'kerb'
+    | 'ditch'
+    | 'cliff';
   width: number;
   height: number;
+  widthSource?: 'mapped' | 'default';
+  heightSource?: 'mapped' | 'default';
   layer?: number;
   isBridge?: boolean;
   isTunnel?: boolean;
@@ -443,14 +532,59 @@ export interface BarrierFeature {
   osmTags?: RawGeoJsonProperties;
 }
 
+export interface PointLandmarkResolvedContext {
+  baseY: number;
+  yaw: number;
+  offsetX?: number;
+  offsetZ?: number;
+  hostKind?: 'building' | 'road' | 'railway' | 'barrier' | 'platform' | 'ground';
+  hostId?: string;
+  associationMethod?: 'shared_osm_node' | 'spatial_proximity' | 'none';
+  suppressedReason?:
+    | 'underground'
+    | 'concealed_indoor'
+    | 'deduplicated_stop'
+    | 'metadata_only'
+    | 'excluded_non_physical';
+  emitAttachedShelter?: boolean;
+  emitAttachedBench?: boolean;
+  emitAttachedBin?: boolean;
+  resolvedSpanWidth?: number;
+  hasCrossingMarkings?: boolean;
+  crossingMarkingStyle?: 'zebra' | 'dashes' | 'dots' | 'lines' | 'surface';
+  hasCrossingSignals?: boolean;
+  isDwarfSignal?: boolean;
+  hasLevelCrossingBarrier?: boolean;
+  isExplicitDoor?: boolean;
+}
+
 export interface PointLandmarkFeature {
   id: string;
   sourceFeatureId?: string;
+  /** Verified raw OSM node ID string (e.g. '45898349') when derived from an OSM node */
+  rawOsmNodeId?: string;
   type: 'landmark';
   name?: string;
   position: [number, number]; // [x, z] in local meters
   landmarkType: LandmarkType;
   height: number;
+  width?: number;
+  heightSource?: 'mapped' | 'default';
+  widthSource?: 'mapped' | 'default';
+  layer?: number;
+  isBridge?: boolean;
+  isTunnel?: boolean;
+  placementClassification?: InfrastructurePlacementClassification;
+  physicalDomain?:
+    | 'access_control'
+    | 'building_entrance'
+    | 'public_transport'
+    | 'traffic_control'
+    | 'street_furniture'
+    | 'structural_landmark';
+  representationMode?: 'physical_mesh' | 'metadata_only' | 'excluded_non_physical';
+  representationReason?: string;
+  resolvedContext?: PointLandmarkResolvedContext;
   leafType?: 'broadleaved' | 'needleleaved' | 'mixed' | 'leafless';
   cartoLabel?: string;
   primaryTag?: string;
@@ -692,6 +826,11 @@ export interface MapStyleTheme {
     city_wall: string;
     fence: string;
     cliff: string;
+    retaining_wall?: string;
+    wood_fence?: string;
+    guard_rail?: string;
+    kerb?: string;
+    ditch?: string;
   };
   roadColors: Record<RoadClass, string>;
   railwayColors: {

@@ -6,7 +6,7 @@
 
 # Interface: ProcessedMapData
 
-Defined in: types/MapFeature.ts:622
+Defined in: types/MapFeature.ts:756
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:622
 
 > **barriers**: [`BarrierFeature`](BarrierFeature.md)[]
 
-Defined in: types/MapFeature.ts:642
+Defined in: types/MapFeature.ts:776
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:642
 
 > **bounds**: `object`
 
-Defined in: types/MapFeature.ts:625
+Defined in: types/MapFeature.ts:759
 
 #### depthMeters
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:625
 
 > **buildings**: [`BuildingFeature`](BuildingFeature.md)[]
 
-Defined in: types/MapFeature.ts:633
+Defined in: types/MapFeature.ts:767
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:633
 
 > **centerLonLat**: \[`number`, `number`\]
 
-Defined in: types/MapFeature.ts:624
+Defined in: types/MapFeature.ts:758
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:624
 
 > **diagnostics**: [`MapFeatureDiagnostics`](MapFeatureDiagnostics.md)
 
-Defined in: types/MapFeature.ts:646
+Defined in: types/MapFeature.ts:780
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:646
 
 > **landmarks**: [`PointLandmarkFeature`](PointLandmarkFeature.md)[]
 
-Defined in: types/MapFeature.ts:643
+Defined in: types/MapFeature.ts:777
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:643
 
 > **landuse**: [`LanduseFeature`](LanduseFeature.md)[]
 
-Defined in: types/MapFeature.ts:641
+Defined in: types/MapFeature.ts:775
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: types/MapFeature.ts:641
 
 > **linearWaterways**: [`LinearWaterwayFeature`](LinearWaterwayFeature.md)[]
 
-Defined in: types/MapFeature.ts:637
+Defined in: types/MapFeature.ts:771
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: types/MapFeature.ts:637
 
 > **parks**: [`ParkFeature`](ParkFeature.md)[]
 
-Defined in: types/MapFeature.ts:640
+Defined in: types/MapFeature.ts:774
 
 ***
 
@@ -110,7 +110,7 @@ Defined in: types/MapFeature.ts:640
 
 > **railways**: [`RailwayFeature`](RailwayFeature.md)[]
 
-Defined in: types/MapFeature.ts:635
+Defined in: types/MapFeature.ts:769
 
 ***
 
@@ -118,7 +118,7 @@ Defined in: types/MapFeature.ts:635
 
 > **regionName**: `string`
 
-Defined in: types/MapFeature.ts:623
+Defined in: types/MapFeature.ts:757
 
 ***
 
@@ -126,7 +126,7 @@ Defined in: types/MapFeature.ts:623
 
 > **roads**: [`RoadFeature`](RoadFeature.md)[]
 
-Defined in: types/MapFeature.ts:634
+Defined in: types/MapFeature.ts:768
 
 ***
 
@@ -134,7 +134,7 @@ Defined in: types/MapFeature.ts:634
 
 > **stats**: `object`
 
-Defined in: types/MapFeature.ts:647
+Defined in: types/MapFeature.ts:781
 
 #### areaKm2
 
@@ -190,7 +190,7 @@ Defined in: types/MapFeature.ts:647
 
 > `optional` **topologySource?**: [`TopologySourceData`](../../../world/infrastructure/topology/types/interfaces/TopologySourceData.md)
 
-Defined in: types/MapFeature.ts:645
+Defined in: types/MapFeature.ts:779
 
 Non-destructive pre-deduplication and pre-chaining topology inputs (ADR-0009).
 
@@ -200,7 +200,7 @@ Non-destructive pre-deduplication and pre-chaining topology inputs (ADR-0009).
 
 > **water**: [`WaterBodyFeature`](WaterBodyFeature.md)[]
 
-Defined in: types/MapFeature.ts:639
+Defined in: types/MapFeature.ts:773
 
 ***
 
@@ -208,4 +208,4 @@ Defined in: types/MapFeature.ts:639
 
 > **waterBodies**: [`WaterBodyFeature`](WaterBodyFeature.md)[]
 
-Defined in: types/MapFeature.ts:636
+Defined in: types/MapFeature.ts:770

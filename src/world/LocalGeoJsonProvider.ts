@@ -44,6 +44,12 @@ import {
   isBuriedOrNonSurfaceWaterway,
   resolveIntermittentWater,
 } from './LocalLandWaterSemantics';
+import {
+  classifyBarrierSemantics,
+  extractSecondaryBarrierSemantics,
+  resolveOsmDimensionMeters,
+  type BarrierSemanticsSpec,
+} from './LocalPhysicalObjectSemantics';
 import type { GeoJsonParseSubTimingsMs } from './dev/MapLoadDiagnostics';
 
 export { TopologicalNodeIndex, DEFAULT_NODE_SNAP_TOLERANCE_METERS };
@@ -543,6 +549,7 @@ function cleanLegacyOsmTags(props: RawGeoJsonProperties): RawGeoJsonProperties {
   const copy: RawGeoJsonProperties = { ...props };
   delete copy._nodeIds;
   delete copy._nodeIdsByPart;
+  delete copy._ringNodeIds;
   if (Array.isArray(copy.nodes)) {
     copy.nodes = [...copy.nodes];
   }
@@ -550,6 +557,28 @@ function cleanLegacyOsmTags(props: RawGeoJsonProperties): RawGeoJsonProperties {
     copy.nodeIds = [...copy.nodeIds];
   }
   return copy;
+}
+
+function alignRingOsmNodeIds(
+  ringLen: number,
+  props: RawGeoJsonProperties
+): (string | undefined)[] | undefined {
+  const raw = props._ringNodeIds;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const strs = raw.map((v) => (v !== undefined && v !== null ? String(v).trim() : undefined));
+  if (strs.length === ringLen) return strs;
+  if (strs.length === ringLen + 1 && strs[0] === strs[strs.length - 1]) {
+    return strs.slice(0, ringLen);
+  }
+  if (strs.length + 1 === ringLen) {
+    return [...strs, strs[0]];
+  }
+  return undefined;
+}
+
+function extractRawOsmNodeIdFromFeatureId(featureId: string): string | undefined {
+  const m = featureId.match(/^node\/(\d+)/);
+  return m ? m[1] : undefined;
 }
 
 const SECONDARY_RAILWAY_SERVICE_VALUES = new Set<string>(['siding', 'yard', 'spur', 'crossover']);
@@ -1483,6 +1512,13 @@ export class LocalGeoJsonProvider implements MapDataProvider {
               name: props.name,
               points: line.map((pt) => [pt[0], pt[1]] as [number, number]),
               nodeIds,
+              rawOsmNodeIds: topologyOsmNodes
+                ? line.map((_, vIdx) =>
+                    topologyOsmNodes[vIdx] !== undefined && topologyOsmNodes[vIdx] !== null
+                      ? String(topologyOsmNodes[vIdx])
+                      : undefined
+                  )
+                : undefined,
               railwayType,
               width,
               isBridge: classification.isBridge,
@@ -1743,6 +1779,86 @@ export class LocalGeoJsonProvider implements MapDataProvider {
           diagnostics.parsedByCategory.parks++;
           diagnostics.totalFeaturesParsed++;
           recordCartoSubtype(classification.cartoLabel);
+
+          // TKT-053: Preserve independent physical barrier meaning on multi-tagged polygons
+          // (e.g., leisure=dog_park + barrier=fence, natural=shrubbery + barrier=hedge)
+          const secondaryBarrier = extractSecondaryBarrierSemantics(props, geom.type, 'park');
+          if (secondaryBarrier) {
+            const widthRes = resolveOsmDimensionMeters([props.width], secondaryBarrier.defaultWidth, {
+              min: secondaryBarrier.minWidth,
+              max: secondaryBarrier.maxWidth,
+            });
+            const heightRes = resolveOsmDimensionMeters([props.height, props.est_height], secondaryBarrier.defaultHeight, {
+              min: secondaryBarrier.minHeight,
+              max: secondaryBarrier.maxHeight,
+            });
+            const barPlacement = classifyInfrastructurePlacement(props);
+            for (let partIdx = 0; partIdx < rings.length; partIdx++) {
+              const polyRings = rings[partIdx];
+              if (polyRings.length === 0 || polyRings[0].length < 3) continue;
+              if (secondaryBarrier.geometryMode === 'polygonal_footprint') {
+                barriers.push({
+                  id: `${id}-barrier-${partIdx}`,
+                  sourceFeatureId: id,
+                  type: 'barrier',
+                  name: props.name,
+                  points: polyRings[0],
+                  polygon: polyRings,
+                  barrierType: secondaryBarrier.barrierType as BarrierType,
+                  geometryMode: 'polygonal_footprint',
+                  profileKind: secondaryBarrier.profileKind,
+                  materialBucket: secondaryBarrier.materialBucket,
+                  width: widthRes.meters,
+                  height: heightRes.meters,
+                  widthSource: widthRes.source,
+                  heightSource: heightRes.source,
+                  layer: classification.layer,
+                  isBridge: classification.isBridge,
+                  isTunnel: classification.isTunnel,
+                  placementClassification: barPlacement,
+                  cartoLabel: secondaryBarrier.cartoLabel,
+                  primaryTag: secondaryBarrier.primaryTag,
+                  osmTags: cleanLegacyOsmTags(props),
+                });
+              } else {
+                for (let rIdx = 0; rIdx < polyRings.length; rIdx++) {
+                  const ring = polyRings[rIdx];
+                  if (ring.length < 3) continue;
+                  const closedLine: [number, number][] =
+                    ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
+                      ? ring
+                      : [...ring, ring[0]];
+                  const ringNodeIds =
+                    partIdx === 0 && rIdx === 0 && !wasFeatureClipped
+                      ? alignRingOsmNodeIds(closedLine.length, props)
+                      : undefined;
+                  barriers.push({
+                    id: `${id}-barrier-${partIdx}-${rIdx}`,
+                    sourceFeatureId: id,
+                    type: 'barrier',
+                    name: props.name,
+                    points: closedLine,
+                    rawOsmNodeIds: ringNodeIds,
+                    barrierType: secondaryBarrier.barrierType as BarrierType,
+                    geometryMode: 'closed_perimeter',
+                    profileKind: secondaryBarrier.profileKind,
+                    materialBucket: secondaryBarrier.materialBucket,
+                    width: widthRes.meters,
+                    height: heightRes.meters,
+                    widthSource: widthRes.source,
+                    heightSource: heightRes.source,
+                    layer: classification.layer,
+                    isBridge: classification.isBridge,
+                    isTunnel: classification.isTunnel,
+                    placementClassification: barPlacement,
+                    cartoLabel: secondaryBarrier.cartoLabel,
+                    primaryTag: secondaryBarrier.primaryTag,
+                    osmTags: cleanLegacyOsmTags(props),
+                  });
+                }
+              }
+            }
+          }
         } else {
           recordRejected('degenerate_park_ring (< 3 points)', id);
         }
@@ -1805,12 +1921,17 @@ export class LocalGeoJsonProvider implements MapDataProvider {
               lastRejectionReason = 'contradictory_building_interval';
               continue;
             }
+            const outerRingNodeIds =
+              partIdx === 0 && geom.type === 'Polygon'
+                ? alignRingOsmNodeIds(ring[0].length, props)
+                : undefined;
             buildings.push({
               id: `${id}-${partIdx}`,
               sourceFeatureId: id,
               type: 'building',
               name: props.name,
               footprint: ring,
+              outerRingOsmNodeIds: outerRingNodeIds,
               ...measurement,
               buildingType: String(isPart(props) ? props['building:part'] : props.building || classification.subtype || 'yes'),
               buildingArchetype: classification.buildingArchetype,
@@ -2032,6 +2153,13 @@ export class LocalGeoJsonProvider implements MapDataProvider {
               name: props.name,
               points: line.map((pt) => [pt[0], pt[1]] as [number, number]),
               nodeIds,
+              rawOsmNodeIds: topologyOsmNodes
+                ? line.map((_, vIdx) =>
+                    topologyOsmNodes[vIdx] !== undefined && topologyOsmNodes[vIdx] !== null
+                      ? String(topologyOsmNodes[vIdx])
+                      : undefined
+                  )
+                : undefined,
               roadClass,
               subtype: classification.subtype,
               width,
@@ -2128,14 +2256,283 @@ export class LocalGeoJsonProvider implements MapDataProvider {
           diagnostics.parsedByCategory.landuse++;
           diagnostics.totalFeaturesParsed++;
           recordCartoSubtype(classification.cartoLabel);
+
+          // TKT-053: Preserve independent physical barrier meaning on multi-tagged landuse polygons
+          // (e.g., amenity=parking + barrier=wall, landuse=allotments + barrier=fence)
+          const secondaryBarrier = extractSecondaryBarrierSemantics(props, geom.type, 'landuse');
+          if (secondaryBarrier) {
+            const widthRes = resolveOsmDimensionMeters([props.width], secondaryBarrier.defaultWidth, {
+              min: secondaryBarrier.minWidth,
+              max: secondaryBarrier.maxWidth,
+            });
+            const heightRes = resolveOsmDimensionMeters([props.height, props.est_height], secondaryBarrier.defaultHeight, {
+              min: secondaryBarrier.minHeight,
+              max: secondaryBarrier.maxHeight,
+            });
+            const barPlacement = classifyInfrastructurePlacement(props);
+            for (let partIdx = 0; partIdx < rings.length; partIdx++) {
+              const polyRings = rings[partIdx];
+              if (polyRings.length === 0 || polyRings[0].length < 3) continue;
+              for (let rIdx = 0; rIdx < polyRings.length; rIdx++) {
+                const ring = polyRings[rIdx];
+                if (ring.length < 3) continue;
+                const closedLine: [number, number][] =
+                  ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
+                    ? ring
+                    : [...ring, ring[0]];
+                const ringNodeIds =
+                  partIdx === 0 && rIdx === 0 && !wasFeatureClipped
+                    ? alignRingOsmNodeIds(closedLine.length, props)
+                    : undefined;
+                barriers.push({
+                  id: `${id}-barrier-${partIdx}-${rIdx}`,
+                  sourceFeatureId: id,
+                  type: 'barrier',
+                  name: props.name,
+                  points: closedLine,
+                  rawOsmNodeIds: ringNodeIds,
+                  barrierType: secondaryBarrier.barrierType as BarrierType,
+                  geometryMode: 'closed_perimeter',
+                  profileKind: secondaryBarrier.profileKind,
+                  materialBucket: secondaryBarrier.materialBucket,
+                  width: widthRes.meters,
+                  height: heightRes.meters,
+                  widthSource: widthRes.source,
+                  heightSource: heightRes.source,
+                  layer: classification.layer,
+                  isBridge: classification.isBridge,
+                  isTunnel: classification.isTunnel,
+                  placementClassification: barPlacement,
+                  cartoLabel: secondaryBarrier.cartoLabel,
+                  primaryTag: secondaryBarrier.primaryTag,
+                  osmTags: cleanLegacyOsmTags(props),
+                });
+              }
+            }
+          }
         } else {
           recordRejected('degenerate_landuse_ring (< 3 points)', id);
         }
         continue;
       }
 
-      // H. Category: Linear Barriers, Walls, Hedges & Tree Rows
+      // H. Category: Linear, Closed-Perimeter & Polygonal Barriers, Walls, Hedges & Tree Rows
       if (classification.category === 'barrier') {
+        const barrierSpec: BarrierSemanticsSpec | null = classifyBarrierSemantics(props, geom.type);
+        const widthRes = resolveOsmDimensionMeters(
+          [props.width],
+          barrierSpec?.defaultWidth ?? classification.defaultWidth ?? 0.45,
+          {
+            min: barrierSpec?.minWidth ?? 0.06,
+            max: barrierSpec?.maxWidth ?? 15.0,
+          }
+        );
+        const heightRes = resolveOsmDimensionMeters(
+          [props.height, props.est_height],
+          barrierSpec?.defaultHeight ?? classification.defaultHeight ?? 1.6,
+          {
+            min: barrierSpec?.minHeight ?? 0.02,
+            max: barrierSpec?.maxHeight ?? 30.0,
+          }
+        );
+        const resolvedGeometryMode =
+          classification.barrierGeometryMode ??
+          barrierSpec?.geometryMode ??
+          (geom.type === 'Polygon' || geom.type === 'MultiPolygon' ? 'closed_perimeter' : 'open_linear');
+        const resolvedProfileKind = classification.barrierProfileKind ?? barrierSpec?.profileKind;
+        const resolvedMaterialBucket = classification.barrierMaterialBucket ?? barrierSpec?.materialBucket;
+
+        // H1. Polygon / MultiPolygon barriers: distinguish polygonal footprints from closed perimeter enclosures
+        if (geom.type === 'Polygon' || geom.type === 'MultiPolygon') {
+          if (hasNonFiniteCoordinates(geom.coordinates)) {
+            recordRejected('invalid_non_finite_barrier_coordinates', id);
+            continue;
+          }
+          const rawRings = this.extractPolygonRings(geom, coords);
+          if (rawRings.length === 0) {
+            recordRejected('degenerate_barrier_polygon (< 3 points)', id);
+            continue;
+          }
+
+          if (resolvedGeometryMode === 'polygonal_footprint') {
+            const sanitizedRawRings = this.sanitizePlanarPolygonRings(rawRings);
+            if (sanitizedRawRings.length === 0) {
+              recordRejected('degenerate_barrier_polygon (< 3 points or zero area)', id);
+              continue;
+            }
+            const polyParts: [number, number][][][] = [];
+            let wasFeatureClipped = false;
+            for (const rr of sanitizedRawRings) {
+              if (shouldClipToRegion) {
+                const clipped = clipPolygonRingsToBox(rr, -clipExtent, -clipExtent, clipExtent, clipExtent);
+                if (clipped.wasClipped) wasFeatureClipped = true;
+                polyParts.push(...clipped.polygons);
+              } else {
+                polyParts.push(rr);
+              }
+            }
+            if (shouldClipToRegion && polyParts.length === 0) {
+              recordClipped(id, true);
+              continue;
+            }
+            if (wasFeatureClipped) {
+              recordClipped(id, false);
+            }
+
+            let addedAny = false;
+            for (let partIdx = 0; partIdx < polyParts.length; partIdx++) {
+              const polyRings = polyParts[partIdx];
+              if (polyRings.length > 0 && polyRings[0].length >= 3) {
+                barriers.push({
+                  id: `${id}-${partIdx}`,
+                  sourceFeatureId: id,
+                  type: 'barrier',
+                  name: props.name,
+                  points: polyRings[0],
+                  polygon: polyRings,
+                  barrierType: (classification.subtype as BarrierType) || 'hedge',
+                  geometryMode: 'polygonal_footprint',
+                  profileKind: resolvedProfileKind,
+                  materialBucket: resolvedMaterialBucket,
+                  width: widthRes.meters,
+                  height: heightRes.meters,
+                  widthSource: widthRes.source,
+                  heightSource: heightRes.source,
+                  layer: classification.layer,
+                  isBridge: classification.isBridge,
+                  isTunnel: classification.isTunnel,
+                  placementClassification: classification.placementClassification,
+                  cartoLabel: classification.cartoLabel,
+                  primaryTag: classification.primaryTag,
+                  osmTags: cleanLegacyOsmTags(props),
+                });
+                diagnostics.parsedFeatureParts!.byCategory.barriers =
+                  (diagnostics.parsedFeatureParts!.byCategory.barriers || 0) + 1;
+                diagnostics.parsedFeatureParts!.total++;
+                addedAny = true;
+              }
+            }
+
+            if (addedAny) {
+              diagnostics.parsedByCategory.barriers = (diagnostics.parsedByCategory.barriers || 0) + 1;
+              diagnostics.totalFeaturesParsed++;
+              recordCartoSubtype(classification.cartoLabel);
+            } else {
+              recordRejected('degenerate_barrier_polygon (< 3 points)', id);
+            }
+            continue;
+          }
+
+          // Closed perimeter barrier (e.g. closed barrier=wall/fence/retaining_wall/hedge without area=yes):
+          // emit closed perimeter ribbons along rings, NEVER solid filled area extrusions!
+          const barrierGradeScope = `barrier|${classification.layer}|${classification.isBridge}|${classification.isTunnel}`;
+          const candidateLines: Array<{
+            points: [number, number][];
+            topologyOsmNodes?: Array<string | number | undefined>;
+          }> = [];
+          let wasFeatureClipped = false;
+
+          for (let polyIdx = 0; polyIdx < rawRings.length; polyIdx++) {
+            const polyRings = rawRings[polyIdx];
+            for (let ringIdx = 0; ringIdx < polyRings.length; ringIdx++) {
+              const ring = polyRings[ringIdx];
+              if (ring.length < 3) continue;
+              const closedLine: [number, number][] =
+                ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
+                  ? ring
+                  : [...ring, ring[0]];
+              const ringTopologyNodes =
+                polyIdx === 0 && ringIdx === 0 && geom.type === 'Polygon'
+                  ? alignRingOsmNodeIds(closedLine.length, props)
+                  : undefined;
+
+              if (shouldClipToRegion) {
+                const clipped = clipPolylineToBox(
+                  closedLine,
+                  -clipExtent,
+                  -clipExtent,
+                  clipExtent,
+                  clipExtent,
+                  ringTopologyNodes
+                );
+                if (clipped.wasClipped) wasFeatureClipped = true;
+                for (const cl of clipped.lines) {
+                  candidateLines.push({
+                    points: cl.points,
+                    topologyOsmNodes: cl.osmNodes,
+                  });
+                }
+              } else {
+                candidateLines.push({
+                  points: closedLine,
+                  topologyOsmNodes: ringTopologyNodes,
+                });
+              }
+            }
+          }
+
+          if (shouldClipToRegion && candidateLines.length === 0) {
+            recordClipped(id, true);
+            continue;
+          }
+          if (wasFeatureClipped) {
+            recordClipped(id, false);
+          }
+
+          let addedAny = false;
+          for (let partIdx = 0; partIdx < candidateLines.length; partIdx++) {
+            const { points: line, topologyOsmNodes } = candidateLines[partIdx];
+            if (line.length >= 2) {
+              const nodeIds = topoNodeIndex.resolveWayNodeIds(line, barrierGradeScope);
+              const rawOsmNodeIds = line.map((_, vIdx) =>
+                topologyOsmNodes &&
+                topologyOsmNodes[vIdx] !== undefined &&
+                topologyOsmNodes[vIdx] !== null
+                  ? String(topologyOsmNodes[vIdx])
+                  : undefined
+              );
+              barriers.push({
+                id: `${id}-${partIdx}`,
+                sourceFeatureId: id,
+                type: 'barrier',
+                name: props.name,
+                points: line,
+                nodeIds,
+                rawOsmNodeIds,
+                barrierType: (classification.subtype as BarrierType) || 'wall',
+                geometryMode: 'closed_perimeter',
+                profileKind: resolvedProfileKind,
+                materialBucket: resolvedMaterialBucket,
+                width: widthRes.meters,
+                height: heightRes.meters,
+                widthSource: widthRes.source,
+                heightSource: heightRes.source,
+                layer: classification.layer,
+                isBridge: classification.isBridge,
+                isTunnel: classification.isTunnel,
+                placementClassification: classification.placementClassification,
+                cartoLabel: classification.cartoLabel,
+                primaryTag: classification.primaryTag,
+                osmTags: cleanLegacyOsmTags(props),
+              });
+              diagnostics.parsedFeatureParts!.byCategory.barriers =
+                (diagnostics.parsedFeatureParts!.byCategory.barriers || 0) + 1;
+              diagnostics.parsedFeatureParts!.total++;
+              addedAny = true;
+            }
+          }
+
+          if (addedAny) {
+            diagnostics.parsedByCategory.barriers = (diagnostics.parsedByCategory.barriers || 0) + 1;
+            diagnostics.totalFeaturesParsed++;
+            recordCartoSubtype(classification.cartoLabel);
+          } else {
+            recordRejected('degenerate_barrier_perimeter (< 2 points)', id);
+          }
+          continue;
+        }
+
+        // H2. Open linear / linear-bollard-row / linear-gate barriers
         const rawLines = this.extractLineStrings(geom, coords);
         if (rawLines.length === 0) {
           recordRejected('degenerate_barrier_linestring (< 2 points)', id);
@@ -2211,12 +2608,6 @@ export class LocalGeoJsonProvider implements MapDataProvider {
           recordClipped(id, false);
         }
 
-        const customHeight = props.height ? parseFloat(String(props.height)) : undefined;
-        const resolvedHeight =
-          customHeight && !isNaN(customHeight) && customHeight > 0
-            ? customHeight
-            : classification.defaultHeight || 1.6;
-
         let addedAny = false;
         for (let partIdx = 0; partIdx < candidateLines.length; partIdx++) {
           const { points: line, topologyOsmNodes, legacyOsmNodes } = candidateLines[partIdx];
@@ -2233,6 +2624,12 @@ export class LocalGeoJsonProvider implements MapDataProvider {
                 ? String(topologyOsmNodes[vIdx])
                 : undefined
             );
+            const isClosedLinearLoop =
+              line.length >= 4 &&
+              Math.hypot(
+                line[0][0] - line[line.length - 1][0],
+                line[0][1] - line[line.length - 1][1]
+              ) < 0.05;
             barriers.push({
               id: `${id}-${partIdx}`,
               sourceFeatureId: id,
@@ -2242,8 +2639,16 @@ export class LocalGeoJsonProvider implements MapDataProvider {
               nodeIds,
               rawOsmNodeIds,
               barrierType: (classification.subtype as BarrierType) || 'wall',
-              width: classification.defaultWidth || 0.5,
-              height: resolvedHeight,
+              geometryMode:
+                resolvedGeometryMode === 'open_linear' && isClosedLinearLoop
+                  ? 'closed_perimeter'
+                  : resolvedGeometryMode,
+              profileKind: resolvedProfileKind,
+              materialBucket: resolvedMaterialBucket,
+              width: widthRes.meters,
+              height: heightRes.meters,
+              widthSource: widthRes.source,
+              heightSource: heightRes.source,
               layer: classification.layer,
               isBridge: classification.isBridge,
               isTunnel: classification.isTunnel,
@@ -2269,7 +2674,7 @@ export class LocalGeoJsonProvider implements MapDataProvider {
         continue;
       }
 
-      // I. Category: 3D Point Landmarks, Trees & POIs
+      // I. Category: 3D Point Landmarks, Access Objects, Entrances, Transit, Traffic, Furniture & POIs
       if (classification.category === 'landmark') {
         const rawPts = this.extractPoints(geom, coords);
         if (rawPts.length === 0) {
@@ -2286,22 +2691,56 @@ export class LocalGeoJsonProvider implements MapDataProvider {
           continue;
         }
 
-        const customHeight = props.height ? parseFloat(String(props.height)) : undefined;
-        const height =
-          customHeight && !isNaN(customHeight) && customHeight > 0
-            ? customHeight
-            : classification.defaultHeight || 8.0;
+        const fallbackHeight = classification.defaultHeight ?? 8.0;
+        const heightRes =
+          fallbackHeight > 0
+            ? resolveOsmDimensionMeters([props.height, props.est_height], fallbackHeight, {
+                min: 0.02,
+                max: 250.0,
+              })
+            : { meters: 0, source: 'default' as const };
+        const widthRes =
+          classification.defaultWidth !== undefined
+            ? resolveOsmDimensionMeters(
+                [props.width, props['maxwidth:physical'], props.maxwidth],
+                classification.defaultWidth,
+                { min: 0.08, max: 16.0 }
+              )
+            : undefined;
+        const rawOsmNodeId = extractRawOsmNodeIdFromFeatureId(id);
+        const lmPlacement =
+          classification.placementClassification ??
+          classifyInfrastructurePlacement(props);
+
+        const landmarkDomain =
+          classification.physicalDomain &&
+          classification.physicalDomain !== 'barrier_linear' &&
+          classification.physicalDomain !== 'barrier_perimeter' &&
+          classification.physicalDomain !== 'barrier_footprint'
+            ? classification.physicalDomain
+            : undefined;
 
         let addedAny = false;
         for (let partIdx = 0; partIdx < points.length; partIdx++) {
           landmarks.push({
             id: `${id}-${partIdx}`,
             sourceFeatureId: id,
+            rawOsmNodeId: partIdx === 0 ? rawOsmNodeId : undefined,
             type: 'landmark',
             name: props.name,
             position: points[partIdx],
             landmarkType: (classification.subtype as LandmarkType) || 'poi',
-            height,
+            height: heightRes.meters,
+            width: widthRes?.meters,
+            heightSource: heightRes.source,
+            widthSource: widthRes?.source,
+            layer: classification.layer,
+            isBridge: classification.isBridge,
+            isTunnel: classification.isTunnel,
+            placementClassification: lmPlacement,
+            physicalDomain: landmarkDomain,
+            representationMode: classification.representationMode,
+            representationReason: classification.representationReason,
             leafType: classification.leafType,
             cartoLabel: classification.cartoLabel,
             primaryTag: classification.primaryTag,

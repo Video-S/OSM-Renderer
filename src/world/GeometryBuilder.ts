@@ -81,6 +81,20 @@ import {
   isSurfaceExposedWaterBody,
 } from './LocalLandWaterSemantics';
 import {
+  PHYSICAL_POINT_OBJECT_TYPES,
+  type FurnitureStyleGroup,
+} from './LocalPhysicalObjectSemantics';
+import {
+  resolvePhysicalObjectContexts,
+  type PhysicalObjectResolutionDiagnostics,
+  type PhysicalObjectResolutionResult,
+} from './PhysicalObjectContextResolver';
+import {
+  buildPhysicalPointObjectGeometry,
+  generateDifferentiatedLinearBarrier,
+  generatePolygonalBarrierExtrusion,
+} from './PhysicalObjectGeometry';
+import {
   buildRailwayInfrastructure,
   type RailwayPrototypeResult,
 } from './infrastructure/railways/RailwayGeometryBuilder';
@@ -162,8 +176,11 @@ export {
   validateSurfaceFirstRoadGeometry,
   generateProfiledBarrierRibbon3D,
   resolveBarrierStructuralContexts,
+  resolvePhysicalObjectContexts,
   type BarrierStructuralContext,
   type BarrierStructuralKind,
+  type PhysicalObjectResolutionDiagnostics,
+  type PhysicalObjectResolutionResult,
   type StructuralContextDiagnostics,
   type CategorizedRoadOverlapDefect,
   type GraphRoadDegenerateTriangleDefect,
@@ -213,6 +230,7 @@ export interface GeometryBuilderOptions {
     railwayDensifiedPointsByEdgeId?: ReadonlyMap<string, [number, number][]>;
     atGradeRoadPlan?: GraphRoadGeometryBuildResult | null;
     barrierResolution?: ReturnType<typeof resolveBarrierStructuralContexts>;
+    physicalObjectPlan?: PhysicalObjectResolutionResult;
     tunnelEntrances?: VerifiedTunnelEntrances;
     existingParkingSpaceBoxes?: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
     planarResolution?: {
@@ -1894,119 +1912,6 @@ function generateOpenAirRoofWithPillars(
   if (nonIdxSlab !== roofSlab) nonIdxSlab.dispose();
   roofSlab.dispose();
   return combined;
-}
-
-/**
- * Builds an authentic multi-part 3D geometry for street furniture and micro-amenities
- * (`bench`, `waste_basket`, `street_lamp`, `bicycle_parking`, `fountain`, `shelter`, `post_box`).
- */
-function buildStreetFurnitureGeometry(
-  lm: PointLandmarkFeature
-): { geom: THREE.BufferGeometry; styleGroup: 'wood' | 'metal' | 'lamp' | 'stone' } {
-  const [x, z] = lm.position;
-  const yBase = ELEVATION_POLICY.PARKS;
-  const rotY = ((hashFeatureId(lm.id) % 360) * Math.PI) / 180;
-
-  const transformPart = (g: THREE.BufferGeometry, lx: number, ly: number, lz: number): THREE.BufferGeometry => {
-    g.translate(lx, ly, lz);
-    g.rotateY(rotY);
-    g.translate(x, yBase, z);
-    const nonIdx = g.index ? g.toNonIndexed() : g.clone();
-    g.dispose();
-    if (nonIdx.hasAttribute('uv')) nonIdx.deleteAttribute('uv');
-    return nonIdx;
-  };
-
-  if (lm.landmarkType === 'bench') {
-    // Multi-part 3D bench: slatted seat plank + backrest + two side leg frames
-    const seat = transformPart(new THREE.BoxGeometry(1.9, 0.12, 0.62), 0, 0.48, 0);
-    const back = transformPart(new THREE.BoxGeometry(1.9, 0.44, 0.10), 0, 0.76, -0.26);
-    const legL = transformPart(new THREE.BoxGeometry(0.14, 0.48, 0.60), -0.78, 0.24, 0);
-    const legR = transformPart(new THREE.BoxGeometry(0.14, 0.48, 0.60), 0.78, 0.24, 0);
-    const merged = mergeGeometries([seat, back, legL, legR], false)!;
-    seat.dispose();
-    back.dispose();
-    legL.dispose();
-    legR.dispose();
-    return { geom: merged, styleGroup: 'wood' };
-  }
-
-  if (lm.landmarkType === 'waste_basket') {
-    // Multi-part 3D cylindrical waste bin: plinth base + body + domed hood
-    const base = transformPart(new THREE.CylinderGeometry(0.28, 0.32, 0.20, 8), 0, 0.10, 0);
-    const body = transformPart(new THREE.CylinderGeometry(0.36, 0.30, 0.75, 10), 0, 0.575, 0);
-    const dome = transformPart(new THREE.CylinderGeometry(0.20, 0.38, 0.25, 10), 0, 1.075, 0);
-    const merged = mergeGeometries([base, body, dome], false)!;
-    base.dispose();
-    body.dispose();
-    dome.dispose();
-    return { geom: merged, styleGroup: 'metal' };
-  }
-
-  if (lm.landmarkType === 'street_lamp') {
-    // Multi-part 3D street lamp post: base plinth + slender tapered pole + luminaire arm + lamp head
-    const h = Math.max(lm.height, 4.8);
-    const plinth = transformPart(new THREE.CylinderGeometry(0.15, 0.22, 0.9, 8), 0, 0.45, 0);
-    const pole = transformPart(new THREE.CylinderGeometry(0.08, 0.14, h - 0.9, 8), 0, 0.9 + (h - 0.9) * 0.5, 0);
-    const arm = transformPart(new THREE.BoxGeometry(1.15, 0.10, 0.12), 0.52, h - 0.12, 0);
-    const head = transformPart(new THREE.BoxGeometry(0.52, 0.16, 0.30), 0.98, h - 0.18, 0);
-    const merged = mergeGeometries([plinth, pole, arm, head], false)!;
-    plinth.dispose();
-    pole.dispose();
-    arm.dispose();
-    head.dispose();
-    return { geom: merged, styleGroup: 'lamp' };
-  }
-
-  if (lm.landmarkType === 'bicycle_parking') {
-    // Multi-part 3D Sheffield bicycle rack: base rails + 3 parallel U-stands
-    const rail = transformPart(new THREE.BoxGeometry(2.3, 0.08, 1.3), 0, 0.04, 0);
-    const hoop1 = transformPart(new THREE.BoxGeometry(0.10, 0.88, 1.15), -0.8, 0.48, 0);
-    const hoop2 = transformPart(new THREE.BoxGeometry(0.10, 0.88, 1.15), 0, 0.48, 0);
-    const hoop3 = transformPart(new THREE.BoxGeometry(0.10, 0.88, 1.15), 0.8, 0.48, 0);
-    const merged = mergeGeometries([rail, hoop1, hoop2, hoop3], false)!;
-    rail.dispose();
-    hoop1.dispose();
-    hoop2.dispose();
-    hoop3.dispose();
-    return { geom: merged, styleGroup: 'metal' };
-  }
-
-  if (lm.landmarkType === 'fountain') {
-    // Multi-part 3D tiered fountain: outer stone basin + upper bowl + central water column
-    const basin = transformPart(new THREE.CylinderGeometry(1.45, 1.35, 0.48, 12), 0, 0.24, 0);
-    const bowl = transformPart(new THREE.CylinderGeometry(0.80, 0.60, 0.36, 10), 0, 0.90, 0);
-    const spout = transformPart(new THREE.CylinderGeometry(0.20, 0.32, 1.65, 8), 0, 0.95, 0);
-    const merged = mergeGeometries([basin, bowl, spout], false)!;
-    basin.dispose();
-    bowl.dispose();
-    spout.dispose();
-    return { geom: merged, styleGroup: 'stone' };
-  }
-
-  if (lm.landmarkType === 'shelter') {
-    // Multi-part 3D transit/weather shelter: rear panel + two pillars + cantilevered roof canopy + bench
-    const postL = transformPart(new THREE.BoxGeometry(0.15, 2.35, 0.15), -1.3, 1.175, -0.55);
-    const postR = transformPart(new THREE.BoxGeometry(0.15, 2.35, 0.15), 1.3, 1.175, -0.55);
-    const backWall = transformPart(new THREE.BoxGeometry(2.5, 1.85, 0.08), 0, 1.15, -0.55);
-    const roof = transformPart(new THREE.BoxGeometry(3.0, 0.18, 1.6), 0, 2.40, 0);
-    const bench = transformPart(new THREE.BoxGeometry(1.9, 0.12, 0.45), 0, 0.48, -0.28);
-    const merged = mergeGeometries([postL, postR, backWall, roof, bench], false)!;
-    postL.dispose();
-    postR.dispose();
-    backWall.dispose();
-    roof.dispose();
-    bench.dispose();
-    return { geom: merged, styleGroup: 'metal' };
-  }
-
-  // Default: post_box / vending_machine / parcel_locker / telephone kiosk
-  const body = transformPart(new THREE.BoxGeometry(0.76, 1.35, 0.66), 0, 0.675, 0);
-  const cap = transformPart(new THREE.CylinderGeometry(0.42, 0.46, 0.20, 8), 0, 1.45, 0);
-  const merged = mergeGeometries([body, cap], false)!;
-  body.dispose();
-  cap.dispose();
-  return { geom: merged, styleGroup: 'lamp' };
 }
 
 /**
@@ -4054,7 +3959,7 @@ export class GeometryBuilder {
     }
 
     // ==========================================================================
-    // 7. LINEAR BARRIERS (Walls, Hedges, Fences, City Walls, Cliffs, Tree Rows)
+    // 7. BARRIERS (Linear, Closed Perimeter & Polygonal Footprints)
     // ==========================================================================
     const tBarriersAndFoliage0 = performance.now();
     let barriersAndLandmarksMergeMs = 0;
@@ -4065,7 +3970,18 @@ export class GeometryBuilder {
         data.roads || [],
         data.railways || []
       );
+    const physicalObjectPlan =
+      this.options.precomputedGlobalPlans?.physicalObjectPlan ??
+      resolvePhysicalObjectContexts({
+        barriers: data.barriers || [],
+        landmarks: data.landmarks || [],
+        roads: data.roads || [],
+        railways: data.railways || [],
+        buildings: data.buildings || [],
+        landuse: data.landuse || [],
+      });
     barriersGroup.userData.structuralContextDiagnostics = barrierResolution.diagnostics;
+    barriersGroup.userData.physicalObjectDiagnostics = physicalObjectPlan.diagnostics;
     if (data.diagnostics) {
       data.diagnostics.structuralContextDiagnostics = barrierResolution.diagnostics;
     }
@@ -4084,6 +4000,7 @@ export class GeometryBuilder {
         const ctx = barrierResolution.contextsById.get(bar.id);
         bar.structuralContext = ctx;
 
+        const baseY = ctx ? ctx.representativeElevationY : ELEVATION_POLICY.PARKS;
         const info: InspectableFeatureInfo = {
           id: bar.id,
           sourceFeatureId: bar.sourceFeatureId || bar.id,
@@ -4094,7 +4011,7 @@ export class GeometryBuilder {
           subtype: bar.barrierType,
           width: bar.width,
           height: bar.height,
-          elevation: ctx ? ctx.representativeElevationY : ELEVATION_POLICY.PARKS,
+          elevation: baseY,
           layer: ctx ? ctx.layer : (bar.layer ?? 0),
           isBridge: bar.isBridge,
           isTunnel: ctx ? ctx.rendersInSubterraneanLayer : bar.isTunnel,
@@ -4104,13 +4021,13 @@ export class GeometryBuilder {
 
         if (resolveSurfaceVisibility(bar) === 'concealed_indoor') continue;
         if (ctx?.rendersInSubterraneanLayer && !infrastructureRenderOptions.showHiddenUndergroundGeometry) {
-          // No production subterranean mesh; structural metadata is preserved on the feature.
-          if (bar.sourceFeatureId) renderedSourceIds.add(bar.sourceFeatureId);
+          // No production subterranean mesh; do not mark sourceFeatureId as rendered without emitted geometry.
           continue;
         }
 
         // If natural=tree_row, place procedural 3D trees along the polyline
         if (bar.barrierType === 'tree_row') {
+          let emittedTreeRowCount = 0;
           const stepMeters = 9.5;
           for (let i = 0; i < bar.points.length - 1; i++) {
             const p0 = bar.points[i];
@@ -4132,44 +4049,113 @@ export class GeometryBuilder {
                 leafType: 'broadleaved',
                 info,
               });
+              emittedTreeRowCount += 1;
             }
+          }
+          if (emittedTreeRowCount > 0 && bar.sourceFeatureId) {
+            renderedSourceIds.add(bar.sourceFeatureId);
+          }
+          continue;
+        }
+
+        const bKey =
+          bar.materialBucket ??
+          (bar.barrierType === 'hedge'
+            ? 'hedge'
+            : bar.barrierType === 'city_wall'
+              ? 'city_wall'
+              : bar.barrierType === 'retaining_wall'
+                ? 'retaining_wall'
+                : bar.barrierType === 'guard_rail' || bar.barrierType === 'handrail'
+                  ? 'guard_rail'
+                  : bar.barrierType === 'kerb'
+                    ? 'kerb'
+                    : bar.barrierType === 'ditch'
+                      ? 'ditch'
+                      : bar.barrierType === 'fence' || bar.barrierType === 'chain'
+                        ? 'fence'
+                        : bar.barrierType === 'cliff' || bar.barrierType === 'embankment'
+                          ? 'cliff'
+                          : 'wall');
+
+        // Polygonal footprint barrier (e.g. `barrier=hedge + area=yes`, `barrier=wall + area=yes`, multipolygons with holes)
+        if (bar.geometryMode === 'polygonal_footprint' && bar.polygon && bar.polygon.length > 0) {
+          const rawPolyGeo = generatePolygonalBarrierExtrusion(bar.polygon, bar.height, baseY);
+          const polyGeo = clipGeomToTile(rawPolyGeo);
+          if (!polyGeo) continue;
+          if (ctx?.rendersInSubterraneanLayer) {
+            subterraneanBarrierItems.push({ geom: polyGeo, info });
+          } else {
+            if (!barriersByType.has(bKey)) barriersByType.set(bKey, []);
+            barriersByType.get(bKey)!.push({ geom: polyGeo, info });
           }
           if (bar.sourceFeatureId) renderedSourceIds.add(bar.sourceFeatureId);
           continue;
         }
 
-        const rawBarGeo =
-          ctx && ctx.profile.length >= 2
-            ? generateProfiledBarrierRibbon3D(ctx.profile, bar.width)
-            : generateExtrudedBarrierRibbon(
+        // Linear or closed-perimeter barrier, optionally split at gate/access openings
+        const cutPolylines = physicalObjectPlan.cutBarrierPolylinesById.get(bar.id);
+        let emittedBarrierFragment = false;
+
+        if (cutPolylines) {
+          for (const seg of cutPolylines) {
+            if (seg.length < 2) continue;
+            const rawSegGeo =
+              (!ctx?.rendersInSubterraneanLayer
+                ? generateDifferentiatedLinearBarrier(
+                    seg,
+                    bar.width,
+                    bar.height,
+                    baseY,
+                    bar.profileKind
+                  )
+                : null) ??
+              generateExtrudedBarrierRibbon(seg, bar.width, bar.height, baseY);
+            const segGeo = clipGeomToTile(rawSegGeo);
+            if (!segGeo) continue;
+            if (ctx?.rendersInSubterraneanLayer) {
+              subterraneanBarrierItems.push({ geom: segGeo, info });
+            } else {
+              if (!barriersByType.has(bKey)) barriersByType.set(bKey, []);
+              barriersByType.get(bKey)!.push({ geom: segGeo, info });
+            }
+            emittedBarrierFragment = true;
+          }
+        } else {
+          const differentiatedGeo = !ctx?.rendersInSubterraneanLayer
+            ? generateDifferentiatedLinearBarrier(
                 bar.points,
                 bar.width,
                 bar.height,
-                ELEVATION_POLICY.PARKS
-              );
-        const barGeo = clipGeomToTile(rawBarGeo);
-        if (!barGeo) continue;
-
-        if (ctx?.rendersInSubterraneanLayer) {
-          subterraneanBarrierItems.push({ geom: barGeo, info });
-          if (bar.sourceFeatureId) renderedSourceIds.add(bar.sourceFeatureId);
-          continue;
+                baseY,
+                bar.profileKind
+              )
+            : null;
+          const rawBarGeo =
+            differentiatedGeo ??
+            (ctx && ctx.profile.length >= 2
+              ? generateProfiledBarrierRibbon3D(ctx.profile, bar.width)
+              : generateExtrudedBarrierRibbon(
+                  bar.points,
+                  bar.width,
+                  bar.height,
+                  ELEVATION_POLICY.PARKS
+                ));
+          const barGeo = clipGeomToTile(rawBarGeo);
+          if (barGeo) {
+            if (ctx?.rendersInSubterraneanLayer) {
+              subterraneanBarrierItems.push({ geom: barGeo, info });
+            } else {
+              if (!barriersByType.has(bKey)) barriersByType.set(bKey, []);
+              barriersByType.get(bKey)!.push({ geom: barGeo, info });
+            }
+            emittedBarrierFragment = true;
+          }
         }
 
-        const bKey =
-          bar.barrierType === 'hedge'
-            ? 'hedge'
-            : bar.barrierType === 'city_wall'
-              ? 'city_wall'
-              : bar.barrierType === 'fence' || bar.barrierType === 'guard_rail'
-                ? 'fence'
-                : bar.barrierType === 'cliff' || bar.barrierType === 'embankment'
-                  ? 'cliff'
-                  : 'wall';
-
-        if (!barriersByType.has(bKey)) barriersByType.set(bKey, []);
-        barriersByType.get(bKey)!.push({ geom: barGeo, info });
-        if (bar.sourceFeatureId) renderedSourceIds.add(bar.sourceFeatureId);
+        if (emittedBarrierFragment && bar.sourceFeatureId) {
+          renderedSourceIds.add(bar.sourceFeatureId);
+        }
       } catch (err) {
         console.warn(`Skipping invalid barrier ${bar.id}`, err);
       }
@@ -4184,11 +4170,12 @@ export class GeometryBuilder {
         const color =
           (theme.barrierColors as any)?.[bKey] ||
           (bKey === 'hedge' ? '#15803d' : '#64748b');
+        const isMetallicBarrier = bKey === 'guard_rail' || bKey === 'fence';
         const mat = resourceManager.registerMaterial(
           new THREE.MeshStandardMaterial({
             color,
-            roughness: bKey === 'hedge' ? 0.85 : 0.7,
-            metalness: 0.1,
+            roughness: bKey === 'hedge' ? 0.85 : isMetallicBarrier ? 0.5 : 0.78,
+            metalness: isMetallicBarrier ? 0.45 : 0.08,
             side: THREE.DoubleSide,
           })
         );
@@ -4253,40 +4240,22 @@ export class GeometryBuilder {
     }
 
     // ==========================================================================
-    // 8. PROCEDURAL 3D FORESTS, INDIVIDUAL TREES, STREET FURNITURE & 3D LANDMARKS
+    // 8. PROCEDURAL 3D FORESTS, INDIVIDUAL TREES, PHYSICAL POINT OBJECTS & 3D LANDMARKS
     // ==========================================================================
     const structuralLandmarks: PointLandmarkFeature[] = [];
     const streetFurnitureLandmarks: PointLandmarkFeature[] = [];
-    const STREET_FURNITURE_TYPES = new Set([
-      'bench',
-      'waste_basket',
-      'street_lamp',
-      'bicycle_parking',
-      'fountain',
-      'shelter',
-      'post_box',
-    ]);
 
     for (const lm of data.landmarks || []) {
-      const isStreetFurniture = STREET_FURNITURE_TYPES.has(lm.landmarkType);
-      const info: InspectableFeatureInfo = {
-        id: lm.id,
-        sourceFeatureId: lm.sourceFeatureId || lm.id,
-        name: lm.name || lm.cartoLabel || 'Landmark',
-        category:
-          lm.landmarkType === 'tree'
-            ? 'Forest & Woodland'
-            : isStreetFurniture
-              ? 'Street Furniture & Amenity'
-              : '3D Tree & Landmark',
-        cartoLabel: lm.cartoLabel || `Landmark (${lm.landmarkType})`,
-        primaryTag: lm.primaryTag || `man_made=${lm.landmarkType}`,
-        subtype: lm.landmarkType,
-        height: lm.height,
-        heightFormatted: `${lm.height.toFixed(1)}m`,
-        elevation: ELEVATION_POLICY.PARKS,
-        osmTags: sanitizeOsmTags(lm.osmTags),
-      };
+      const lmCtx = physicalObjectPlan.contextsByLandmarkId.get(lm.id);
+      if (lmCtx) {
+        lm.resolvedContext = lmCtx;
+      }
+
+      if (lmCtx?.suppressedReason) {
+        // Suppressed (underground, concealed_indoor, deduplicated_stop, metadata_only, excluded_non_physical)
+        // Do not emit surface geometry or register sourceFeatureId as rendered.
+        continue;
+      }
 
       if (
         tileClipBounds &&
@@ -4294,6 +4263,26 @@ export class GeometryBuilder {
       ) {
         continue;
       }
+
+      const isPhysicalPointObj = PHYSICAL_POINT_OBJECT_TYPES.has(lm.landmarkType);
+      const info: InspectableFeatureInfo = {
+        id: lm.id,
+        sourceFeatureId: lm.sourceFeatureId || lm.id,
+        name: lm.name || lm.cartoLabel || 'Landmark',
+        category:
+          lm.landmarkType === 'tree'
+            ? 'Forest & Woodland'
+            : isPhysicalPointObj
+              ? 'Street Furniture & Amenity'
+              : '3D Tree & Landmark',
+        cartoLabel: lm.cartoLabel || `Landmark (${lm.landmarkType})`,
+        primaryTag: lm.primaryTag || `man_made=${lm.landmarkType}`,
+        subtype: lm.landmarkType,
+        height: lm.height,
+        heightFormatted: `${lm.height.toFixed(1)}m`,
+        elevation: lmCtx?.baseY ?? ELEVATION_POLICY.PARKS,
+        osmTags: sanitizeOsmTags(lm.osmTags),
+      };
 
       if (lm.landmarkType === 'tree') {
         if (treePlacements.length < MAX_SCENE_TREES) {
@@ -4306,15 +4295,18 @@ export class GeometryBuilder {
             leafType: lm.leafType || 'broadleaved',
             info,
           });
+          if (lm.sourceFeatureId) renderedSourceIds.add(lm.sourceFeatureId);
         }
-        if (lm.sourceFeatureId) renderedSourceIds.add(lm.sourceFeatureId);
-      } else if (isStreetFurniture) {
+      } else if (isPhysicalPointObj) {
         streetFurnitureLandmarks.push(lm);
-        if (lm.sourceFeatureId) renderedSourceIds.add(lm.sourceFeatureId);
-      } else if (lm.landmarkType !== 'poi' && lm.landmarkType !== 'transit_stop') {
+      } else if (
+        lm.landmarkType !== 'poi' &&
+        lm.landmarkType !== 'transit_stop' &&
+        lm.representationMode !== 'metadata_only' &&
+        lm.representationMode !== 'excluded_non_physical'
+      ) {
         // Render 3D physical towers, masts, wind turbines, windmills, chimneys, cranes, monuments
         structuralLandmarks.push(lm);
-        if (lm.sourceFeatureId) renderedSourceIds.add(lm.sourceFeatureId);
       }
     }
 
@@ -4592,9 +4584,11 @@ export class GeometryBuilder {
             subtype: lm.landmarkType,
             height: Number(h.toFixed(1)),
             heightFormatted: `${h.toFixed(1)}m`,
+            elevation: lm.resolvedContext?.baseY ?? ELEVATION_POLICY.PARKS,
             osmTags: sanitizeOsmTags(lm.osmTags),
           },
         });
+        if (lm.sourceFeatureId) renderedSourceIds.add(lm.sourceFeatureId);
       }
 
       const tMergeLm0 = performance.now();
@@ -4615,64 +4609,141 @@ export class GeometryBuilder {
       }
     }
 
-    // 5. Composite 3D Street Furniture & Micro-Amenities (Benches, Waste Bins, Street Lamps, Bike Racks, Fountains, Shelters)
+    // 5. Physical Point Objects (Access Control, Entrances, Public Transport, Traffic Control & Street Furniture)
     const furnitureByStyle = new Map<
-      'wood' | 'metal' | 'lamp' | 'stone',
+      FurnitureStyleGroup,
       Array<{ geom: THREE.BufferGeometry; info: InspectableFeatureInfo }>
     >();
-    const furnitureMaterials = new Map<'wood' | 'metal' | 'lamp' | 'stone', THREE.MeshStandardMaterial>();
+    const furnitureMaterials = new Map<FurnitureStyleGroup, THREE.MeshStandardMaterial>();
+
+    const resolveFurnitureStyleSpec = (
+      styleGroup: FurnitureStyleGroup,
+      t: MapStyleTheme
+    ): { color: string; roughness: number; metalness: number } => {
+      const color =
+        styleGroup === 'wood'
+          ? t.id === 'blueprint'
+            ? '#48cae4'
+            : (t.foliageColors?.trunk ?? '#b45309')
+          : styleGroup === 'metal'
+            ? t.id === 'daylight'
+              ? '#475569'
+              : '#8b95a1'
+            : styleGroup === 'lamp'
+              ? t.id === 'daylight'
+                ? '#334155'
+                : t.id.startsWith('natural_')
+                  ? '#5a636a'
+                  : '#fde047'
+              : styleGroup === 'transit'
+                ? t.id === 'blueprint'
+                  ? '#90e0ef'
+                  : t.id.startsWith('natural_')
+                    ? '#2f658d'
+                    : '#0284c7'
+                : styleGroup === 'signal'
+                  ? t.id === 'blueprint'
+                    ? '#caf0f8'
+                    : t.id.startsWith('natural_')
+                      ? '#475259'
+                      : '#334155'
+                  : styleGroup === 'marking'
+                    ? t.id === 'blueprint'
+                      ? '#caf0f8'
+                      : '#e2e8f0'
+                    : styleGroup === 'entrance'
+                      ? t.id === 'blueprint'
+                        ? '#48cae4'
+                        : t.id.startsWith('natural_')
+                          ? '#5c4b3c'
+                          : '#78350f'
+                      : t.id === 'daylight'
+                        ? '#94a3b8'
+                        : t.id.startsWith('natural_')
+                          ? '#8d8b85'
+                          : '#38bdf8';
+
+      const roughness =
+        styleGroup === 'wood' || styleGroup === 'entrance'
+          ? 0.75
+          : styleGroup === 'marking'
+            ? 0.85
+            : styleGroup === 'metal' || styleGroup === 'transit' || styleGroup === 'signal'
+              ? 0.42
+              : styleGroup === 'lamp'
+                ? 0.35
+                : 0.55;
+      const metalness =
+        styleGroup === 'wood' || styleGroup === 'entrance' || styleGroup === 'marking'
+          ? 0.08
+          : styleGroup === 'metal' || styleGroup === 'transit' || styleGroup === 'signal'
+            ? 0.62
+            : styleGroup === 'lamp'
+              ? 0.55
+              : 0.2;
+      return { color, roughness, metalness };
+    };
 
     if (streetFurnitureLandmarks.length > 0) {
       for (const lm of streetFurnitureLandmarks) {
         try {
-          const { geom, styleGroup } = buildStreetFurnitureGeometry(lm);
-          resourceManager.registerGeometry(geom);
-          if (!furnitureByStyle.has(styleGroup)) {
-            furnitureByStyle.set(styleGroup, []);
+          const parts = buildPhysicalPointObjectGeometry(lm, lm.resolvedContext);
+          if (parts.length === 0) continue;
+
+          const category =
+            lm.physicalDomain === 'access_control'
+              ? 'Access & Barrier'
+              : lm.physicalDomain === 'building_entrance'
+                ? 'Building Entrance'
+                : lm.physicalDomain === 'public_transport'
+                  ? 'Public Transport'
+                  : lm.physicalDomain === 'traffic_control'
+                    ? 'Traffic Control'
+                    : 'Street Furniture & Amenity';
+
+          const info: InspectableFeatureInfo = {
+            id: lm.id,
+            sourceFeatureId: lm.sourceFeatureId || lm.id,
+            name: lm.name || lm.cartoLabel || 'Physical Object',
+            category,
+            cartoLabel: lm.cartoLabel || `Object (${lm.landmarkType})`,
+            primaryTag: lm.primaryTag || `amenity=${lm.landmarkType}`,
+            subtype: lm.landmarkType,
+            width: lm.width,
+            height: Number(lm.height.toFixed(2)),
+            heightFormatted: `${lm.height.toFixed(1)}m`,
+            elevation: lm.resolvedContext?.baseY ?? ELEVATION_POLICY.PARKS,
+            layer: lm.layer,
+            isBridge: lm.isBridge,
+            isTunnel: lm.isTunnel,
+            placementClassification: lm.placementClassification,
+            osmTags: sanitizeOsmTags(lm.osmTags),
+          };
+
+          let emittedParts = 0;
+          for (const part of parts) {
+            if (!part.geom || !part.geom.attributes.position || part.geom.attributes.position.count === 0) {
+              part.geom?.dispose();
+              continue;
+            }
+            resourceManager.registerGeometry(part.geom);
+            if (!furnitureByStyle.has(part.styleGroup)) {
+              furnitureByStyle.set(part.styleGroup, []);
+            }
+            furnitureByStyle.get(part.styleGroup)!.push({
+              geom: part.geom,
+              info,
+            });
+            emittedParts += 1;
           }
-          furnitureByStyle.get(styleGroup)!.push({
-            geom,
-            info: {
-              id: lm.id,
-              sourceFeatureId: lm.sourceFeatureId || lm.id,
-              name: lm.name || lm.cartoLabel || 'Street Furniture',
-              category: 'Street Furniture & Amenity',
-              cartoLabel: lm.cartoLabel || `Amenity (${lm.landmarkType})`,
-              primaryTag: lm.primaryTag || `amenity=${lm.landmarkType}`,
-              subtype: lm.landmarkType,
-              height: Number(lm.height.toFixed(2)),
-              heightFormatted: `${lm.height.toFixed(1)}m`,
-              elevation: ELEVATION_POLICY.PARKS,
-              osmTags: sanitizeOsmTags(lm.osmTags),
-            },
-          });
+
+          if (emittedParts > 0 && lm.sourceFeatureId) {
+            renderedSourceIds.add(lm.sourceFeatureId);
+          }
         } catch (err) {
-          console.warn(`Skipping invalid street furniture ${lm.id}`, err);
+          console.warn(`Skipping invalid physical point object ${lm.id}`, err);
         }
       }
-
-      const stylePalette: Record<'wood' | 'metal' | 'lamp' | 'stone', { color: string; roughness: number; metalness: number }> = {
-        wood: {
-          color: theme.id === 'blueprint' ? '#48cae4' : '#b45309',
-          roughness: 0.75,
-          metalness: 0.15,
-        },
-        metal: {
-          color: theme.id === 'daylight' ? '#475569' : '#94a3b8',
-          roughness: 0.4,
-          metalness: 0.7,
-        },
-        lamp: {
-          color: theme.id === 'daylight' ? '#334155' : '#fde047',
-          roughness: 0.3,
-          metalness: 0.6,
-        },
-        stone: {
-          color: theme.id === 'daylight' ? '#94a3b8' : '#38bdf8',
-          roughness: 0.5,
-          metalness: 0.25,
-        },
-      };
 
       furnitureByStyle.forEach((items, styleGroup) => {
         const tMergeFurn0 = performance.now();
@@ -4680,19 +4751,22 @@ export class GeometryBuilder {
         barriersAndLandmarksMergeMs += performance.now() - tMergeFurn0;
         if (mergedFurnGeo) {
           resourceManager.registerGeometry(mergedFurnGeo);
-          const p = stylePalette[styleGroup];
+          const p = resolveFurnitureStyleSpec(styleGroup, theme);
           const mat = resourceManager.registerMaterial(
             new THREE.MeshStandardMaterial({
               color: p.color,
               roughness: p.roughness,
               metalness: p.metalness,
+              polygonOffset: styleGroup === 'marking',
+              polygonOffsetFactor: styleGroup === 'marking' ? -2 : 0,
+              polygonOffsetUnits: styleGroup === 'marking' ? -2 : 0,
             })
           );
           furnitureMaterials.set(styleGroup, mat);
 
           const furnMesh = new THREE.Mesh(mergedFurnGeo, mat);
           furnMesh.name = `StreetFurniture_${styleGroup}`;
-          furnMesh.castShadow = true;
+          furnMesh.castShadow = styleGroup !== 'marking';
           furnMesh.receiveShadow = true;
           furnMesh.userData = { faceRanges };
           foliageGroup.add(furnMesh);
@@ -5181,15 +5255,7 @@ export class GeometryBuilder {
         pitchMarkingMat.color.set(newTheme.id === 'blueprint' ? '#90e0ef' : '#e2e8f0');
       }
       furnitureMaterials.forEach((mat, styleGroup) => {
-        if (styleGroup === 'wood') {
-          mat.color.set(newTheme.id === 'blueprint' ? '#48cae4' : '#b45309');
-        } else if (styleGroup === 'metal') {
-          mat.color.set(newTheme.id === 'daylight' ? '#475569' : '#94a3b8');
-        } else if (styleGroup === 'lamp') {
-          mat.color.set(newTheme.id === 'daylight' ? '#334155' : '#fde047');
-        } else if (styleGroup === 'stone') {
-          mat.color.set(newTheme.id === 'daylight' ? '#94a3b8' : '#38bdf8');
-        }
+        mat.color.set(resolveFurnitureStyleSpec(styleGroup, newTheme).color);
       });
 
       wallMat.color.set(newTheme.buildingWallColor);

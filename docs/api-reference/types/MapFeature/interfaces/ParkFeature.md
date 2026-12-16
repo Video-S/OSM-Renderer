@@ -6,7 +6,7 @@
 
 # Interface: ParkFeature
 
-Defined in: types/MapFeature.ts:394
+Defined in: types/MapFeature.ts:448
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:394
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:405
+Defined in: types/MapFeature.ts:459
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:405
 
 > `optional` **has3DFoliage?**: `boolean`
 
-Defined in: types/MapFeature.ts:403
+Defined in: types/MapFeature.ts:457
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:403
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:395
+Defined in: types/MapFeature.ts:449
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:395
 
 > `optional` **leafType?**: `"broadleaved"` \| `"needleleaved"` \| `"mixed"` \| `"leafless"`
 
-Defined in: types/MapFeature.ts:404
+Defined in: types/MapFeature.ts:458
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:404
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:398
+Defined in: types/MapFeature.ts:452
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:398
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:407
+Defined in: types/MapFeature.ts:461
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:407
 
 > `optional` **physicalSurface?**: `string`
 
-Defined in: types/MapFeature.ts:401
+Defined in: types/MapFeature.ts:455
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:401
 
 > **polygon**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:399
+Defined in: types/MapFeature.ts:453
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:399
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:406
+Defined in: types/MapFeature.ts:460
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:406
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:396
+Defined in: types/MapFeature.ts:450
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: types/MapFeature.ts:396
 
 > **subtype**: `string`
 
-Defined in: types/MapFeature.ts:400
+Defined in: types/MapFeature.ts:454
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: types/MapFeature.ts:400
 
 > `optional` **surfaceRole?**: `"physical_ground_cover"` \| `"functional_area"` \| `"paved_civic"`
 
-Defined in: types/MapFeature.ts:402
+Defined in: types/MapFeature.ts:456
 
 ***
 
@@ -110,4 +110,4 @@ Defined in: types/MapFeature.ts:402
 
 > **type**: `"park"`
 
-Defined in: types/MapFeature.ts:397
+Defined in: types/MapFeature.ts:451

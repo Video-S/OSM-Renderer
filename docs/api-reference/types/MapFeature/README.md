@@ -24,6 +24,7 @@
 - [MapStyleTheme](interfaces/MapStyleTheme.md)
 - [ParkFeature](interfaces/ParkFeature.md)
 - [PointLandmarkFeature](interfaces/PointLandmarkFeature.md)
+- [PointLandmarkResolvedContext](interfaces/PointLandmarkResolvedContext.md)
 - [ProcessedMapData](interfaces/ProcessedMapData.md)
 - [RailwayFeature](interfaces/RailwayFeature.md)
 - [RawGeoJsonProperties](interfaces/RawGeoJsonProperties.md)

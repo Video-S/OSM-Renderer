@@ -6,7 +6,7 @@
 
 # Interface: WaterBodyFeature
 
-Defined in: types/MapFeature.ts:356
+Defined in: types/MapFeature.ts:410
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:356
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:369
+Defined in: types/MapFeature.ts:423
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:369
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:357
+Defined in: types/MapFeature.ts:411
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:357
 
 > `optional` **intermittent?**: `boolean`
 
-Defined in: types/MapFeature.ts:367
+Defined in: types/MapFeature.ts:421
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:367
 
 > `optional` **isBridge?**: `boolean`
 
-Defined in: types/MapFeature.ts:363
+Defined in: types/MapFeature.ts:417
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:363
 
 > `optional` **isTunnel?**: `boolean`
 
-Defined in: types/MapFeature.ts:364
+Defined in: types/MapFeature.ts:418
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:364
 
 > `optional` **layer?**: `number`
 
-Defined in: types/MapFeature.ts:365
+Defined in: types/MapFeature.ts:419
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:365
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:360
+Defined in: types/MapFeature.ts:414
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:360
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:371
+Defined in: types/MapFeature.ts:425
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:371
 
 > `optional` **placementClassification?**: [`InfrastructurePlacementClassification`](InfrastructurePlacementClassification.md)
 
-Defined in: types/MapFeature.ts:366
+Defined in: types/MapFeature.ts:420
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:366
 
 > **polygon**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:361
+Defined in: types/MapFeature.ts:415
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: types/MapFeature.ts:361
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:370
+Defined in: types/MapFeature.ts:424
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: types/MapFeature.ts:370
 
 > `optional` **seasonal?**: `boolean`
 
-Defined in: types/MapFeature.ts:368
+Defined in: types/MapFeature.ts:422
 
 ***
 
@@ -110,7 +110,7 @@ Defined in: types/MapFeature.ts:368
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:358
+Defined in: types/MapFeature.ts:412
 
 ***
 
@@ -118,7 +118,7 @@ Defined in: types/MapFeature.ts:358
 
 > **type**: `"water"`
 
-Defined in: types/MapFeature.ts:359
+Defined in: types/MapFeature.ts:413
 
 ***
 
@@ -126,4 +126,4 @@ Defined in: types/MapFeature.ts:359
 
 > **waterType**: [`WaterBodyType`](../type-aliases/WaterBodyType.md)
 
-Defined in: types/MapFeature.ts:362
+Defined in: types/MapFeature.ts:416

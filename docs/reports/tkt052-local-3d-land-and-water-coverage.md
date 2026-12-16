@@ -1,6 +1,6 @@
 # TKT-052 — Local 3D Land, Ground Cover and Water Coverage
 
-> **Status: `in_progress` (2026-12-15).** Implementation, automated regression suites, lint, build, API documentation, and synthetic + real-Hengelo-fixture verification are complete in the development sandbox. **Canonical Overijssel 9-shard baking (`data/osm/tkt052-candidate`), matched empirical comparison against `data/osm/tkt051-candidate-v2/mosaic.json`, and visual QA belong to the project owner and remain open.**
+> **Status: `closed` (2026-12-16).** Owner accepted the visual quality and perceived performance of the canonical 9-shard TKT-052 candidate (`data/osm/tkt052-candidate/mosaic.json`, 144/144 tiles). Empirical artifacts: [`audit.json`](../../public/assets/aistudio/audit_694c06df.json) · [`audit.md`](../../public/assets/aistudio/audit_3e927069.md) · [`cost-vs-tkt051-v2.json`](../../public/assets/aistudio/cost-vs-tkt051-v2_e5ad72cd.json). Full-region asset preparation and broader seam verification (`TKT-032`/`TKT-034`) remain explicitly deferred.
 
 ---
 
@@ -10,11 +10,45 @@ TKT-052 improves the correctness and completeness of Local 3D land surfaces, nat
 
 | Evidence category | Status in this report |
 | --- | --- |
-| Code implementation (`src/world/`, `src/styles/`, `src/types/`, `src/server/`, `scripts/`) | **Implemented** |
+| Code implementation (`src/world/`, `src/styles/`, `src/types/`, `src/server/`, `scripts/`) | **Implemented & accepted** |
 | Deterministic unit, integration, cross-shard, audit, and cost-comparison tests | **Tested in synthetic harness + real Hengelo S1–S3 fixtures** |
 | `npm run lint`, `npm run build`, `npm run docs:api`, full 624-test regression suite | **Verified locally (0 new failures)** |
-| Canonical 9-shard Overijssel bake (`data/osm/tkt052-candidate`), integrity check, coverage audit & comparison vs. `data/osm/tkt051-candidate-v2/mosaic.json` | **Unverified locally — pending owner execution** (canonical `data/osm/` assets absent in sandbox) |
-| Visual QA & final ticket acceptance | **Pending owner inspection** (no LLM-based visual testing performed) |
+| Canonical 9-shard Overijssel bake (`data/osm/tkt052-candidate`), integrity check, coverage audit & comparison vs. `data/osm/tkt051-candidate-v2/mosaic.json` | **Owner-verified (`2026-12-16`)** — 144 matched tiles, 0 shard origin differences, 0 non-land/water triangle deltas, 0 metadata-only land/water `featureInfos`, 0 unexplained losses reported by existing audit |
+| Visual QA, perceived performance & final ticket acceptance | **Owner-accepted (`2026-12-16`)** (qualitative hardware acceptance; not a new formal hardware benchmark; covers 9-shard verification region only) |
+
+### 1.1 Owner-Accepted Empirical Results (9-Shard Matched Comparison, 144 Tiles)
+
+Comparison uses identical geographic bounds, bake settings, and shard origins across all 144 tiles (`data/osm/tkt051-candidate-v2/mosaic.json` vs. `data/osm/tkt052-candidate/mosaic.json`):
+
+| Metric | TKT-051 v2 | TKT-052 | Delta |
+| --- | ---: | ---: | ---: |
+| Decoded triangles | 56,530,391 | 57,514,934 | +984,543 (+1.74%) |
+| Static triangles | 7,184,717 | 7,210,940 | +26,223 (+0.36%) |
+| Compressed payload bytes | 173,432,667 | 174,148,913 | +716,246 (+0.41%) |
+| Land/water features | 37,188 | 39,646 | +2,458 |
+| Static batches | 6,015 | 6,343 | +328 |
+| Foliage instances | 366,458 | 373,778 | +7,320 |
+| Unique material slots | 141 | 162 | +21 |
+
+Additional empirical evidence (`audit_694c06df.json`, `audit_3e927069.md`, `cost-vs-tkt051-v2_e5ad72cd.json`):
+
+- `2,458` additional land/water features in the matched comparison.
+- `2,372` rendered shrubbery source identities.
+- `1,352` rendered explicit surface override identities.
+- `133` rendered intermittent/seasonal water identities.
+- `43,908` geometry-backed land/water fragments and `0` metadata-only land/water `featureInfos`.
+- `0` unexplained feature losses reported by the existing audit (`1,235` intentionally excluded identities and `163` superseded surfaces accounted for explicitly).
+- `15,600` fewer unsupported elements in the province-wide catalogue simulation.
+- `0` triangle changes in buildings, roads, railways, and barriers.
+- All three Regional 2D completeness reconciliations remain clean (`454,890` buildings, `127,466` highways, `147,949` land/water).
+- The additional foliage instances (`+7,320`) account for `958,320` of the `984,543` additional decoded triangles. This is accepted and does not warrant speculative optimization.
+
+### 1.2 Documented Qualifications
+
+1. The Local 3D land/water audit does not independently establish completeness before GeoJSON conversion.
+2. The accepted candidate covers only the nine-shard verification region (`12×12` = 144 tiles).
+3. Hardware performance was accepted qualitatively, not measured through a new formal benchmark.
+4. Full-region asset preparation and broader seam verification (`TKT-032`/`TKT-034`) remain outstanding.
 
 ---
 
@@ -126,12 +160,13 @@ This fixture comparison isolates geometry overhead on real urban Hengelo data; i
 
 ---
 
-## 5. Remaining Limitations & Open Gates
+## 5. Remaining Limitations & Qualifications
 
-1. **No canonical Overijssel assets in sandbox:** Full 9-shard Overijssel baking, SQLite-reconciled `LocalLandWaterAudit` counts, and empirical cost deltas against `data/osm/tkt051-candidate-v2/mosaic.json` could not be executed here and must be run by the owner.
-2. **Owner visual QA pending:** Material contrast across all 7 themes, `natural=shrubbery` legibility next to `grass`/`scrub`/`forest`, explicit `surface=*` pitches/plazas/parking lots, intermittent waterways, multipolygon islands, and bridge/under-bridge hydrology require owner visual inspection.
-3. **Broader regional gates unchanged:** `TKT-032` (full cross-shard semantic continuity) and `TKT-034` (full-Twente rebake/acceptance) remain open and explicitly outside TKT-052's closure criteria.
-4. **Terrain & bathymetry:** Ground cover and surface water remain planar on the existing flat/layered elevation policy; terrain excavation, slopes, and water depths are not invented from missing OSM data.
+1. **Pre-GeoJSON audit boundary:** The Local 3D land/water audit reconciles baked tile outputs against SQLite expectations for eligible land/water records, but does not independently establish completeness before GeoJSON conversion (`OverijsselOsmStore` / `osmtogeojson`).
+2. **9-shard verification scope:** The owner-accepted empirical candidate (`data/osm/tkt052-candidate/mosaic.json`) covers only the 9-shard (`12×12` = 144 tiles) verification region. Full-region asset preparation remains deferred.
+3. **Qualitative performance acceptance:** Hardware performance was accepted qualitatively during owner visual inspection rather than measured through a new formal hardware benchmark. The `+958,320` decoded foliage triangles (`+7,320` foliage instances) are accepted and do not warrant speculative optimization.
+4. **Broader regional gates unchanged:** `TKT-032` (full cross-shard semantic continuity) and `TKT-034` (full-Twente rebake/acceptance) remain open and explicitly outside TKT-052's closure criteria.
+5. **Terrain & bathymetry:** Ground cover and surface water remain planar on the existing flat/layered elevation policy; terrain excavation, slopes, and water depths are not invented from missing OSM data.
 
 ---
 

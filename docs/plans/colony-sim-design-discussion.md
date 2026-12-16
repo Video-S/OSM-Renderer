@@ -544,3 +544,34 @@ The example should exercise actual geographic queries, multimodal navigation, en
 ### 17.6 Open decisions and scope
 
 The owner has not settled a roadmap. The above requirements and promising concepts inform future planning, but no ordering of coverage audits, rendering improvements, full-region baking, semantic extraction, navigation, API work or example development is fixed. Repository/package boundaries, data formats, algorithms, compatibility/versioning policies, API details and quantitative release criteria remain open. No existing ticket status, current implementation claim, full-region bake or gameplay authorization changes as a result of recording this discussion.
+
+---
+
+## 18. Enduring Product Principle: Proportional Physical Representation (`2026-12-16`)
+
+As the project evolves into an independently consumable World Builder grounded in real-world geography, geographic completeness and correctness are governed by an enduring product requirement that spans all future data, semantic, navigation, and rendering work (not merely a single ticket):
+
+> **Every mapped, physically existing feature should have an appropriate representation in the world.**
+
+### 18.1 Proportional representation
+
+Appropriate representation does **not** require photorealistic meshes or bespoke 3D models for every feature. Representation should be proportional to:
+
+- The information actually mapped in the source dataset,
+- The physical characteristics and scale of the feature, and
+- Computational and memory cost across live and baked pipelines.
+
+### 18.2 Three-way ontological distinction
+
+Pipelines, schemas, audits, and renderers must distinguish explicitly between:
+
+1. **Physical objects, structures, and surfaces** (e.g., buildings, roads, railways, walls, fences, hedges, gates, bollards, shelters, platforms, crossings with physical markings, traffic signals, benches, water bodies, ground cover).
+2. **Semantic properties of physical features** (e.g., speed limits, access rules, one-way flags, `give_way` / priority rules, lane usage, material metadata, entrance roles, opening permissions) — which qualify physical entities without necessarily implying standalone physical geometry.
+3. **Abstract geographic entities and metadata** (e.g., administrative boundaries, transit routes and stop-area relations, `public_transport=stop_position` markers, addresses, notes, lifecycle/demolished records) — which carry identity and relational meaning without becoming physical obstacles in 3D space.
+
+### 18.3 Mapped facts, uncertainty, and architectural independence
+
+- **Mapped facts take precedence over inferred defaults:** explicit dimensions, materials, subtypes, vertical placement, and physical presence tags govern representation before fallback defaults are applied.
+- **Explicit accounting for uncertainty and gaps:** when source data is incomplete, ambiguous, intentionally excluded, metadata-only, or unsupported, pipelines and coverage audits must record that disposition explicitly rather than silently dropping features or fabricating unsupported detail.
+- **Independent authoritative world representation:** rendering must remain a consumer of geographic data, never the authoritative source of truth for semantic world representation, navigation, collision, or simulation.
+

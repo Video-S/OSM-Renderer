@@ -19,6 +19,7 @@ import {
   generateRoadRibbon,
   GeometryBuilder,
   resolveBarrierStructuralContexts,
+  resolvePhysicalObjectContexts,
   SceneResourceManager,
   type BuiltSceneGeometry,
   type GeometryBuilderOptions,
@@ -586,6 +587,15 @@ export function ingestCanonicalStudyGeoJson(
     data.railways || []
   );
 
+  const physicalObjectPlan = resolvePhysicalObjectContexts({
+    barriers: data.barriers || [],
+    landmarks: data.landmarks || [],
+    roads: data.roads || [],
+    railways: data.railways || [],
+    buildings: data.buildings || [],
+    landuse: data.landuse || [],
+  });
+
   const ingestTimeMs = Number((performance.now() - t0).toFixed(2));
   return {
     grid,
@@ -604,6 +614,7 @@ export function ingestCanonicalStudyGeoJson(
       railwayDensifiedPointsByEdgeId,
       atGradeRoadPlan,
       barrierResolution,
+      physicalObjectPlan,
       tunnelEntrances,
       existingParkingSpaceBoxes,
       planarResolution: {
@@ -717,7 +728,7 @@ export function sliceStudyInputsForTile(
   });
 
   const barriers: BarrierFeature[] = data.barriers.filter((bar) => {
-    const bb = computePointsBBox(bar.points);
+    const bb = bar.polygon ? computeRingBBox(bar.polygon) : computePointsBBox(bar.points);
     return bb ? boxesOverlap2D(bb, collar, 8) : false;
   });
 

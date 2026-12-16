@@ -8,4 +8,4 @@
 
 > `const` **SUPPORTED\_PARK\_LEISURE**: `Set`\<`string`\>
 
-Defined in: world/FeatureCatalogue.ts:165
+Defined in: world/FeatureCatalogue.ts:184

@@ -280,10 +280,10 @@ test('Tunnel elevations provide subterranean clearance', () => {
   );
 });
 
-test('Classification correctly filters point infrastructure into unsupported rather than malformed', () => {
+test('Classification distinguishes supported physical point objects from unsupported topology points', () => {
   const trafficSignal = classifyGeoJsonFeature({ highway: 'traffic_signals' }, 'Point');
-  assert.equal(trafficSignal.category, 'unsupported');
-  assert.equal(trafficSignal.primaryTag, 'highway=traffic_signals:point');
+  assert.equal(trafficSignal.category, 'landmark');
+  assert.equal(trafficSignal.primaryTag, 'highway=traffic_signals');
 
   const railSwitch = classifyGeoJsonFeature({ railway: 'switch' }, 'Point');
   assert.equal(railSwitch.category, 'unsupported');
@@ -299,11 +299,11 @@ test('LocalGeoJsonProvider processes fixture with deduplication and accurate dia
   // 1. Raw source features received
   assert.equal(diag.sourceFeaturesReceived, 10, 'Received all 10 raw features');
 
-  // 2. Skipped unsupported (2 point infrastructure features: traffic signals & rail switch)
-  assert.equal(diag.skippedUnsupported.total, 2, '2 point infrastructure features marked unsupported');
+  // 2. Skipped unsupported (1 topology point feature: rail switch; traffic_signals is supported under TKT-053)
+  assert.equal(diag.skippedUnsupported.total, 1, '1 unsupported point infrastructure feature (railway=switch)');
 
-  // 3. Classified source features: 8 features (3 roads + 1 dup + 1 bridge + 1 canal + 1 landuse + 1 railway)
-  assert.equal(diag.sourceFeaturesClassified, 8);
+  // 3. Classified source features: 9 features (3 roads + 1 dup + 1 bridge + 1 canal + 1 landuse + 1 railway + 1 traffic_signals)
+  assert.equal(diag.sourceFeaturesClassified, 9);
 
   // 4. Multipart feature: MultiLineString railway yielded 2 parsed feature parts during parseGeoJson
   assert.equal(diag.parsedFeatureParts?.byCategory.railways, 2, 'MultiLineString generated 2 parsed railway parts');

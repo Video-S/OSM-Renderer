@@ -183,7 +183,13 @@ function applyVerifiedNodeIdsToGeoJson(
   for (const feature of geojson.features) {
     if (!feature || !feature.geometry) continue;
     const geom = feature.geometry;
-    if (geom.type !== 'LineString' && geom.type !== 'MultiLineString') continue;
+    if (
+      geom.type !== 'LineString' &&
+      geom.type !== 'MultiLineString' &&
+      geom.type !== 'Polygon'
+    ) {
+      continue;
+    }
 
     const wayId = extractCandidateWayId(feature);
     if (!wayId) continue;
@@ -207,6 +213,14 @@ function applyVerifiedNodeIdsToGeoJson(
         if (alignedParts.length === 1) {
           feature.properties._nodeIds = alignedParts[0];
         }
+      }
+    } else if (geom.type === 'Polygon' && Array.isArray(geom.coordinates) && Array.isArray(geom.coordinates[0])) {
+      // Closed OSM ways (buildings, closed barrier loops) converted to Polygon by osmtogeojson:
+      // verify forward or reversed ring alignment against way node refs so entrance/gate nodes match by OSM ID.
+      const outerRing = geom.coordinates[0];
+      const aligned = verifyLineStringAlignment(outerRing, wayData, nodesById);
+      if (aligned) {
+        feature.properties._ringNodeIds = aligned;
       }
     }
   }

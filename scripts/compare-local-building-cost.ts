@@ -22,9 +22,23 @@ export function geometryCost(t: DecodedTilePayload, m: TileManifestEntry) {
   const staticBatchesByLayer: Counts = {};
   const instancedBatchesByLayer: Counts = {};
   const instancesByLayer: Counts = {};
+  let physicalPointObjectTris = 0;
+  let physicalPointObjectBatches = 0;
+  let structuralLandmarkTris = 0;
+  let structuralLandmarkBatches = 0;
   for (const mesh of t.meshes) {
     inc(staticBatchesByLayer, mesh.layer, 1);
     for (const slot of mesh.materialSlotKeys) materialSlots.add(slot);
+    if (mesh.layer === 'foliage') {
+      const meshTris = Math.floor((mesh.indices?.length ?? Math.floor(mesh.positions.length / 3)) / 3);
+      if (mesh.name.startsWith('StreetFurniture_')) {
+        physicalPointObjectTris += meshTris;
+        physicalPointObjectBatches += 1;
+      } else if (mesh.name === 'PointLandmarks_3D') {
+        structuralLandmarkTris += meshTris;
+        structuralLandmarkBatches += 1;
+      }
+    }
   }
   for (const batch of t.instancedBatches) {
     inc(instancedBatchesByLayer, batch.layer, 1);
@@ -35,8 +49,10 @@ export function geometryCost(t: DecodedTilePayload, m: TileManifestEntry) {
   const parksTris = g.byLayer.parks?.triangles ?? 0;
   const waterTris = g.byLayer.water?.triangles ?? 0;
   const foliageTris = g.byLayer.foliage?.triangles ?? 0;
+  const barriersTris = g.byLayer.barriers?.triangles ?? 0;
   const landAndWaterStatic = landuseTris + parksTris + waterTris;
   const landAndWater = landAndWaterStatic + foliageTris;
+  const physicalObjectsAndBarriers = barriersTris + physicalPointObjectTris + structuralLandmarkTris;
 
   const counts: Counts = {
     manifest: m.triCount,
@@ -58,6 +74,13 @@ export function geometryCost(t: DecodedTilePayload, m: TileManifestEntry) {
     landAndWaterStatic,
     landAndWater,
     nonLandAndWater: g.totalTriangles - landAndWater,
+    barriersTriangles: barriersTris,
+    physicalPointObjectTriangles: physicalPointObjectTris,
+    physicalPointObjectBatches,
+    structuralLandmarkTriangles: structuralLandmarkTris,
+    structuralLandmarkBatches,
+    physicalObjectsAndBarriers,
+    nonPhysicalObjects: g.totalTriangles - physicalObjectsAndBarriers,
     decodedMinusHeader: g.totalTriangles - t.totalTriangles,
     headerMinusManifest: t.totalTriangles - m.triCount,
   };
@@ -122,6 +145,8 @@ function read(input: ReturnType<typeof open>, target: Set<string>) {
     tiles = new Map<string, { counts: Counts; origin: string }>();
   const volumes = new Set<string>();
   const landWaterFeatures = new Set<string>();
+  const barrierFeatures = new Set<string>();
+  const physicalPointObjectFeatures = new Set<string>();
   const uniqueMaterialSlots = new Set<string>();
   let policy = '';
   for (const shard of plan.shards) {
@@ -168,6 +193,8 @@ function read(input: ReturnType<typeof open>, target: Set<string>) {
         const counts = geometryCost(t, m);
         const ids = new Set<string>();
         const lwIds = new Set<string>();
+        const barIds = new Set<string>();
+        const ptObjIds = new Set<string>();
         for (const mesh of t.meshes) {
           for (const slot of mesh.materialSlotKeys) uniqueMaterialSlots.add(slot);
           if (mesh.layer === 'buildings') {
@@ -184,6 +211,21 @@ function read(input: ReturnType<typeof open>, target: Set<string>) {
               .map((r) => r.infoIdx);
             if (mesh.singleFeatureIdx >= 0) indices.push(mesh.singleFeatureIdx);
             for (const i of indices) lwIds.add(t.featureInfos[i].id);
+          } else if (mesh.layer === 'barriers') {
+            const indices = mesh.faceRanges
+              .filter((r) => r.endFace > r.startFace)
+              .map((r) => r.infoIdx);
+            if (mesh.singleFeatureIdx >= 0) indices.push(mesh.singleFeatureIdx);
+            for (const i of indices) barIds.add(t.featureInfos[i].id);
+          } else if (
+            mesh.layer === 'foliage' &&
+            (mesh.name.startsWith('StreetFurniture_') || mesh.name === 'PointLandmarks_3D')
+          ) {
+            const indices = mesh.faceRanges
+              .filter((r) => r.endFace > r.startFace)
+              .map((r) => r.infoIdx);
+            if (mesh.singleFeatureIdx >= 0) indices.push(mesh.singleFeatureIdx);
+            for (const i of indices) ptObjIds.add(t.featureInfos[i].id);
           }
         }
         for (const batch of t.instancedBatches) {
@@ -191,8 +233,12 @@ function read(input: ReturnType<typeof open>, target: Set<string>) {
         }
         for (const fid of ids) volumes.add(fid);
         for (const fid of lwIds) landWaterFeatures.add(fid);
+        for (const fid of barIds) barrierFeatures.add(fid);
+        for (const fid of ptObjIds) physicalPointObjectFeatures.add(fid);
         counts.buildingFragments = ids.size;
         counts.landAndWaterFragments = lwIds.size;
+        counts.barrierFragments = barIds.size;
+        counts.physicalPointObjectFragments = ptObjIds.size;
         tiles.set(id, { counts, origin: [meta.minTx, meta.minTy].join('/') });
         for (const [k, v] of Object.entries(counts)) inc(totals, k, v);
       }
@@ -203,6 +249,8 @@ function read(input: ReturnType<typeof open>, target: Set<string>) {
   if (tiles.size !== target.size) throw Error('Incomplete matched coverage');
   totals.buildingVolumes = volumes.size;
   totals.landAndWaterFeatures = landWaterFeatures.size;
+  totals.barrierFeatures = barrierFeatures.size;
+  totals.physicalPointObjectFeatures = physicalPointObjectFeatures.size;
   totals.uniqueMaterialSlots = uniqueMaterialSlots.size;
   return { policy, totals, tiles, bakeTelemetry: readOptionalBakeTelemetry(base) };
 }
@@ -237,6 +285,9 @@ export function compareMosaics(candidatePath: string, baselinePath: string) {
       buildingDelta: (x.counts['triangles.buildings'] ?? 0) - (y.counts['triangles.buildings'] ?? 0),
       landAndWaterDelta: x.counts.landAndWater - y.counts.landAndWater,
       nonLandAndWaterDelta: x.counts.nonLandAndWater - y.counts.nonLandAndWater,
+      physicalObjectsAndBarriersDelta:
+        x.counts.physicalObjectsAndBarriers - y.counts.physicalObjectsAndBarriers,
+      nonPhysicalObjectsDelta: x.counts.nonPhysicalObjects - y.counts.nonPhysicalObjects,
     };
   });
   return {
@@ -257,6 +308,9 @@ export function compareMosaics(candidatePath: string, baselinePath: string) {
     nonLandAndWaterChanges: differences
       .filter((t) => t.nonLandAndWaterDelta !== 0)
       .sort((a, b) => Math.abs(b.nonLandAndWaterDelta) - Math.abs(a.nonLandAndWaterDelta)),
+    nonPhysicalObjectsChanges: differences
+      .filter((t) => t.nonPhysicalObjectsDelta !== 0)
+      .sort((a, b) => Math.abs(b.nonPhysicalObjectsDelta) - Math.abs(a.nonPhysicalObjectsDelta)),
   };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

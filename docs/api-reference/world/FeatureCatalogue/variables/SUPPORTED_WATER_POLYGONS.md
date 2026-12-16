@@ -8,4 +8,4 @@
 
 > `const` **SUPPORTED\_WATER\_POLYGONS**: `Set`\<`string`\>
 
-Defined in: world/FeatureCatalogue.ts:117
+Defined in: world/FeatureCatalogue.ts:136

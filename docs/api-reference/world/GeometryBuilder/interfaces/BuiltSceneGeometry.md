@@ -6,7 +6,7 @@
 
 # Interface: BuiltSceneGeometry
 
-Defined in: world/GeometryBuilder.ts:267
+Defined in: world/GeometryBuilder.ts:285
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/GeometryBuilder.ts:267
 
 > **barriersGroup**: `Group`
 
-Defined in: world/GeometryBuilder.ts:274
+Defined in: world/GeometryBuilder.ts:292
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/GeometryBuilder.ts:274
 
 > **buildingsGroup**: `Group`
 
-Defined in: world/GeometryBuilder.ts:268
+Defined in: world/GeometryBuilder.ts:286
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: world/GeometryBuilder.ts:268
 
 > **dispose**: () => `void`
 
-Defined in: world/GeometryBuilder.ts:291
+Defined in: world/GeometryBuilder.ts:309
 
 #### Returns
 
@@ -42,7 +42,7 @@ Defined in: world/GeometryBuilder.ts:291
 
 > **foliageGroup**: `Group`
 
-Defined in: world/GeometryBuilder.ts:275
+Defined in: world/GeometryBuilder.ts:293
 
 ***
 
@@ -50,7 +50,7 @@ Defined in: world/GeometryBuilder.ts:275
 
 > **groundMesh**: `Mesh`
 
-Defined in: world/GeometryBuilder.ts:276
+Defined in: world/GeometryBuilder.ts:294
 
 ***
 
@@ -58,7 +58,7 @@ Defined in: world/GeometryBuilder.ts:276
 
 > **infrastructureRenderOptions**: [`InfrastructureRenderOptions`](../../infrastructure/rendering/InfrastructureRenderAdapter/interfaces/InfrastructureRenderOptions.md)
 
-Defined in: world/GeometryBuilder.ts:289
+Defined in: world/GeometryBuilder.ts:307
 
 ***
 
@@ -66,7 +66,7 @@ Defined in: world/GeometryBuilder.ts:289
 
 > **infrastructureRenderPreview**: [`InfrastructureRenderPreviewResult`](../../infrastructure/rendering/InfrastructureRenderAdapter/interfaces/InfrastructureRenderPreviewResult.md)
 
-Defined in: world/GeometryBuilder.ts:290
+Defined in: world/GeometryBuilder.ts:308
 
 ***
 
@@ -74,7 +74,7 @@ Defined in: world/GeometryBuilder.ts:290
 
 > **interactiveMeshes**: `object`
 
-Defined in: world/GeometryBuilder.ts:277
+Defined in: world/GeometryBuilder.ts:295
 
 #### buildings
 
@@ -86,7 +86,7 @@ Defined in: world/GeometryBuilder.ts:277
 
 > **landuseGroup**: `Group`
 
-Defined in: world/GeometryBuilder.ts:273
+Defined in: world/GeometryBuilder.ts:291
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: world/GeometryBuilder.ts:273
 
 > **parksGroup**: `Group`
 
-Defined in: world/GeometryBuilder.ts:272
+Defined in: world/GeometryBuilder.ts:290
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: world/GeometryBuilder.ts:272
 
 > **railwaysGroup**: `Group`
 
-Defined in: world/GeometryBuilder.ts:270
+Defined in: world/GeometryBuilder.ts:288
 
 ***
 
@@ -110,7 +110,7 @@ Defined in: world/GeometryBuilder.ts:270
 
 > **resources**: [`SceneResourceManager`](../../SceneResourceManager/classes/SceneResourceManager.md)
 
-Defined in: world/GeometryBuilder.ts:288
+Defined in: world/GeometryBuilder.ts:306
 
 ***
 
@@ -118,7 +118,7 @@ Defined in: world/GeometryBuilder.ts:288
 
 > **roadsGroup**: `Group`
 
-Defined in: world/GeometryBuilder.ts:269
+Defined in: world/GeometryBuilder.ts:287
 
 ***
 
@@ -126,7 +126,7 @@ Defined in: world/GeometryBuilder.ts:269
 
 > `optional` **stageTimingsMs?**: [`SceneBuildStageTimingsMs`](SceneBuildStageTimingsMs.md)
 
-Defined in: world/GeometryBuilder.ts:287
+Defined in: world/GeometryBuilder.ts:305
 
 ***
 
@@ -134,7 +134,7 @@ Defined in: world/GeometryBuilder.ts:287
 
 > **stats**: `object`
 
-Defined in: world/GeometryBuilder.ts:280
+Defined in: world/GeometryBuilder.ts:298
 
 #### forestTreesCount?
 
@@ -162,7 +162,7 @@ Defined in: world/GeometryBuilder.ts:280
 
 > `optional` **updateCameraZoom?**: (`zoom`) => `void`
 
-Defined in: world/GeometryBuilder.ts:293
+Defined in: world/GeometryBuilder.ts:311
 
 #### Parameters
 
@@ -180,7 +180,7 @@ Defined in: world/GeometryBuilder.ts:293
 
 > **updateTheme**: (`theme`) => `void`
 
-Defined in: world/GeometryBuilder.ts:292
+Defined in: world/GeometryBuilder.ts:310
 
 #### Parameters
 
@@ -198,4 +198,4 @@ Defined in: world/GeometryBuilder.ts:292
 
 > **waterGroup**: `Group`
 
-Defined in: world/GeometryBuilder.ts:271
+Defined in: world/GeometryBuilder.ts:289

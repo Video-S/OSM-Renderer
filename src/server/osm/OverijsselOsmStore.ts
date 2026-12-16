@@ -45,6 +45,12 @@ export interface OverijsselStoreOpenOptions {
 
 export interface OverijsselBBoxQuery {
   auditBuildingSource?: (id:string,tags:Record<string,string>,members?:StoredRelationMember[])=>void;
+  auditRawElement?: (
+    id: string,
+    type: 'node' | 'way' | 'relation',
+    tags: Record<string, string>,
+    lonLat?: [number, number]
+  ) => void;
   minLon: number;
   minLat: number;
   maxLon: number;
@@ -654,10 +660,17 @@ export class OverijsselOsmStore {
     };
 
     const tConvert0 = performance.now();
-    if (query.auditBuildingSource) {
+    if (query.auditBuildingSource || query.auditRawElement) {
       for (const e of elements) {
-        if (e.type !== 'node' && (e.tags?.building || e.tags?.['building:part'] || e.tags?.type==='building')) {
+        if (query.auditBuildingSource && e.type !== 'node' && (e.tags?.building || e.tags?.['building:part'] || e.tags?.type==='building')) {
           query.auditBuildingSource(e.type+'/'+e.id,e.tags,e.members);
+        }
+        if (query.auditRawElement && e.tags && Object.keys(e.tags).length > 0) {
+          const lonLat: [number, number] | undefined =
+            e.type === 'node' && typeof e.lon === 'number' && typeof e.lat === 'number'
+              ? [e.lon, e.lat]
+              : undefined;
+          query.auditRawElement(e.type + '/' + e.id, e.type, e.tags, lonLat);
         }
       }
     }

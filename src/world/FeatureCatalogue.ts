@@ -25,6 +25,17 @@ import {
   type WaterwayWidthSource,
 } from './LocalLandWaterSemantics';
 
+import {
+  classifyBarrierSemantics,
+  classifyPhysicalPointObject,
+  parseOsmLengthMeters,
+  type BarrierGeometryMode,
+  type BarrierMaterialBucket,
+  type BarrierProfileKind,
+  type PhysicalObjectDomain,
+  type PhysicalRepresentationMode,
+} from './LocalPhysicalObjectSemantics';
+
 export {
   classifyInfrastructurePlacement,
   type InfrastructurePlacementClassification,
@@ -63,6 +74,14 @@ export interface ClassificationResult {
   widthSource?: WaterwayWidthSource;
   intermittent?: boolean;
   seasonal?: boolean;
+  /** TKT-053 barrier geometry & profile semantics */
+  barrierGeometryMode?: BarrierGeometryMode;
+  barrierProfileKind?: BarrierProfileKind;
+  barrierMaterialBucket?: BarrierMaterialBucket;
+  /** TKT-053 physical point object domain & representation policy */
+  physicalDomain?: PhysicalObjectDomain;
+  representationMode?: PhysicalRepresentationMode;
+  representationReason?: string;
 }
 
 // 1. Explicit Railway & Aerialway Matcher
@@ -583,24 +602,38 @@ function classifyGeoJsonFeatureInner(
       };
     }
 
-    // Point railway stations / stops -> 3D Landmark / Transit Stop
-    if (isPoint && (rType === 'station' || rType === 'halt' || rType === 'tram_stop' || rType === 'subway_entrance')) {
-      const labels: Record<string, string> = {
-        station: 'Railway Station',
-        halt: 'Railway Stop / Halt',
-        tram_stop: 'Tram Stop',
-        subway_entrance: 'Subway Entrance',
-      };
-      return {
-        category: 'landmark',
-        primaryTag: `railway=${rType}`,
-        cartoLabel: labels[rType] || 'Railway Station',
-        subtype: 'transit_stop',
-        defaultHeight: 4.5,
-        isBridge,
-        isTunnel,
-        layer,
-      };
+    // Point railway infrastructure (signals, level crossings, buffer stops, tram stops, subway entrances, stations)
+    if (isPoint) {
+      const ptObj = classifyPhysicalPointObject(props);
+      if (ptObj) {
+        if (ptObj.representationMode === 'excluded_non_physical') {
+          return {
+            category: 'unsupported',
+            primaryTag: ptObj.primaryTag,
+            cartoLabel: ptObj.cartoLabel,
+            representationMode: ptObj.representationMode,
+            representationReason: ptObj.reason,
+            physicalDomain: ptObj.domain,
+            isBridge,
+            isTunnel,
+            layer,
+          };
+        }
+        return {
+          category: 'landmark',
+          primaryTag: ptObj.primaryTag,
+          cartoLabel: ptObj.cartoLabel,
+          subtype: ptObj.landmarkType,
+          defaultHeight: ptObj.defaultHeight,
+          defaultWidth: ptObj.defaultWidth,
+          physicalDomain: ptObj.domain,
+          representationMode: ptObj.representationMode,
+          representationReason: ptObj.reason,
+          isBridge,
+          isTunnel,
+          layer,
+        };
+      }
     }
 
     // Active railway track alignments MUST be LineString / MultiLineString
@@ -617,7 +650,7 @@ function classifyGeoJsonFeatureInner(
 
     const matched = SUPPORTED_RAILWAYS[rType];
     if (matched) {
-      const customWidth = props.width ? parseFloat(String(props.width)) : undefined;
+      const customWidth = props.width !== undefined ? parseFloat(String(props.width).trim()) : NaN;
       const service = props.service ? String(props.service).toLowerCase() : '';
       const label =
         rType === 'rail' && (service === 'siding' || service === 'yard' || service === 'spur')
@@ -914,22 +947,41 @@ function classifyGeoJsonFeatureInner(
       }
     }
 
-    // Point street lamps are rendered as 3D street furniture landmarks
-    if (isPoint && hwTag === 'street_lamp') {
-      return {
-        category: 'landmark',
-        primaryTag: 'highway=street_lamp',
-        cartoLabel: 'Street Lamp Post',
-        subtype: 'street_lamp',
-        defaultHeight: 5.2,
-        isBridge,
-        isTunnel,
-        layer,
-      };
+    // Point highway infrastructure (bus stops, traffic signals, crossings, give_way/stop, street lamps, speed cameras, etc.)
+    if (isPoint) {
+      const ptObj = classifyPhysicalPointObject(props);
+      if (ptObj) {
+        if (ptObj.representationMode === 'excluded_non_physical') {
+          return {
+            category: 'unsupported',
+            primaryTag: ptObj.primaryTag,
+            cartoLabel: ptObj.cartoLabel,
+            representationMode: ptObj.representationMode,
+            representationReason: ptObj.reason,
+            physicalDomain: ptObj.domain,
+            isBridge,
+            isTunnel,
+            layer,
+          };
+        }
+        return {
+          category: 'landmark',
+          primaryTag: ptObj.primaryTag,
+          cartoLabel: ptObj.cartoLabel,
+          subtype: ptObj.landmarkType,
+          defaultHeight: ptObj.defaultHeight,
+          defaultWidth: ptObj.defaultWidth,
+          physicalDomain: ptObj.domain,
+          representationMode: ptObj.representationMode,
+          representationReason: ptObj.reason,
+          isBridge,
+          isTunnel,
+          layer,
+        };
+      }
     }
 
     // Road alignments MUST be LineString / MultiLineString
-    // Point-based features (e.g. highway=traffic_signals, bus_stop, crossing) remain unsupported infrastructure
     if (!isLine) {
       return {
         category: 'unsupported',
@@ -1144,65 +1196,66 @@ function classifyGeoJsonFeatureInner(
   // E. LINEAR BARRIERS, WALLS, HEDGES, TREE ROWS & TOPOGRAPHIC LINES
   // ============================================================================
   if (isLine) {
-    const barrierTag = props.barrier ? String(props.barrier).toLowerCase() : '';
     const manMadeTag = props.man_made ? String(props.man_made).toLowerCase() : '';
     const naturalTag = props.natural ? String(props.natural).toLowerCase() : '';
 
-    if (barrierTag === 'city_wall' || props.historic === 'citywalls') {
+    // Public transport linear platform strips without highway=platform or railway=platform:
+    // render as a raised stone passenger platform slab (0.22 m curb height) in the barrier
+    // pipeline so E2+ road graph geometry remains strictly unchanged.
+    if (props.public_transport === 'platform') {
+      const customWidth = parseOsmLengthMeters(props.width);
       return {
         category: 'barrier',
-        primaryTag: barrierTag ? 'barrier=city_wall' : 'historic=citywalls',
-        cartoLabel: 'Historic City Wall',
-        subtype: 'city_wall',
-        defaultWidth: 1.6,
-        defaultHeight: 4.5,
+        primaryTag: 'public_transport=platform',
+        cartoLabel: 'Transit Platform',
+        subtype: 'kerb',
+        defaultWidth: customWidth ?? 2.4,
+        defaultHeight: 0.22,
+        barrierGeometryMode: 'open_linear',
+        barrierProfileKind: 'solid_wall',
+        barrierMaterialBucket: 'kerb',
+        physicalDomain: 'public_transport',
+        representationMode: 'physical_mesh',
         isBridge,
         isTunnel,
         layer,
       };
     }
 
-    if (barrierTag === 'hedge' || barrierTag === 'hedge_bank') {
+    // Differentiated linear barriers (walls, fences, hedges, guardrails, kerbs, ditches, chains, bollard rows, linear gates)
+    const barrierSpec = classifyBarrierSemantics(props, geometryType);
+    if (barrierSpec && barrierSpec.barrierType !== 'tree_row' && barrierSpec.barrierType !== 'cliff') {
       return {
         category: 'barrier',
-        primaryTag: `barrier=${barrierTag}`,
-        cartoLabel: 'Hedge Barrier',
-        subtype: 'hedge',
-        defaultWidth: 0.9,
-        defaultHeight: 1.5,
+        primaryTag: barrierSpec.primaryTag,
+        cartoLabel: barrierSpec.cartoLabel,
+        subtype: barrierSpec.barrierType,
+        defaultWidth: barrierSpec.defaultWidth,
+        defaultHeight: barrierSpec.defaultHeight,
+        barrierGeometryMode: barrierSpec.geometryMode,
+        barrierProfileKind: barrierSpec.profileKind,
+        barrierMaterialBucket: barrierSpec.materialBucket,
+        physicalDomain: 'barrier_linear',
+        representationMode: 'physical_mesh',
         isBridge,
         isTunnel,
         layer,
       };
     }
 
-    if (
-      ['wall', 'retaining_wall', 'fence', 'chain', 'guard_rail', 'handrail', 'ditch', 'jersey_barrier'].includes(
-        barrierTag
-      )
-    ) {
-      const isFence = barrierTag === 'fence' || barrierTag === 'chain' || barrierTag === 'guard_rail' || barrierTag === 'handrail';
+    if (manMadeTag === 'dyke') {
       return {
         category: 'barrier',
-        primaryTag: `barrier=${barrierTag}`,
-        cartoLabel: `${formatTitleCase(barrierTag)} Barrier`,
-        subtype: isFence ? 'fence' : barrierTag === 'retaining_wall' ? 'retaining_wall' : 'wall',
-        defaultWidth: isFence ? 0.25 : 0.45,
-        defaultHeight: isFence ? 1.2 : 1.8,
-        isBridge,
-        isTunnel,
-        layer,
-      };
-    }
-
-    if (manMadeTag === 'breakwater' || manMadeTag === 'groyne' || manMadeTag === 'embankment' || manMadeTag === 'dyke') {
-      return {
-        category: 'barrier',
-        primaryTag: `man_made=${manMadeTag}`,
-        cartoLabel: formatTitleCase(manMadeTag),
-        subtype: manMadeTag === 'groyne' ? 'groyne' : manMadeTag === 'breakwater' ? 'breakwater' : 'embankment',
+        primaryTag: 'man_made=dyke',
+        cartoLabel: 'Dyke',
+        subtype: 'embankment',
         defaultWidth: 2.2,
         defaultHeight: 1.6,
+        barrierGeometryMode: 'open_linear',
+        barrierProfileKind: 'solid_wall',
+        barrierMaterialBucket: 'cliff',
+        physicalDomain: 'barrier_linear',
+        representationMode: 'physical_mesh',
         isBridge,
         isTunnel,
         layer,
@@ -1650,12 +1703,84 @@ function classifyGeoJsonFeatureInner(
         layer,
       };
     }
+
+    // Public transport polygonal platforms without highway=platform or railway=platform
+    if (props.public_transport === 'platform') {
+      return {
+        category: 'landuse',
+        primaryTag: 'public_transport=platform',
+        cartoLabel: 'Transit Platform Area',
+        subtype: 'platform_area',
+        physicalSurface,
+        surfaceRole: resolveSurfaceSemanticRole('landuse', 'platform_area', physicalSurface),
+        isBridge,
+        isTunnel,
+        layer,
+      };
+    }
+
+    // Polygonal & closed-perimeter barriers (after landuse/parks so multi-tagged garden+fence / shrubbery+hedge
+    // keep their primary surface classification and emit the barrier via secondary extraction!)
+    const polyBarrierSpec = classifyBarrierSemantics(props, geometryType);
+    if (polyBarrierSpec) {
+      return {
+        category: 'barrier',
+        primaryTag: polyBarrierSpec.primaryTag,
+        cartoLabel: polyBarrierSpec.cartoLabel,
+        subtype: polyBarrierSpec.barrierType,
+        defaultWidth: polyBarrierSpec.defaultWidth,
+        defaultHeight: polyBarrierSpec.defaultHeight,
+        barrierGeometryMode: polyBarrierSpec.geometryMode,
+        barrierProfileKind: polyBarrierSpec.profileKind,
+        barrierMaterialBucket: polyBarrierSpec.materialBucket,
+        physicalDomain:
+          polyBarrierSpec.geometryMode === 'polygonal_footprint'
+            ? 'barrier_footprint'
+            : 'barrier_perimeter',
+        representationMode: 'physical_mesh',
+        isBridge,
+        isTunnel,
+        layer,
+      };
+    }
   }
 
   // ============================================================================
-  // G. 3D POINT LANDMARKS, TREES, TOWERS & POIs (Points)
+  // G. 3D POINT LANDMARKS, ACCESS OBJECTS, ENTRANCES, TRANSIT, TRAFFIC & FURNITURE (Points)
   // ============================================================================
   if (isPoint) {
+    // 0. TKT-053 physical access objects, building entrances/doors, public transport,
+    // traffic-control infrastructure, and street furniture
+    const physicalPointObj = classifyPhysicalPointObject(props);
+    if (physicalPointObj) {
+      if (physicalPointObj.representationMode === 'excluded_non_physical') {
+        return {
+          category: 'unsupported',
+          primaryTag: physicalPointObj.primaryTag,
+          cartoLabel: physicalPointObj.cartoLabel,
+          physicalDomain: physicalPointObj.domain,
+          representationMode: physicalPointObj.representationMode,
+          representationReason: physicalPointObj.reason,
+          isBridge,
+          isTunnel,
+          layer,
+        };
+      }
+      return {
+        category: 'landmark',
+        primaryTag: physicalPointObj.primaryTag,
+        cartoLabel: physicalPointObj.cartoLabel,
+        subtype: physicalPointObj.landmarkType,
+        defaultHeight: physicalPointObj.defaultHeight,
+        defaultWidth: physicalPointObj.defaultWidth,
+        physicalDomain: physicalPointObj.domain,
+        representationMode: physicalPointObj.representationMode,
+        representationReason: physicalPointObj.reason,
+        isBridge,
+        isTunnel,
+        layer,
+      };
+    }
     // 1. Individual 3D Trees
     if (naturalTag === 'tree') {
       const leafType = parseLeafType(props);

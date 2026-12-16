@@ -6,7 +6,7 @@
 
 # Interface: GeoJsonParseOptions
 
-Defined in: world/LocalGeoJsonProvider.ts:898
+Defined in: world/LocalGeoJsonProvider.ts:927
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/LocalGeoJsonProvider.ts:898
 
 > `optional` **coordinateTransformer?**: [`CoordinateTransformer`](../../WorldCoordinates/interfaces/CoordinateTransformer.md)
 
-Defined in: world/LocalGeoJsonProvider.ts:899
+Defined in: world/LocalGeoJsonProvider.ts:928
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/LocalGeoJsonProvider.ts:899
 
 > `optional` **disableRegionClipping?**: `boolean`
 
-Defined in: world/LocalGeoJsonProvider.ts:900
+Defined in: world/LocalGeoJsonProvider.ts:929
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: world/LocalGeoJsonProvider.ts:900
 
 > `optional` **onBuildingGroup?**: (`group`) => `void`
 
-Defined in: world/LocalGeoJsonProvider.ts:901
+Defined in: world/LocalGeoJsonProvider.ts:930
 
 #### Parameters
 
@@ -48,7 +48,7 @@ Defined in: world/LocalGeoJsonProvider.ts:901
 
 > `optional` **onRejectedBuildingRing?**: (`id`, `ring`) => `void`
 
-Defined in: world/LocalGeoJsonProvider.ts:902
+Defined in: world/LocalGeoJsonProvider.ts:931
 
 #### Parameters
 

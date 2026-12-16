@@ -8,7 +8,7 @@
 
 > **getLandmarkWallColor**(`theme`): `string`
 
-Defined in: styles/mapThemes.ts:262
+Defined in: styles/mapThemes.ts:267
 
 ## Parameters
 

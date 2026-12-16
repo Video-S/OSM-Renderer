@@ -1,5 +1,6 @@
 import { LocalBuildingAudit } from './LocalBuildingAudit';
 import { LocalLandWaterAudit } from './LocalLandWaterAudit';
+import { LocalPhysicalObjectsAudit } from './LocalPhysicalObjectsAudit';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -328,6 +329,7 @@ export interface BakedLocalMosaicAudit {
   totalRawBytes: number;
   buildingVolumes?: ReturnType<LocalBuildingAudit['report']>;
   landAndWater?: ReturnType<LocalLandWaterAudit['report']>;
+  physicalObjects?: ReturnType<LocalPhysicalObjectsAudit['report']>;
   sampledTilesDecoded: number;
   sampledFeatureInfosTotal: number;
   sampledFeaturesByCategory: Record<string, number>;
@@ -2338,6 +2340,7 @@ function auditLocalBakedMosaic(
 
     const volumes = new LocalBuildingAudit();
     const landAndWater = new LocalLandWaterAudit();
+    const physicalObjects = new LocalPhysicalObjectsAudit();
     const sampledFeaturesByCategory: Record<string, number> = {};
     const sampledTagKeyCounts = new Map<string, number>();
     let sampledFeatureInfosTotal = 0;
@@ -2365,6 +2368,7 @@ function auditLocalBakedMosaic(
           if (!decoded) continue;
           volumes.observe(decoded);
           landAndWater.observe(decoded);
+          physicalObjects.observe(decoded);
           for (const fi of decoded.featureInfos) {
             sampledFeatureInfosTotal += 1;
             sampledFeaturesByCategory[fi.category] =
@@ -2398,10 +2402,12 @@ function auditLocalBakedMosaic(
     if (reconcile) {
       volumes.reconcile(raw, options.indexPath);
       landAndWater.reconcile(raw, options.indexPath);
+      physicalObjects.reconcile(raw, options.indexPath);
     }
     const audit: BakedLocalMosaicAudit = {
       buildingVolumes: volumes.report(reconcile),
       landAndWater: landAndWater.report(reconcile),
+      physicalObjects: physicalObjects.report(reconcile),
       mosaicPath: resolved,
       snapshotId: raw.snapshotId,
       sourceSha256: raw.sourceSha256,
@@ -7119,6 +7125,45 @@ export function formatGeographicCoverageAuditMarkdown(
           `| Intentionally excluded | ${fmtNum(rec.intentionallyExcluded.total)} |`,
           `| Invalid source geometry | ${fmtNum(rec.invalidSourceGeometry.total)} |`,
           `| Superseded by specific surface | ${fmtNum(rec.supersededBySpecificSurface.total)} |`,
+          `| Unexplained feature loss | ${fmtNum(rec.unexplainedLoss.total)} |`
+        );
+      }
+      lines.push('');
+    }
+    if (m.physicalObjects) {
+      const po = m.physicalObjects;
+      lines.push(
+        '',
+        '### Local 3D physical objects and access infrastructure',
+        '',
+        `Decoded ${fmtNum(po.generatedGeometryFragments)} geometry-backed barrier and physical-object tile fragments (${fmtNum(po.metadataOnlyFeatureInfos)} metadata-only featureInfos without backing triangles; ${fmtNum(po.duplicatePointObjectTiles.count)} duplicate cross-tile point nodes). Source comparison ${po.reconciled ? 'ran for the full mosaic (including pre-GeoJSON SQLite check)' : 'was unavailable or sampled'}.`,
+        '',
+        '| Metric | Count |',
+        '|---|---:|',
+        `| Rendered unique source IDs (total) | ${fmtNum(po.renderedUniqueSourceIds.total)} |`,
+        `| Rendered barriers | ${fmtNum(po.renderedUniqueSourceIds.barriers)} |`,
+        `| Rendered access-control point objects | ${fmtNum(po.renderedUniqueSourceIds.accessControl)} |`,
+        `| Rendered building entrances & doors | ${fmtNum(po.renderedUniqueSourceIds.buildingEntrances)} |`,
+        `| Rendered public transport stops | ${fmtNum(po.renderedUniqueSourceIds.publicTransport)} |`,
+        `| Rendered traffic control & crossings | ${fmtNum(po.renderedUniqueSourceIds.trafficControl)} |`,
+        `| Rendered street furniture & structures | ${fmtNum(po.renderedUniqueSourceIds.streetFurniture)} |`,
+        `| Rendered structural point landmarks | ${fmtNum(po.renderedUniqueSourceIds.structuralLandmarks)} |`,
+        `| Barriers decoded triangles / batches | ${fmtNum(po.geometryByGroup.barriers.triangles)} / ${fmtNum(po.geometryByGroup.barriers.staticBatches)} |`,
+        `| Physical point objects decoded triangles / batches | ${fmtNum(po.geometryByGroup.physicalPointObjects.triangles)} / ${fmtNum(po.geometryByGroup.physicalPointObjects.staticBatches)} |`,
+        `| Structural point landmarks decoded triangles / batches | ${fmtNum(po.geometryByGroup.structuralLandmarks.triangles)} / ${fmtNum(po.geometryByGroup.structuralLandmarks.staticBatches)} |`,
+        `| Duplicate cross-tile point nodes | ${fmtNum(po.duplicatePointObjectTiles.count)} |`,
+        `| Unique barrier / furniture material slots | ${fmtNum(po.uniqueMaterialSlotsTotal)} |`
+      );
+      if (po.reconciled) {
+        const rec = po.reconciliation;
+        lines.push(
+          `| Raw candidate identities (pre-GeoJSON SQLite) | ${fmtNum(rec.rawSourceIdentitiesPreGeoJson)} |`,
+          `| Dropped before GeoJSON conversion | ${fmtNum(rec.droppedBeforeGeoJson.total)} |`,
+          `| Eligible physical objects | ${fmtNum(rec.eligiblePhysicalObjects)} |`,
+          `| Intentionally excluded | ${fmtNum(rec.intentionallyExcluded.total)} |`,
+          `| Metadata-only (non-obstacle semantic nodes) | ${fmtNum(rec.metadataOnly.total)} |`,
+          `| Deduplicated objects | ${fmtNum(rec.deduplicatedObjects.total)} |`,
+          `| Invalid source geometry | ${fmtNum(rec.invalidSourceGeometry.total)} |`,
           `| Unexplained feature loss | ${fmtNum(rec.unexplainedLoss.total)} |`
         );
       }

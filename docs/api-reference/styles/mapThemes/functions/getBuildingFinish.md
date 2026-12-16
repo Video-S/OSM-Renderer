@@ -8,7 +8,7 @@
 
 > **getBuildingFinish**(`theme`, `surface`, `variant?`): `object`
 
-Defined in: styles/mapThemes.ts:242
+Defined in: styles/mapThemes.ts:247
 
 ## Parameters
 

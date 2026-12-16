@@ -6,7 +6,7 @@
 
 # Interface: FeatureDiagnosticBreakdown
 
-Defined in: types/MapFeature.ts:474
+Defined in: types/MapFeature.ts:608
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:474
 
 > **count**: `number`
 
-Defined in: types/MapFeature.ts:475
+Defined in: types/MapFeature.ts:609
 
 ***
 
@@ -22,4 +22,4 @@ Defined in: types/MapFeature.ts:475
 
 > **sampleIds**: `string`[]
 
-Defined in: types/MapFeature.ts:476
+Defined in: types/MapFeature.ts:610

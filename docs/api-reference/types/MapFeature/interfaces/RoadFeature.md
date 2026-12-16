@@ -6,7 +6,7 @@
 
 # Interface: RoadFeature
 
-Defined in: types/MapFeature.ts:315
+Defined in: types/MapFeature.ts:367
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:315
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:330
+Defined in: types/MapFeature.ts:383
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:330
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:316
+Defined in: types/MapFeature.ts:368
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:316
 
 > **isBridge**: `boolean`
 
-Defined in: types/MapFeature.ts:326
+Defined in: types/MapFeature.ts:379
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:326
 
 > **isTunnel**: `boolean`
 
-Defined in: types/MapFeature.ts:327
+Defined in: types/MapFeature.ts:380
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:327
 
 > **layer**: `number`
 
-Defined in: types/MapFeature.ts:328
+Defined in: types/MapFeature.ts:381
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:328
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:320
+Defined in: types/MapFeature.ts:372
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:320
 
 > `optional` **nodeIds?**: (`string` \| `number`)[]
 
-Defined in: types/MapFeature.ts:322
+Defined in: types/MapFeature.ts:374
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:322
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:332
+Defined in: types/MapFeature.ts:385
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:332
 
 > `optional` **placementClassification?**: [`InfrastructurePlacementClassification`](InfrastructurePlacementClassification.md)
 
-Defined in: types/MapFeature.ts:329
+Defined in: types/MapFeature.ts:382
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:329
 
 > **points**: \[`number`, `number`\][]
 
-Defined in: types/MapFeature.ts:321
+Defined in: types/MapFeature.ts:373
 
 ***
 
@@ -94,7 +94,15 @@ Defined in: types/MapFeature.ts:321
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:331
+Defined in: types/MapFeature.ts:384
+
+***
+
+### rawOsmNodeIds?
+
+> `optional` **rawOsmNodeIds?**: `string`[]
+
+Defined in: types/MapFeature.ts:375
 
 ***
 
@@ -102,7 +110,7 @@ Defined in: types/MapFeature.ts:331
 
 > **roadClass**: [`RoadClass`](../type-aliases/RoadClass.md)
 
-Defined in: types/MapFeature.ts:323
+Defined in: types/MapFeature.ts:376
 
 ***
 
@@ -110,7 +118,7 @@ Defined in: types/MapFeature.ts:323
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:317
+Defined in: types/MapFeature.ts:369
 
 ***
 
@@ -118,7 +126,7 @@ Defined in: types/MapFeature.ts:317
 
 > `optional` **sourceFeatureIds?**: `string`[]
 
-Defined in: types/MapFeature.ts:318
+Defined in: types/MapFeature.ts:370
 
 ***
 
@@ -126,7 +134,7 @@ Defined in: types/MapFeature.ts:318
 
 > `optional` **subtype?**: `string`
 
-Defined in: types/MapFeature.ts:324
+Defined in: types/MapFeature.ts:377
 
 ***
 
@@ -134,7 +142,7 @@ Defined in: types/MapFeature.ts:324
 
 > **type**: `"road"`
 
-Defined in: types/MapFeature.ts:319
+Defined in: types/MapFeature.ts:371
 
 ***
 
@@ -142,4 +150,4 @@ Defined in: types/MapFeature.ts:319
 
 > **width**: `number`
 
-Defined in: types/MapFeature.ts:325
+Defined in: types/MapFeature.ts:378

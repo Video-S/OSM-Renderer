@@ -6,7 +6,7 @@
 
 # Interface: BuildingFeature
 
-Defined in: types/MapFeature.ts:291
+Defined in: types/MapFeature.ts:341
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:291
 
 > `optional` **amenity?**: `string`
 
-Defined in: types/MapFeature.ts:309
+Defined in: types/MapFeature.ts:361
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:309
 
 > `optional` **association?**: `"relation"` \| `"contained"` \| `"orphan"` \| `"ambiguous"`
 
-Defined in: types/MapFeature.ts:294
+Defined in: types/MapFeature.ts:344
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:294
 
 > `optional` **buildingArchetype?**: `"residential"` \| `"commercial"` \| `"industrial"` \| `"civic"` \| `"religious"` \| `"transit"` \| `"historic"`
 
-Defined in: types/MapFeature.ts:307
+Defined in: types/MapFeature.ts:359
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:307
 
 > **buildingType**: `string`
 
-Defined in: types/MapFeature.ts:306
+Defined in: types/MapFeature.ts:358
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:306
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:310
+Defined in: types/MapFeature.ts:362
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:310
 
 > **footprint**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:302
+Defined in: types/MapFeature.ts:352
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:302
 
 > `optional` **fullFootprint?**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:297
+Defined in: types/MapFeature.ts:347
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:297
 
 > **height**: `number`
 
-Defined in: types/MapFeature.ts:303
+Defined in: types/MapFeature.ts:355
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:303
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:298
+Defined in: types/MapFeature.ts:348
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:298
 
 > `optional` **incomplete?**: `boolean`
 
-Defined in: types/MapFeature.ts:295
+Defined in: types/MapFeature.ts:345
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: types/MapFeature.ts:295
 
 > `optional` **isRoofOnly?**: `boolean`
 
-Defined in: types/MapFeature.ts:308
+Defined in: types/MapFeature.ts:360
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: types/MapFeature.ts:308
 
 > `optional` **levels?**: `number`
 
-Defined in: types/MapFeature.ts:305
+Defined in: types/MapFeature.ts:357
 
 ***
 
@@ -110,7 +110,7 @@ Defined in: types/MapFeature.ts:305
 
 > `optional` **liveClip?**: `number`
 
-Defined in: types/MapFeature.ts:296
+Defined in: types/MapFeature.ts:346
 
 ***
 
@@ -118,7 +118,7 @@ Defined in: types/MapFeature.ts:296
 
 > **minHeight**: `number`
 
-Defined in: types/MapFeature.ts:304
+Defined in: types/MapFeature.ts:356
 
 ***
 
@@ -126,7 +126,7 @@ Defined in: types/MapFeature.ts:304
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:301
+Defined in: types/MapFeature.ts:351
 
 ***
 
@@ -134,7 +134,17 @@ Defined in: types/MapFeature.ts:301
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:312
+Defined in: types/MapFeature.ts:364
+
+***
+
+### outerRingOsmNodeIds?
+
+> `optional` **outerRingOsmNodeIds?**: `string`[]
+
+Defined in: types/MapFeature.ts:354
+
+Verified per-vertex OSM node IDs for the outer ring when derived from a closed OSM way
 
 ***
 
@@ -142,7 +152,7 @@ Defined in: types/MapFeature.ts:312
 
 > `optional` **parentId?**: `string`
 
-Defined in: types/MapFeature.ts:293
+Defined in: types/MapFeature.ts:343
 
 ***
 
@@ -150,7 +160,7 @@ Defined in: types/MapFeature.ts:293
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:311
+Defined in: types/MapFeature.ts:363
 
 ***
 
@@ -158,7 +168,7 @@ Defined in: types/MapFeature.ts:311
 
 > `optional` **roofPlan?**: `object`
 
-Defined in: types/MapFeature.ts:292
+Defined in: types/MapFeature.ts:342
 
 #### baseSource
 
@@ -214,7 +224,7 @@ Defined in: types/MapFeature.ts:292
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:299
+Defined in: types/MapFeature.ts:349
 
 ***
 
@@ -222,4 +232,4 @@ Defined in: types/MapFeature.ts:299
 
 > **type**: `"building"`
 
-Defined in: types/MapFeature.ts:300
+Defined in: types/MapFeature.ts:350

@@ -272,3 +272,23 @@ Milestone 2.3 Stage E4-T2 refines the visual integration of tunnels, underpasses
 4. **Conservative Fallback for Conflicting Vertical Tags**:
    - Infrastructure features with conflicting placement tags (`placementClassification.hasConflict === true`) route to a conservative at-grade surface fallback, preserving source feature identity and recording `conflictingPlacementFallbackCount` in diagnostics.
 
+---
+
+## 14. Physical Objects, Differentiated Barriers & Access Infrastructure (`TKT-053`, In Progress)
+
+1. **Differentiated Barriers (`LocalPhysicalObjectSemantics.ts`, `PhysicalObjectGeometry.ts`):**
+   - Unit-aware `parseOsmLengthMeters` / `resolveOsmDimensionMeters` prefer explicit mapped `width`, `height`, `est_height`, `maxwidth:physical`, and `maxwidth` over documented per-type defaults.
+   - Barrier geometry separates five explicit modes: `open_linear`, `closed_perimeter` (hollow perimeter ribbon for closed fences/walls/hedges without `area=yes`), `polygonal_footprint` (extruded polygon preserving multipolygon holes for `area=yes` or explicit hedge/wall/breakwater footprints), `linear_bollard_row`, and `linear_gate`. Multi-tagged surfaces (e.g., `leisure=dog_park + barrier=fence`) retain their primary TKT-052 surface while emitting their independent secondary barrier.
+   - Barrier meshes render across **10 bounded `barrier:*` slots** (`wall`, `retaining_wall`, `fence`, `hedge`, `cliff`, `guardrail`, `kerb`, `ditch`, `bollard`, `gate`) defined across all 7 themes in `mapThemes.ts` and `ThemeMaterialRegistry.ts`. Existing `StructuralContextResolver.ts` retaining-wall profiling and subterranean barrier hiding are preserved.
+2. **Contextual Point Object Placement (`PhysicalObjectContextResolver.ts`):**
+   - Resolves host association via exact shared OSM node IDs first (`rawOsmNodeIds` on roads/railways/barriers, `outerRingOsmNodeIds` on buildings), with bounded spatial-grid fallback when explicit node IDs are absent.
+   - **Barrier gate cutouts:** Shared-node or tightly aligned physical gate/access nodes split host linear/perimeter barriers across the opening width so gates never intersect uninterrupted solid walls.
+   - **Host elevation & roadside/trackside orientation:** Access objects, crossings, and signals inherit host bridge deck elevation (`computeRoadDeckY` / `computeRailwayDeckY`), align to road/railway tangents, and offset trackside/roadside poles cleanly outside the carriageway/track gauge.
+   - **Building entrances & exterior doors:** Distinguished from each other (`entrance=*` vs. `door=*`), attached flush to verified outer-ring building wall segments with vertical `min_height`/`level` support, and rendered in `StreetFurniture_entrance` with **zero modification to TKT-051 building volume meshes**.
+   - **Public transport, traffic control & street furniture:** Physical stops (`bus_stop`, `tram_stop`, `subway_entrance`) and deduplicated shelters/platforms are rendered across **8 bounded `furniture:*` slots** (`metal`, `wood`, `stone`, `lamp`, `signal`, `transit`, `entrance`, `marking` with `polygonOffset`), while abstract `public_transport=stop_position`, station label nodes, unmarked/unspecified crossings, semantic `give_way`/`stop` priority rules without `traffic_sign=*`, `information=office`, and `surveillance:type=guard` remain `metadata_only` without inventing physical meshes.
+3. **Tiled Determinism, Binary Compatibility & Truthful Accounting:**
+   - `TiledStudyPipeline.ts` precomputes the study-wide `physicalObjectPlan` once before per-tile slicing, preserving deterministic half-open single-tile ownership (`pointInHalfOpenBox`) for point objects and clean tile-boundary clipping for polygonal and gate-cut barriers.
+   - `OSMTILE1_FORMAT_VERSION = 1` and `BAKE_SCHEMA_VERSION = '1.1.0'` remain unchanged.
+   - `GeometryBuilder.ts` records `renderedSourceIds` only when visible geometry or instances are actually emitted, eliminating false-positive rendered counts for hidden underground, concealed indoor, deduplicated, or metadata-only features.
+
+

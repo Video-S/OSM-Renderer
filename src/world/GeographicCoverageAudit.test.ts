@@ -729,10 +729,14 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     assert.ok(pl.coveredPassageCount >= 1, 'Covered passage counted via InfrastructurePlacementClassifier');
     assert.ok(pl.unknownOrConflictingCount >= 1, 'Conflicting bridge+tunnel counted via InfrastructurePlacementClassifier');
 
-    // FeatureCatalogue blind spot caught (entrance, seamark:type, advertising, etc.)
+    // FeatureCatalogue blind spot caught (seamark:type, advertising remain unmapped; entrance/door now classified under TKT-053)
     assert.ok(
-      idx.local3dCatalogueSimulation.unsupportedCollapsedAsUntaggedCount >= 4,
+      idx.local3dCatalogueSimulation.unsupportedCollapsedAsUntaggedCount >= 2,
       'Audit catches tagged features collapsed to primaryTag="untagged" by FeatureCatalogue'
+    );
+    assert.ok(
+      report1.bakedLocalMosaic?.physicalObjects,
+      'Audit includes TKT-053 Local 3D physicalObjects reconciliation for baked local mosaic'
     );
 
     // Semantic/navigation counts verified

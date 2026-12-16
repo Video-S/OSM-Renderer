@@ -2,10 +2,10 @@
 id: TKT-052
 title: Local 3D Land, Ground Cover and Water Coverage
 type: feature
-status: in_progress
+status: closed
 priority: high
 created: 2026-12-15
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # TKT-052 — Local 3D Land, Ground Cover and Water Coverage
@@ -43,8 +43,8 @@ Improve correctness and completeness of Local 3D representation for mapped land 
 - [x] `scripts/compare-local-building-cost.ts` extended with per-layer static/instanced batch counts, instance counts, material slots, and land/water vs. non-land/water deltas.
 - [x] Deterministic regression tests (`src/world/LocalLandAndWater.test.ts`), full regression suite (0 new failures), `npm run lint`, `npm run build`, and `npm run docs:api` pass.
 - [x] Exact Windows PowerShell owner verification commands supplied for `data/osm/tkt052-candidate` vs. `data/osm/tkt051-candidate-v2/mosaic.json`.
-- [ ] **Open (Owner):** Execute 9-shard canonical bake (`data/osm/tkt052-candidate`), structural integrity verification, geographic coverage audit, and matched cost comparison against `data/osm/tkt051-candidate-v2/mosaic.json` on `data/osm/overijssel-261114-8ae28196.sqlite`.
-- [ ] **Open (Owner):** Visual QA in the live viewer (`OVERIJSSEL_REGIONAL_MOSAIC_PATH=data/osm/tkt052-candidate/mosaic.json`) across ground cover, shrubbery, explicit `surface=*` overrides, parking lots, parks/nested surfaces, multipolygon islands, bridges over waterways, intermittent water, and shard boundaries, followed by owner acceptance.
+- [x] **Owner Verified (`2026-12-16`):** Executed 9-shard canonical bake (`data/osm/tkt052-candidate`, 144/144 tiles), structural integrity verification, geographic coverage audit (`public/assets/aistudio/audit_694c06df.json`, `audit_3e927069.md`), and matched cost comparison against `data/osm/tkt051-candidate-v2/mosaic.json` (`public/assets/aistudio/cost-vs-tkt051-v2_e5ad72cd.json`).
+- [x] **Owner Accepted (`2026-12-16`):** Visual quality and perceived performance accepted for the canonical 9-shard candidate.
 
 ## Scope Exclusions
 
@@ -61,7 +61,8 @@ Improve correctness and completeness of Local 3D representation for mapped land 
 - **Post-change targeted tests:** `src/world/LocalLandAndWater.test.ts` (`7/7` pass), `src/world/GeographicCoverageAudit.test.ts` (`3/3` pass), `src/world/mapThemes.test.ts` (`15/15` pass), `src/world/WorkspaceUiAndSearch.test.ts` (`3/3` pass).
 - **Post-change full regression suite (`node --import tsx --test --test-concurrency=1 --test-force-exit src/world/*.test.ts`):** `624` tests (`+7`), `58` suites, `612` pass (`+7`), `9` fail (exact same 9 historical application failures; **`0` new regressions**), `3` skipped.
 - **Build, typecheck, and API docs:** `npm run lint` (`tsc --noEmit`), `npm run build` (`vite build`), and `npm run docs:api` passed (`0` errors).
-- **Owner visual verification and canonical 9-shard empirical bake/comparison remain open.**
+- **Owner canonical 9-shard verification & acceptance (`2026-12-16`):** Matched 144-tile comparison (`data/osm/tkt051-candidate-v2/mosaic.json` → `data/osm/tkt052-candidate/mosaic.json`, identical bounds/bake settings/shard origins): decoded triangles `56,530,391 → 57,514,934` (`+984,543`, of which `+958,320` comes from `+7,320` foliage instances — accepted without speculative optimization), static triangles `7,184,717 → 7,210,940`, compressed payload bytes `173,432,667 → 174,148,913`, land/water features `37,188 → 39,646` (`+2,458`), static batches `6,015 → 6,343`, foliage instances `366,458 → 373,778`, unique material slots `141 → 162`. Audit evidence: `2,372` rendered shrubbery IDs, `1,352` explicit surface override IDs, `133` intermittent/seasonal water IDs, `43,908` geometry-backed fragments, `0` metadata-only land/water `featureInfos`, `0` unexplained feature losses reported by existing audit, `1,235` intentionally excluded IDs, `163` superseded surfaces, `15,600` fewer unsupported province-wide catalogue elements, `0` triangle changes in buildings/roads/railways/barriers, and all three Regional 2D reconciliations clean.
+- **Qualifications:** (1) The Local 3D land/water audit does not independently establish completeness before GeoJSON conversion; (2) the candidate covers only the 9-shard verification region; (3) hardware performance was accepted qualitatively rather than through a new formal benchmark; (4) full-region asset preparation and broader seam verification (`TKT-032`/`TKT-034`) remain outstanding.
 
 ## Related Files and Documentation
 

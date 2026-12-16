@@ -8,4 +8,4 @@
 
 > `const` **SUPPORTED\_PARK\_LANDUSE**: `Set`\<`string`\>
 
-Defined in: world/FeatureCatalogue.ts:198
+Defined in: world/FeatureCatalogue.ts:217

@@ -116,8 +116,17 @@ export class BagProvider {
     this.db = new DatabaseSync(file, { readOnly: true });
     try {
       const info = JSON.parse(String(this.db.prepare('select info from metadata').get()?.info));
-      if (info.format !== 1 || info.osm !== osmSha || !info.manifest?.release || context < 128)
-        throw Error('Incompatible 3DBAG index, snapshot or context (<128m)');
+      if (
+        info.format !== 1 ||
+        info.osm !== osmSha ||
+        info.screen?.policy !== 'plan-v1' ||
+        !info.manifest?.release ||
+        info.manifest.bounds?.length !== 4 ||
+        !info.manifest.bounds.every(Number.isFinite) ||
+        !Number.isFinite(context) ||
+        context < 128
+      )
+        throw Error('Expected screened 3DBAG index, matching snapshot and context >=128m');
       this.identity = policy + '-' + sha(file) + '-' + context;
       this.provenance = {
         identity: this.identity,
@@ -135,6 +144,10 @@ export class BagProvider {
   }
   apply(all: B[], resolved: B[], grid: StudyGridSpec) {
     const { originEasting: E, originNorthing: N } = grid.projection;
+    const [west, south, east, north] = this.provenance.info.manifest.bounds;
+    const { minEasting, minNorthing, maxEasting, maxNorthing } = grid.studyUtmBounds;
+    if (minEasting < west || minNorthing < south || maxEasting > east || maxNorthing > north)
+      throw Error('Shard extends beyond the screened 3DBAG study bounds');
     const q = this.db.prepare('select status,payload from buildings where id=?');
     const duplicate = this.db.prepare('select 1 from ambiguous where id=?');
     const active = new Set(resolved);

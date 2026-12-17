@@ -62,10 +62,23 @@ for i, k in enumerate(ids):
     if shape.is_valid:
         original[i] = shape
 stats["originalWays"] = len(original)
+flags = []
 tree = sh.STRtree(shapes)
 for i, p in enumerate(shapes):
     for j in tree.query(p):
         if i < j and p.intersection(shapes[j]).area > 0.05:
+            flags.append(
+                dict(
+                    first=ids[i],
+                    second=ids[j],
+                    overlap=p.intersection(shapes[j]).area,
+                    osm=(
+                        original[i].intersection(original[j]).area
+                        if i in original and j in original
+                        else None
+                    ),
+                )
+            )
             stats["importedPairsOverlapOver005m2"] += 1
             if (
                 i in original
@@ -73,8 +86,8 @@ for i, p in enumerate(shapes):
                 and original[i].intersection(original[j]).area > 0.05
             ):
                 stats["alsoOriginalOverlap"] += 1
-for refs, tags in osm.execute(
-    "select refs_json,tags_json from ways join way_rtree using(id) where max_lon>? and min_lon<? and max_lat>? and min_lat<?",
+for way, refs, tags in osm.execute(
+    "select id,refs_json,tags_json from ways join way_rtree using(id) where max_lon>? and min_lon<? and max_lat>? and min_lat<?",
     (x, X, y, Y),
 ):
     t = json.loads(tags or "{}")
@@ -106,6 +119,15 @@ for refs, tags in osm.execute(
             elif line.intersection(original[i].buffer(-0.2)).length > 0.5:
                 stats[kind + "AlsoOriginal"] += 1
             else:
+                flags.append(
+                    dict(
+                        first=ids[i],
+                        second="way/" + str(way),
+                        kind=kind,
+                        crossing=line.intersection(shapes[i].buffer(-0.2)).length,
+                        osm=line.intersection(original[i].buffer(-0.2)).length,
+                    )
+                )
                 stats[kind + "New"] += 1
 for lon, lat, tags in osm.execute(
     "select lon,lat,tags_json from nodes join tagged_node_rtree using(id) where min_lon>? and max_lon<? and min_lat>? and max_lat<? and tags_json like '%\"entrance\"%'",
@@ -115,4 +137,4 @@ for lon, lat, tags in osm.execute(
     stats["entrances"] += 1
     if any(shapes[i].boundary.distance(p) <= 0.5 for i in tree.query(p.buffer(0.5))):
         stats["nearImportedWall"] += 1
-print(json.dumps(stats, indent=2))
+print(json.dumps(dict(counts=stats, flags=flags), indent=2))

@@ -60,7 +60,11 @@ function fixture(dir: string, lod: string, broken = false) {
     'create table metadata(info); create table buildings(id,status,payload);create table ambiguous(id)',
   );
   db.prepare('insert into metadata values(?)').run(
-    JSON.stringify({ format: 1, osm: sha, manifest: { release: 'fixture' } }),
+    JSON.stringify({
+      format: 1,
+      osm: sha,
+      manifest: { release: 'fixture', bounds: [E - 4096, N - 4096, E + 4096, N + 4096] },
+    }),
   );
   const outline = ring.map(([x, z]) => [E + x, z - N]);
   const at = (i: number, h: number) => [outline[i][0], h, outline[i][1]];
@@ -86,6 +90,8 @@ function fixture(dir: string, lod: string, broken = false) {
       }),
     ),
   );
+  assert.throws(() => new BagProvider(file, sha, 1024), /screened/);
+  db.exec(`update metadata set info=json_set(info, '$.screen.policy', 'plan-v1')`);
   db.close();
   assert.throws(() => new BagProvider(file, 'bad', 1024));
   return new BagProvider(file, sha, 1024);

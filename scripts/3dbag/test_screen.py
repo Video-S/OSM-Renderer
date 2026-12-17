@@ -66,6 +66,21 @@ class Conflicts(unittest.TestCase):
                 [(E + 68, -N + 5), (E + 83, -N + 5)],
                 {"highway": "primary", "bridge": "yes"},
             )
+            # Provider footprint differs from the original by 0.48 m (IoU > 0.9).
+            # This introduces a rail crossing into a footprint that can pass selectShell.
+            for i, x in enumerate([E - 70, E - 50, E - 30], start=5):
+                r = [[x, -N], [x + 10, -N], [x + 10, -N + 10], [x, -N + 10], [x, -N]]
+                payload = zlib.compress(json.dumps(dict(outline=[r])).encode())
+                a.execute(
+                    "insert into buildings values(?,?,?,?,?,?,?)",
+                    (str(i), "2.2", payload, x, x + 10, -N, -N + 10),
+                )
+                original = [[u + 0.48, v] for u, v in r] if i != 6 else r
+                way(20 + i, original, {"building": "yes", "ref:bag": str(i)})
+                tags = {"railway": "rail"}
+                if i == 7:
+                    tags["bridge"] = "yes"
+                way(30 + i, [(x + 0.3, -N - 1), (x + 0.3, -N + 11)], tags)
             for db in (a, b):
                 db.commit()
                 db.close()
@@ -79,6 +94,9 @@ class Conflicts(unittest.TestCase):
                     "2": "crossing-path",
                     "3": "2.2",
                     "4": "2.2",
+                    "5": "crossing-railway",
+                    "6": "2.2",
+                    "7": "2.2",
                 },
             )
             db.close()

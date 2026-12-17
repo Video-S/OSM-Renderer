@@ -9,7 +9,7 @@ import type { BuildingShell } from '../../world/BuildingShell';
 import { isPart } from '../../world/BuildingVolumes';
 
 type Polygon = B['footprint'];
-const policy = '3dbag-v2';
+const policy = '3dbag-v3';
 type Row = {
   outline: Polygon;
   reason?: string;
@@ -119,14 +119,14 @@ export class BagProvider {
       if (
         info.format !== 1 ||
         info.osm !== osmSha ||
-        info.screen?.policy !== 'plan-v1' ||
+        info.screen?.policy !== 'plan-v2' ||
         !info.manifest?.release ||
         info.manifest.bounds?.length !== 4 ||
         !info.manifest.bounds.every(Number.isFinite) ||
         !Number.isFinite(context) ||
         context < 128
       )
-        throw Error('Expected screened 3DBAG index, matching snapshot and context >=128m');
+        throw Error('Expected plan-v2 screened 3DBAG index, matching snapshot and context >=128m');
       this.identity = policy + '-' + sha(file) + '-' + context;
       this.provenance = {
         identity: this.identity,

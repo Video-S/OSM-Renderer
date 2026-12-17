@@ -92,6 +92,8 @@ function fixture(dir: string, lod: string, broken = false) {
   );
   assert.throws(() => new BagProvider(file, sha, 1024), /screened/);
   db.exec(`update metadata set info=json_set(info, '$.screen.policy', 'plan-v1')`);
+  assert.throws(() => new BagProvider(file, sha, 1024), /plan-v2/);
+  db.exec(`update metadata set info=json_set(info, '$.screen.policy', 'plan-v2')`);
   db.close();
   assert.throws(() => new BagProvider(file, 'bad', 1024));
   return new BagProvider(file, sha, 1024);

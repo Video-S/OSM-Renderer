@@ -6,6 +6,14 @@ import shapely as sh
 from pyproj import Transformer
 from download import digest
 
+# Linear track types represented by the production railway catalogue.
+# Turntables are not linear infrastructure; platforms and other railway POIs
+# are deliberately not treated as tracks.
+LINEAR_RAILWAYS = {
+    "rail", "light_rail", "subway", "tram", "narrow_gauge", "monorail",
+    "funicular", "miniature", "construction", "disused", "abandoned", "preserved",
+}
+
 
 def screen(source, index, out):
     start = time.perf_counter()
@@ -88,7 +96,7 @@ def screen(source, index, out):
         if "ref:bag" in t and "building" in t:
             ways[t["ref:bag"]] = refs
         if (
-            ("highway" in t or "barrier" in t)
+            ("highway" in t or "barrier" in t or t.get("railway") in LINEAR_RAILWAYS)
             and t.get("area") != "yes"
             and t.get("tunnel", "no") == "no"
             and t.get("bridge", "no") == "no"
@@ -103,7 +111,7 @@ def screen(source, index, out):
                         else (
                             "path"
                             if t.get("highway") in ("path", "footway", "pedestrian")
-                            else "road"
+                            else "road" if "highway" in t else "railway"
                         )
                     ),
                 )
@@ -140,7 +148,7 @@ def screen(source, index, out):
             ),
         )
     info["screen"] = dict(
-        policy="plan-v1",
+        policy="plan-v2",
         script=digest(pathlib.Path(__file__)),
         input=digest(source),
         indexed=len(ids),

@@ -20,7 +20,7 @@ Canonical OSM: overijssel-261114-8ae28196, SHA-256 8ae281964831675c89f45db6aaa35
 | Bake/serve | OfflineHengeloTileBaker writes per-shard building audit sidecar, OSMTILE1 pack identity; regional bake CLI --3dbag accepts screened SQLite; mosaic manifest carries provider attribution; HTTP handler checks shard provider identity; tile URL includes content hash. |
 | Runtime | Existing compressed transfer, worker decoding and scene reconstruction; no 3DBAG runtime service. No dynamic building LOD or tile format redesign. |
 
-Preparation chooses 2.2, then 1.3, then 1.2 when reconstruction and quality gates allow; attempts are recorded. Provider rejection after compilation does not retry lower LoDs. The ground baseline is flattened and NAP absolute terrain is not represented. Complex groups (including the known station group), unresolved source records and unsupported geometry remain procedural. This ticket does not repair independent OSM group defects.
+The download manifest includes a fresh verifiedUTC timestamp on each execution, including replay. Since prepare embeds the manifest, a replay can reproduce source bytes and decisions without reproducing the SQLite file hash. Byte-identical reproducibility is not established; keep the existing raw/screened database for unchanged inputs. Preparation chooses 2.2, then 1.3, then 1.2 when reconstruction and quality gates allow; attempts are recorded. Provider rejection after compilation does not retry lower LoDs. The ground baseline is flattened and NAP absolute terrain is not represented. Complex groups (including the known station group), unresolved source records and unsupported geometry remain procedural. This ticket does not repair independent OSM group defects.
 
 Screen plan-v2 / provider 3dbag-v3 identity: the policy and full SHA-256 of screened SQLite plus context are bound into lodPolicyHash and mosaic metadata. Context must be >=128 m; each shard must lie inside the screened study bounds. Old plan-v1 is incompatible; create a new screened database from the raw prepared database. Do not re-download or prepare again solely for this policy change. An OSM-only bake omits --3dbag entirely.
 
@@ -134,6 +134,15 @@ Check-Exit 'Screen'
 Get-Item $raw,$screened | Select-Object Name,Length
 Get-FileHash $screened -Algorithm SHA256
 ```
+
+To verify an existing complete source manifest without redownloading valid cached tiles, optionally run:
+
+```powershell
+& $py scripts/3dbag/download.py $cache --bounds 347136 5783552 359424 5795840 --replay "$lab/source-manifest.json"
+Check-Exit 'Replay manifest and cached tile hashes'
+```
+
+This updates the cache manifest timestamp; retain the archived original and reuse the already prepared index if unchanged. Do not expect identical prepared SQLite SHA solely from a replay.
 
 If a verified unscreened raw index for the same release, bounds and canonical OSM snapshot is already available, set $raw to that file and skip preparation. Screen into a fresh output. Never pass an already screened database to screen.py. On Windows choose fewer workers if memory requires it; record the choice. Retain logs and manifest; preparation and screening currently print elapsed seconds, but peak RSS must be collected separately if needed.
 

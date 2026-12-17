@@ -304,6 +304,7 @@ export function ingestCanonicalStudyGeoJson(
   geojson: any,
   grid: StudyGridSpec,
   options?: {
+    onBuildingVolumes?: (all: BuildingFeature[], resolved: BuildingFeature[]) => void;
     infrastructureRenderOptions?: Partial<InfrastructureRenderOptions>;
     /** Optional read-only source-targeted shared road builder trace. */
     roadGeometryTrace?: RoadGeometryTraceTarget;
@@ -314,6 +315,7 @@ export function ingestCanonicalStudyGeoJson(
   const data = provider.parseGeoJson(geojson, grid.name, undefined, undefined, {
     coordinateTransformer: grid.projection,
     disableRegionClipping: true,
+    onBuildingVolumes: options?.onBuildingVolumes,
   });
 
   const infraOpts = normalizeInfrastructureRenderOptions({

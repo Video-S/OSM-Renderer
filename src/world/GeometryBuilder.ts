@@ -1,3 +1,4 @@
+import { buildImportedShell } from './BuildingShell';
 import { pitchRoof, sharedWalls, omitSharedWalls } from './BuildingRoof';
 import { buildingColor } from './BuildingVolumes';
 import * as THREE from 'three';
@@ -4866,7 +4867,7 @@ export class GeometryBuilder {
         if (!shape) continue;
 
         const effectiveHeight =
-          bldg.height * this.options.buildingHeightMultiplier;
+          (bldg.importedShell?.height ?? bldg.height) * this.options.buildingHeightMultiplier;
         const explicitMinH = (bldg.minHeight || 0) * this.options.buildingHeightMultiplier;
 
         const isRoofStructure = Boolean(
@@ -4886,13 +4887,14 @@ export class GeometryBuilder {
           ? Math.max(0, effectiveHeight - (plan?.roof ?? 0)*scale - Math.min(0.85, effectiveHeight*0.15))
           : explicitMinH;
         if (effectiveHeight <= base) continue;
-        const shell = supports
+        const imported = bldg.importedShell;
+        const shell = imported ? buildImportedShell(imported) : supports
           ? generateOpenAirRoofWithPillars(shape, (bldg.fullFootprint ?? bldg.footprint)[0], effectiveHeight, false)
           : new THREE.ExtrudeGeometry(shape, {depth: effectiveHeight-base, bevelEnabled:false})
               .rotateX(-Math.PI/2).translate(0,base,0);
         const hidden = internalWalls.get(bldg.id);
-        if (hidden) omitSharedWalls(shell,hidden);
-        const pitched = pitchRoof(shell, plan, effectiveHeight, scale);
+        if (!imported && hidden) omitSharedWalls(shell,hidden);
+        const pitched = imported ? shell : pitchRoof(shell, plan, effectiveHeight, scale);
         const extent = bldg.liveClip;
         const box = extent ? {minX:-extent,maxX:extent,minZ:-extent,maxZ:extent}
           : this.options.clipBuildingMeshes ? tileClipBounds : undefined;
@@ -4946,7 +4948,8 @@ export class GeometryBuilder {
           levels: bldg.levels,
           osmTags: {
             ...sanitizeOsmTags(bldg.osmTags),
-            ...(plan ? {'_3d:height':plan.heightSource,'_3d:base':plan.baseSource,
+            ...(imported ? {'_3d:height':'3DBAG', '_3d:roof':'reconstructed', '_3d:lod':imported.lod,
+              '_3d:groundNAP':imported.groundNAP} : plan ? {'_3d:height':plan.heightSource,'_3d:base':plan.baseSource,
               '_3d:roof':pitched===shell?'flat':plan.shape,'_3d:rise':pitched===shell?'none':plan.roofSource} : {}),
             ...(bldg.association ? {'_3d:association':bldg.association} : {}),
             ...(bldg.parentId ? {'_3d:parent':bldg.parentId} : {}),

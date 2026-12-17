@@ -339,6 +339,7 @@ export interface InspectableFeatureInfo {
 }
 
 export interface BuildingFeature {
+  importedShell?: import('../world/BuildingShell').BuildingShell;
   roofPlan?: ReturnType<typeof import('../world/BuildingVolumes').dimensions>['roofPlan'];
   parentId?: string;
   association?: 'relation' | 'contained' | 'orphan' | 'ambiguous';

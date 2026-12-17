@@ -235,6 +235,10 @@ export function createTilePackHttpHandler(
       }
 
       const { manifest, compressedPayload } = tileRecord;
+      if (req.query?.content && req.query.content !== manifest.contentHash) {
+        res.status(409).json({code:'TILE_MANIFEST_CHANGED', error:'Reload tile manifest'});
+        return;
+      }
       const tileKey = formatTileId(manifest.tx, manifest.ty);
       const wantCompressed =
         req.query?.compressed === '1' || req.query?.compressed === 'true';

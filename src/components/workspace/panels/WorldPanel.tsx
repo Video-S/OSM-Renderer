@@ -334,6 +334,11 @@ export const WorldPanel: React.FC<WorldPanelProps> = ({
         )}
       </section>
 
+      <div className="text-[10px] font-mono text-slate-400 px-1">
+        Optional building geometry · <a href="https://docs.3dbag.nl/en/copyright/" target="_blank" rel="noreferrer">© 3DBAG by tudelft3d and 3DGI</a>
+        {' · '}<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+        {' · '}Reprojected, rebased, triangulated and clipped.
+      </div>
       {/* OSM Attribution */}
       <div className="text-[10px] font-mono text-slate-500 px-1 flex items-center justify-between">
         <span>Data © OpenStreetMap contributors</span>

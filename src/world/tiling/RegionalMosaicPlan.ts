@@ -133,6 +133,7 @@ export interface RegionalMosaicConsolidationMetadata {
 }
 
 export interface RegionalMosaicIndex {
+  buildingProvider?: {identity: string; credit: string; info: unknown};
   schemaVersion: 1;
   config: RegionalMosaicConfig;
   snapshotId: string;

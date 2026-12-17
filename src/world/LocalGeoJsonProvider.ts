@@ -927,6 +927,7 @@ export function clipPolygonRingsToBox(
 export interface GeoJsonParseOptions {
   coordinateTransformer?: CoordinateTransformer;
   disableRegionClipping?: boolean;
+  onBuildingVolumes?: (all: BuildingFeature[], resolved: BuildingFeature[]) => void;
   onBuildingGroup?: Parameters<typeof resolveBuildings>[1];
   onRejectedBuildingRing?: (id:string,ring:[number,number][])=>void;
 }
@@ -2799,7 +2800,9 @@ export class LocalGeoJsonProvider implements MapDataProvider {
       }
     };
 
-    buildings = resolveBuildings(buildings,parseOptions?.onBuildingGroup);
+    const resolved = resolveBuildings(buildings, parseOptions?.onBuildingGroup);
+    parseOptions?.onBuildingVolumes?.(buildings, resolved);
+    buildings = resolved;
     if (shouldClipToRegion) {
       buildings = buildings.flatMap(b => {
         const {polygons, wasClipped} = clipPolygonRingsToBox(b.footprint,-clipExtent,-clipExtent,clipExtent,clipExtent);

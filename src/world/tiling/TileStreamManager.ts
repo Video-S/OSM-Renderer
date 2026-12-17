@@ -8111,9 +8111,7 @@ export class TileStreamManager {
     const baseUrl = this.routeUsesResolutionPrefix
       ? `${this.apiBaseUrl}/r/${tileSizeMeters}/${lod}/${tx}/${ty}`
       : `${this.apiBaseUrl}/${lod}/${tx}/${ty}`;
-    const url = this.streamingFrameBudget.useCompressedHttpTransfer
-      ? `${baseUrl}?compressed=1`
-      : baseUrl;
+    const url = tileContentUrl(baseUrl, record.manifest.contentHash, this.streamingFrameBudget.useCompressedHttpTransfer);
 
     const fetchStart = this.nowFn();
     record.pipeline.fetchStartAtMs = fetchStart;
@@ -8622,9 +8620,10 @@ export class TileStreamManager {
     const { lod, tx, ty } = record.manifest;
     const tileKey = record.tileKey;
     const tileSizeMeters = record.resolutionMeters;
-    const url = this.routeUsesResolutionPrefix
+    const baseUrl = this.routeUsesResolutionPrefix
       ? `${this.apiBaseUrl}/r/${tileSizeMeters}/${lod}/${tx}/${ty}`
       : `${this.apiBaseUrl}/${lod}/${tx}/${ty}`;
+    const url = tileContentUrl(baseUrl, record.manifest.contentHash, false);
     const fetchStart = this.nowFn();
     record.pipeline.fetchStartAtMs = fetchStart;
     if (record.pipeline.queuedAtMs !== null) {
@@ -9335,4 +9334,11 @@ export class TileStreamManager {
       this.onDiagnosticsChange(this.getDiagnostics());
     }
   }
+}
+
+// The OSM snapshot and OSMTILE1 version can stay identical across geometry rebakes.
+export function tileContentUrl(base: string, hash: string, compressed: boolean) {
+  const params = compressed ? ['compressed=1'] : [];
+  if (/^[0-9a-f]{64}$/i.test(hash)) params.push('content=' + hash);
+  return params.length ? base + '?' + params.join('&') : base;
 }

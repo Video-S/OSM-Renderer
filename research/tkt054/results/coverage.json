@@ -1,0 +1,2081 @@
+{
+  "source": {
+    "snapshotId": "overijssel-261114-8ae28196",
+    "sourceSha256": "8ae281964831675c89f45db6aaa3566168a224767d3313c7068ad255c5f221c0",
+    "sourceBytes": 114506422,
+    "osmTimestampIso": "2026-11-14T21:20:41.000Z"
+  },
+  "importTransformTriangulationSeconds": 2.4862130860000207,
+  "seconds": 3.109746562000055,
+  "total": {
+    "logical": 1098,
+    "area": 215758.46,
+    "withValidRef": 1085,
+    "absentStartYears": {
+      "2025": 5,
+      "1992": 2,
+      "2021": 7,
+      "1952": 1,
+      "2023": 5,
+      "2024": 13,
+      "1994": 1,
+      "2017": 1,
+      "2019": 1,
+      "2020": 1,
+      "2009": 1,
+      "2000": 1,
+      "2022": 1,
+      "2015": 1
+    },
+    "absentSourceYears": {
+      "2026": 14,
+      "2014": 2,
+      "2023": 7,
+      "2025": 12,
+      "2021": 1,
+      "2022": 1,
+      "2024": 4
+    },
+    "missingTag": 13,
+    "identity": {
+      "exact": 1044,
+      "noValidRef": 13,
+      "absent": 41
+    },
+    "decision": {
+      "import": 895,
+      "noValidRef": 13,
+      "unsupportedShell": 37,
+      "invalid22": 40,
+      "complexOSM": 2,
+      "absent": 41,
+      "misaligned": 56,
+      "quality": 14
+    },
+    "types": {
+      "apartments": 61,
+      "government": 2,
+      "yes": 436,
+      "roof": 7,
+      "house": 465,
+      "commercial": 25,
+      "office": 1,
+      "train_station": 1,
+      "university": 1,
+      "church": 5,
+      "retail": 42,
+      "industrial": 30,
+      "balcony": 1,
+      "shed": 8,
+      "garage": 5,
+      "civic": 1,
+      "farm_auxiliary": 5,
+      "farm": 2
+    },
+    "relations": 3,
+    "grouped": 2,
+    "orphanOrAmbiguous": 0,
+    "exact": {
+      "n": 1044,
+      "area": 205185.94,
+      "percent": 95.08,
+      "areaPercent": 95.1
+    },
+    "imported": {
+      "n": 895,
+      "area": 149502.33,
+      "percent": 81.51,
+      "areaPercent": 69.29
+    },
+    "pitched": {
+      "n": 681,
+      "area": 119224.86,
+      "percent": 62.02,
+      "areaPercent": 55.26
+    },
+    "1.2": {
+      "available": {
+        "n": 1044,
+        "area": 205185.94,
+        "percent": 95.08,
+        "areaPercent": 95.1
+      },
+      "valid": {
+        "n": 1044,
+        "area": 205185.94,
+        "percent": 95.08,
+        "areaPercent": 95.1
+      }
+    },
+    "1.3": {
+      "available": {
+        "n": 1044,
+        "area": 205185.94,
+        "percent": 95.08,
+        "areaPercent": 95.1
+      },
+      "valid": {
+        "n": 1041,
+        "area": 203214.26,
+        "percent": 94.81,
+        "areaPercent": 94.19
+      }
+    },
+    "2.2": {
+      "available": {
+        "n": 1044,
+        "area": 205185.94,
+        "percent": 95.08,
+        "areaPercent": 95.1
+      },
+      "valid": {
+        "n": 1003,
+        "area": 165848.75,
+        "percent": 91.35,
+        "areaPercent": 76.87
+      }
+    },
+    "iou": {
+      "min": 0.49299,
+      "p50": 0.99744,
+      "p95": 0.99946,
+      "max": 0.99986
+    },
+    "offset": {
+      "min": 0.00027,
+      "p50": 0.00871,
+      "p95": 0.52158,
+      "max": 5.14451
+    },
+    "areaDelta": {
+      "min": -79.79729,
+      "p50": 0.00088,
+      "p95": 1.92403,
+      "max": 117.86444
+    },
+    "rmse": {
+      "min": 0.01072,
+      "p50": 0.32912,
+      "p95": 1.14784,
+      "max": 4.17282
+    }
+  },
+  "sites": {
+    "station": {
+      "logical": 29,
+      "area": 27708.8,
+      "withValidRef": 23,
+      "absentStartYears": {
+        "2025": 1
+      },
+      "absentSourceYears": {
+        "2026": 1
+      },
+      "missingTag": 6,
+      "identity": {
+        "exact": 22,
+        "noValidRef": 6,
+        "absent": 1
+      },
+      "decision": {
+        "import": 17,
+        "noValidRef": 6,
+        "unsupportedShell": 2,
+        "invalid22": 2,
+        "complexOSM": 1,
+        "absent": 1
+      },
+      "types": {
+        "apartments": 3,
+        "government": 1,
+        "yes": 6,
+        "roof": 4,
+        "house": 2,
+        "commercial": 11,
+        "office": 1,
+        "train_station": 1
+      },
+      "relations": 2,
+      "grouped": 1,
+      "orphanOrAmbiguous": 0,
+      "exact": {
+        "n": 22,
+        "area": 19102.06,
+        "percent": 75.86,
+        "areaPercent": 68.94
+      },
+      "imported": {
+        "n": 17,
+        "area": 14056.3,
+        "percent": 58.62,
+        "areaPercent": 50.73
+      },
+      "pitched": {
+        "n": 11,
+        "area": 12241.14,
+        "percent": 37.93,
+        "areaPercent": 44.18
+      },
+      "1.2": {
+        "available": {
+          "n": 22,
+          "area": 19102.06,
+          "percent": 75.86,
+          "areaPercent": 68.94
+        },
+        "valid": {
+          "n": 22,
+          "area": 19102.06,
+          "percent": 75.86,
+          "areaPercent": 68.94
+        }
+      },
+      "1.3": {
+        "available": {
+          "n": 22,
+          "area": 19102.06,
+          "percent": 75.86,
+          "areaPercent": 68.94
+        },
+        "valid": {
+          "n": 21,
+          "area": 18114.91,
+          "percent": 72.41,
+          "areaPercent": 65.38
+        }
+      },
+      "2.2": {
+        "available": {
+          "n": 22,
+          "area": 19102.06,
+          "percent": 75.86,
+          "areaPercent": 68.94
+        },
+        "valid": {
+          "n": 20,
+          "area": 17864.42,
+          "percent": 68.97,
+          "areaPercent": 64.47
+        }
+      },
+      "iou": {
+        "min": 0.99537,
+        "p50": 0.99929,
+        "p95": 0.99978,
+        "max": 0.99981
+      },
+      "offset": {
+        "min": 0.00067,
+        "p50": 0.0029,
+        "p95": 0.03907,
+        "max": 0.05794
+      },
+      "areaDelta": {
+        "min": -2.64315,
+        "p50": 0.00499,
+        "p95": 0.35866,
+        "max": 0.44722
+      },
+      "rmse": {
+        "min": 0.01991,
+        "p50": 0.57455,
+        "p95": 1.57977,
+        "max": 1.70006
+      },
+      "pages": [
+        {
+          "file": "station-0.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257507,471389,257817,471699&limit=1000",
+          "sha256": "96fa14d65143483d7b541f684be0f8b01b09572589d34d5d45e99a2e53587a81",
+          "bytes": 559324,
+          "matched": 68,
+          "returned": 34
+        }
+      ],
+      "bagCentroids": 23,
+      "bagNoClaim": 1,
+      "repeatedKeys": 0,
+      "sharedKeys": 4,
+      "pointYears": {
+        "2021": 23
+      },
+      "quality": {
+        "True": 21,
+        "False": 2
+      },
+      "sourceLOD": {
+        "1.2": {
+          "available": 23,
+          "valid": 23
+        },
+        "1.3": {
+          "available": 23,
+          "valid": 22
+        },
+        "2.2": {
+          "available": 23,
+          "valid": 21
+        }
+      },
+      "groups": [
+        {
+          "parent": "way/371743831",
+          "component": "way/371743831-0",
+          "partIds": [
+            "way/371743832-0",
+            "way/1556412220-0"
+          ],
+          "elevated": 1,
+          "area": 2190.027905318857,
+          "uncovered": 1744.6803486719582,
+          "retained": 0
+        }
+      ],
+      "station": [
+        {
+          "id": "way/371743831",
+          "refs": [
+            "0153100000261851"
+          ],
+          "missing": false,
+          "type": "train_station",
+          "area": 2190.027905318869,
+          "group": true,
+          "part": false,
+          "identity": "exact",
+          "startYear": "1952",
+          "sourceYear": "2026",
+          "available": [
+            "1.2",
+            "1.3",
+            "2.2"
+          ],
+          "valid": [
+            "1.2",
+            "1.3",
+            "2.2"
+          ],
+          "iou": 0.9996692040898629,
+          "offset": 0.002237171138571598,
+          "areaDelta": -0.06258013348588065,
+          "rmse": 0.23828716576099396,
+          "sloped": true,
+          "decision": "complexOSM"
+        }
+      ]
+    },
+    "centre": {
+      "logical": 231,
+      "area": 56554.94,
+      "withValidRef": 228,
+      "absentStartYears": {
+        "1992": 2,
+        "2021": 5
+      },
+      "absentSourceYears": {
+        "2014": 1,
+        "2026": 6
+      },
+      "missingTag": 3,
+      "identity": {
+        "exact": 221,
+        "absent": 7,
+        "noValidRef": 3
+      },
+      "decision": {
+        "complexOSM": 1,
+        "import": 191,
+        "invalid22": 11,
+        "unsupportedShell": 13,
+        "misaligned": 2,
+        "absent": 7,
+        "quality": 3,
+        "noValidRef": 3
+      },
+      "types": {
+        "government": 1,
+        "university": 1,
+        "church": 2,
+        "yes": 125,
+        "house": 19,
+        "apartments": 42,
+        "retail": 34,
+        "commercial": 3,
+        "industrial": 2,
+        "balcony": 1,
+        "roof": 1
+      },
+      "relations": 1,
+      "grouped": 1,
+      "orphanOrAmbiguous": 0,
+      "exact": {
+        "n": 221,
+        "area": 55965.42,
+        "percent": 95.67,
+        "areaPercent": 98.96
+      },
+      "imported": {
+        "n": 191,
+        "area": 43347.9,
+        "percent": 82.68,
+        "areaPercent": 76.65
+      },
+      "pitched": {
+        "n": 155,
+        "area": 39710.26,
+        "percent": 67.1,
+        "areaPercent": 70.22
+      },
+      "1.2": {
+        "available": {
+          "n": 221,
+          "area": 55965.42,
+          "percent": 95.67,
+          "areaPercent": 98.96
+        },
+        "valid": {
+          "n": 221,
+          "area": 55965.42,
+          "percent": 95.67,
+          "areaPercent": 98.96
+        }
+      },
+      "1.3": {
+        "available": {
+          "n": 221,
+          "area": 55965.42,
+          "percent": 95.67,
+          "areaPercent": 98.96
+        },
+        "valid": {
+          "n": 219,
+          "area": 54980.88,
+          "percent": 94.81,
+          "areaPercent": 97.22
+        }
+      },
+      "2.2": {
+        "available": {
+          "n": 221,
+          "area": 55965.42,
+          "percent": 95.67,
+          "areaPercent": 98.96
+        },
+        "valid": {
+          "n": 209,
+          "area": 47294.16,
+          "percent": 90.48,
+          "areaPercent": 83.63
+        }
+      },
+      "iou": {
+        "min": 0.8524,
+        "p50": 0.99901,
+        "p95": 0.99964,
+        "max": 0.99986
+      },
+      "offset": {
+        "min": 0.00027,
+        "p50": 0.00317,
+        "p95": 0.03421,
+        "max": 1.50631
+      },
+      "areaDelta": {
+        "min": -18.01375,
+        "p50": 0.01102,
+        "p95": 0.21158,
+        "max": 32.30498
+      },
+      "rmse": {
+        "min": 0.02952,
+        "p50": 0.70036,
+        "p95": 1.66811,
+        "max": 2.50201
+      },
+      "pages": [
+        {
+          "file": "centre-0.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257874,471162,258184,471472&limit=1000",
+          "sha256": "d66e86b9ce4b5e32d3fb37f55c4d0add2ddcb92e97f7b5d37fe8c7de124dea77",
+          "bytes": 490521,
+          "matched": 480,
+          "returned": 50
+        },
+        {
+          "file": "centre-1.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257874.0,471162.0,258184.0,471472.0&offset=101&limit=100",
+          "sha256": "428a00bf1fcd7bdcd0fb6b5850ff60cba41182b409b1122a09f3123601813251",
+          "bytes": 641358,
+          "matched": 480,
+          "returned": 50
+        },
+        {
+          "file": "centre-2.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257874.0,471162.0,258184.0,471472.0&offset=201&limit=100",
+          "sha256": "49ac4f528623d974f01f2bfaacf2e5e22da57c783b356d89a5bb6633813989c5",
+          "bytes": 411982,
+          "matched": 480,
+          "returned": 50
+        },
+        {
+          "file": "centre-3.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257874.0,471162.0,258184.0,471472.0&offset=301&limit=100",
+          "sha256": "00a9d82f7065a3e73bd41bae972aa458cee8900677463458fb607060667afdd8",
+          "bytes": 453005,
+          "matched": 480,
+          "returned": 50
+        },
+        {
+          "file": "centre-4.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257874.0,471162.0,258184.0,471472.0&offset=401&limit=100",
+          "sha256": "d72ba16071b7bb2b259037174b541634deb4856f7d0aae46d89f64c12a97d168",
+          "bytes": 303688,
+          "matched": 480,
+          "returned": 40
+        }
+      ],
+      "bagCentroids": 221,
+      "bagNoClaim": 0,
+      "repeatedKeys": 0,
+      "sharedKeys": 0,
+      "pointYears": {
+        "2022": 67,
+        "2021": 144,
+        "2019": 10
+      },
+      "quality": {
+        "True": 206,
+        "False": 15
+      },
+      "sourceLOD": {
+        "1.2": {
+          "available": 221,
+          "valid": 221
+        },
+        "1.3": {
+          "available": 221,
+          "valid": 219
+        },
+        "2.2": {
+          "available": 221,
+          "valid": 209
+        }
+      },
+      "groups": [
+        {
+          "parent": "relation/3635463",
+          "component": "relation/3635463-0",
+          "partIds": [
+            "way/1557979584-0"
+          ],
+          "elevated": 0,
+          "area": 3272.2504836267562,
+          "uncovered": 3194.317153746055,
+          "retained": 0
+        }
+      ],
+      "station": []
+    },
+    "residential": {
+      "logical": 72,
+      "area": 6809.78,
+      "withValidRef": 72,
+      "absentStartYears": {
+        "1952": 1,
+        "2023": 1,
+        "2024": 3,
+        "2025": 1
+      },
+      "absentSourceYears": {
+        "2014": 1,
+        "2023": 1,
+        "2025": 3,
+        "2026": 1
+      },
+      "missingTag": 0,
+      "identity": {
+        "exact": 66,
+        "absent": 6
+      },
+      "decision": {
+        "import": 60,
+        "unsupportedShell": 1,
+        "misaligned": 3,
+        "invalid22": 2,
+        "absent": 6
+      },
+      "types": {
+        "church": 1,
+        "house": 44,
+        "apartments": 5,
+        "yes": 22
+      },
+      "relations": 0,
+      "grouped": 0,
+      "orphanOrAmbiguous": 0,
+      "exact": {
+        "n": 66,
+        "area": 6702.57,
+        "percent": 91.67,
+        "areaPercent": 98.43
+      },
+      "imported": {
+        "n": 60,
+        "area": 4836.29,
+        "percent": 83.33,
+        "areaPercent": 71.02
+      },
+      "pitched": {
+        "n": 48,
+        "area": 4730.88,
+        "percent": 66.67,
+        "areaPercent": 69.47
+      },
+      "1.2": {
+        "available": {
+          "n": 66,
+          "area": 6702.57,
+          "percent": 91.67,
+          "areaPercent": 98.43
+        },
+        "valid": {
+          "n": 66,
+          "area": 6702.57,
+          "percent": 91.67,
+          "areaPercent": 98.43
+        }
+      },
+      "1.3": {
+        "available": {
+          "n": 66,
+          "area": 6702.57,
+          "percent": 91.67,
+          "areaPercent": 98.43
+        },
+        "valid": {
+          "n": 66,
+          "area": 6702.57,
+          "percent": 91.67,
+          "areaPercent": 98.43
+        }
+      },
+      "2.2": {
+        "available": {
+          "n": 66,
+          "area": 6702.57,
+          "percent": 91.67,
+          "areaPercent": 98.43
+        },
+        "valid": {
+          "n": 64,
+          "area": 5140.96,
+          "percent": 88.89,
+          "areaPercent": 75.49
+        }
+      },
+      "iou": {
+        "min": 0.51027,
+        "p50": 0.99518,
+        "p95": 0.99689,
+        "max": 0.99872
+      },
+      "offset": {
+        "min": 0.01065,
+        "p50": 0.01374,
+        "p95": 0.45549,
+        "max": 3.38491
+      },
+      "areaDelta": {
+        "min": -13.67381,
+        "p50": 0.00136,
+        "p95": 4.2595,
+        "max": 67.89634
+      },
+      "rmse": {
+        "min": 0.0263,
+        "p50": 0.3446,
+        "p95": 0.85323,
+        "max": 4.17282
+      },
+      "pages": [
+        {
+          "file": "residential-0.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=251122,477448,251432,477758&limit=1000",
+          "sha256": "018a10e269082ffdbab67dee7cce211bcf7683889a0e7cac84a251b1e0fca1b1",
+          "bytes": 300594,
+          "matched": 153,
+          "returned": 50
+        },
+        {
+          "file": "residential-1.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=251122.0,477448.0,251432.0,477758.0&offset=101&limit=100",
+          "sha256": "641decd76874d627f06235356ae43f6a9aa96c4b5e5fbbcaf01d72bcfdabfb8f",
+          "bytes": 138311,
+          "matched": 153,
+          "returned": 26
+        }
+      ],
+      "bagCentroids": 66,
+      "bagNoClaim": 0,
+      "repeatedKeys": 0,
+      "sharedKeys": 0,
+      "pointYears": {
+        "2021": 65,
+        "2018": 1
+      },
+      "quality": {
+        "True": 64,
+        "False": 2
+      },
+      "sourceLOD": {
+        "1.2": {
+          "available": 66,
+          "valid": 66
+        },
+        "1.3": {
+          "available": 66,
+          "valid": 66
+        },
+        "2.2": {
+          "available": 66,
+          "valid": 64
+        }
+      },
+      "groups": [],
+      "station": []
+    },
+    "industry": {
+      "logical": 46,
+      "area": 33370.32,
+      "withValidRef": 46,
+      "absentStartYears": {
+        "2025": 1
+      },
+      "absentSourceYears": {
+        "2025": 1
+      },
+      "missingTag": 0,
+      "identity": {
+        "exact": 45,
+        "absent": 1
+      },
+      "decision": {
+        "import": 39,
+        "invalid22": 2,
+        "quality": 2,
+        "misaligned": 2,
+        "absent": 1
+      },
+      "types": {
+        "house": 2,
+        "industrial": 21,
+        "yes": 15,
+        "commercial": 8
+      },
+      "relations": 0,
+      "grouped": 0,
+      "orphanOrAmbiguous": 0,
+      "exact": {
+        "n": 45,
+        "area": 33079.79,
+        "percent": 97.83,
+        "areaPercent": 99.13
+      },
+      "imported": {
+        "n": 39,
+        "area": 28792.62,
+        "percent": 84.78,
+        "areaPercent": 86.28
+      },
+      "pitched": {
+        "n": 10,
+        "area": 10769.53,
+        "percent": 21.74,
+        "areaPercent": 32.27
+      },
+      "1.2": {
+        "available": {
+          "n": 45,
+          "area": 33079.79,
+          "percent": 97.83,
+          "areaPercent": 99.13
+        },
+        "valid": {
+          "n": 45,
+          "area": 33079.79,
+          "percent": 97.83,
+          "areaPercent": 99.13
+        }
+      },
+      "1.3": {
+        "available": {
+          "n": 45,
+          "area": 33079.79,
+          "percent": 97.83,
+          "areaPercent": 99.13
+        },
+        "valid": {
+          "n": 45,
+          "area": 33079.79,
+          "percent": 97.83,
+          "areaPercent": 99.13
+        }
+      },
+      "2.2": {
+        "available": {
+          "n": 45,
+          "area": 33079.79,
+          "percent": 97.83,
+          "areaPercent": 99.13
+        },
+        "valid": {
+          "n": 43,
+          "area": 29776.83,
+          "percent": 93.48,
+          "areaPercent": 89.23
+        }
+      },
+      "iou": {
+        "min": 0.77804,
+        "p50": 0.99854,
+        "p95": 0.99937,
+        "max": 0.99946
+      },
+      "offset": {
+        "min": 0.0052,
+        "p50": 0.01168,
+        "p95": 0.03906,
+        "max": 5.14451
+      },
+      "areaDelta": {
+        "min": -0.48253,
+        "p50": 0.04046,
+        "p95": 5.99737,
+        "max": 117.86444
+      },
+      "rmse": {
+        "min": 0.03873,
+        "p50": 0.41236,
+        "p95": 0.96614,
+        "max": 1.07887
+      },
+      "pages": [
+        {
+          "file": "industry-0.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=249541,474413,249851,474723&limit=1000",
+          "sha256": "dc26087d80c63d81e1f067a54291cb584f66928b1712ca81c1e90412246ab80c",
+          "bytes": 300878,
+          "matched": 110,
+          "returned": 50
+        },
+        {
+          "file": "industry-1.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=249541.0,474413.0,249851.0,474723.0&offset=101&limit=100",
+          "sha256": "7b1fb1af4b54fc8b26b94db1886ed16fc26936c58baac0bb54f23915545eb5a7",
+          "bytes": 24569,
+          "matched": 110,
+          "returned": 5
+        }
+      ],
+      "bagCentroids": 46,
+      "bagNoClaim": 1,
+      "repeatedKeys": 0,
+      "sharedKeys": 0,
+      "pointYears": {
+        "2021": 44,
+        "2019": 2
+      },
+      "quality": {
+        "True": 42,
+        "False": 4
+      },
+      "sourceLOD": {
+        "1.2": {
+          "available": 46,
+          "valid": 46
+        },
+        "1.3": {
+          "available": 46,
+          "valid": 46
+        },
+        "2.2": {
+          "available": 46,
+          "valid": 44
+        }
+      },
+      "groups": [],
+      "station": []
+    },
+    "historic": {
+      "logical": 252,
+      "area": 26093.22,
+      "withValidRef": 251,
+      "absentStartYears": {
+        "2024": 1,
+        "2025": 2,
+        "1994": 1
+      },
+      "absentSourceYears": {
+        "2025": 3,
+        "2026": 1
+      },
+      "missingTag": 1,
+      "identity": {
+        "exact": 247,
+        "noValidRef": 1,
+        "absent": 4
+      },
+      "decision": {
+        "import": 213,
+        "misaligned": 16,
+        "unsupportedShell": 11,
+        "invalid22": 6,
+        "quality": 1,
+        "noValidRef": 1,
+        "absent": 4
+      },
+      "types": {
+        "house": 160,
+        "commercial": 1,
+        "yes": 65,
+        "apartments": 8,
+        "retail": 5,
+        "shed": 6,
+        "garage": 3,
+        "civic": 1,
+        "industrial": 2,
+        "roof": 1
+      },
+      "relations": 0,
+      "grouped": 0,
+      "orphanOrAmbiguous": 0,
+      "exact": {
+        "n": 247,
+        "area": 26036.62,
+        "percent": 98.02,
+        "areaPercent": 99.78
+      },
+      "imported": {
+        "n": 213,
+        "area": 20826.22,
+        "percent": 84.52,
+        "areaPercent": 79.81
+      },
+      "pitched": {
+        "n": 188,
+        "area": 19002.54,
+        "percent": 74.6,
+        "areaPercent": 72.83
+      },
+      "1.2": {
+        "available": {
+          "n": 247,
+          "area": 26036.62,
+          "percent": 98.02,
+          "areaPercent": 99.78
+        },
+        "valid": {
+          "n": 247,
+          "area": 26036.62,
+          "percent": 98.02,
+          "areaPercent": 99.78
+        }
+      },
+      "1.3": {
+        "available": {
+          "n": 247,
+          "area": 26036.62,
+          "percent": 98.02,
+          "areaPercent": 99.78
+        },
+        "valid": {
+          "n": 247,
+          "area": 26036.62,
+          "percent": 98.02,
+          "areaPercent": 99.78
+        }
+      },
+      "2.2": {
+        "available": {
+          "n": 247,
+          "area": 26036.62,
+          "percent": 98.02,
+          "areaPercent": 99.78
+        },
+        "valid": {
+          "n": 241,
+          "area": 23988.0,
+          "percent": 95.63,
+          "areaPercent": 91.93
+        }
+      },
+      "iou": {
+        "min": 0.49299,
+        "p50": 0.99814,
+        "p95": 0.99925,
+        "max": 0.99964
+      },
+      "offset": {
+        "min": 0.00035,
+        "p50": 0.0046,
+        "p95": 0.76921,
+        "max": 4.02695
+      },
+      "areaDelta": {
+        "min": -79.79729,
+        "p50": -0.00692,
+        "p95": 0.14645,
+        "max": 77.86201
+      },
+      "rmse": {
+        "min": 0.02205,
+        "p50": 0.32949,
+        "p95": 0.83559,
+        "max": 1.51047
+      },
+      "pages": [
+        {
+          "file": "historic-0.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257786,492062,258096,492372&limit=1000",
+          "sha256": "416956ad61552dab0d5f062482e57bedad9957cddf29bec39f450c444f3a7037",
+          "bytes": 363331,
+          "matched": 546,
+          "returned": 50
+        },
+        {
+          "file": "historic-1.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257786.0,492062.0,258096.0,492372.0&offset=101&limit=100",
+          "sha256": "2eeffb35cf40eee0229b16e4bdc5d238a43609c41a6e03b69448128b899bb304",
+          "bytes": 334350,
+          "matched": 546,
+          "returned": 50
+        },
+        {
+          "file": "historic-2.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257786.0,492062.0,258096.0,492372.0&offset=201&limit=100",
+          "sha256": "aea391d11e34310d9fffee7d1e2966d85b5d77f6fbb3ced55516a04f5e493012",
+          "bytes": 328039,
+          "matched": 546,
+          "returned": 50
+        },
+        {
+          "file": "historic-3.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257786.0,492062.0,258096.0,492372.0&offset=301&limit=100",
+          "sha256": "1e22a015f7f2871a9d1fe760541f0e38a307f2953e90d7c380a9ce9db60135a2",
+          "bytes": 364929,
+          "matched": 546,
+          "returned": 50
+        },
+        {
+          "file": "historic-4.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257786.0,492062.0,258096.0,492372.0&offset=401&limit=100",
+          "sha256": "281db96837cb64cdcdca826e257c00b966ff25bdeff7e589e51797da318f11b2",
+          "bytes": 315725,
+          "matched": 546,
+          "returned": 50
+        },
+        {
+          "file": "historic-5.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=257786.0,492062.0,258096.0,492372.0&offset=501&limit=100",
+          "sha256": "17392b93e8f465a18d917bae7960455c76a69696f3e9125c3a13b271eceac617",
+          "bytes": 111829,
+          "matched": 546,
+          "returned": 22
+        }
+      ],
+      "bagCentroids": 254,
+      "bagNoClaim": 8,
+      "repeatedKeys": 0,
+      "sharedKeys": 0,
+      "pointYears": {
+        "2021": 244,
+        "2019": 3,
+        "2022": 7
+      },
+      "quality": {
+        "True": 246,
+        "False": 8
+      },
+      "sourceLOD": {
+        "1.2": {
+          "available": 254,
+          "valid": 254
+        },
+        "1.3": {
+          "available": 254,
+          "valid": 254
+        },
+        "2.2": {
+          "available": 254,
+          "valid": 248
+        }
+      },
+      "groups": [],
+      "station": []
+    },
+    "rural": {
+      "logical": 2,
+      "area": 145.97,
+      "withValidRef": 2,
+      "absentStartYears": {},
+      "absentSourceYears": {},
+      "missingTag": 0,
+      "identity": {
+        "exact": 2
+      },
+      "decision": {
+        "import": 2
+      },
+      "types": {
+        "yes": 2
+      },
+      "relations": 0,
+      "grouped": 0,
+      "orphanOrAmbiguous": 0,
+      "exact": {
+        "n": 2,
+        "area": 145.97,
+        "percent": 100.0,
+        "areaPercent": 100.0
+      },
+      "imported": {
+        "n": 2,
+        "area": 145.97,
+        "percent": 100.0,
+        "areaPercent": 100.0
+      },
+      "pitched": {
+        "n": 2,
+        "area": 145.97,
+        "percent": 100.0,
+        "areaPercent": 100.0
+      },
+      "1.2": {
+        "available": {
+          "n": 2,
+          "area": 145.97,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        },
+        "valid": {
+          "n": 2,
+          "area": 145.97,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        }
+      },
+      "1.3": {
+        "available": {
+          "n": 2,
+          "area": 145.97,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        },
+        "valid": {
+          "n": 2,
+          "area": 145.97,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        }
+      },
+      "2.2": {
+        "available": {
+          "n": 2,
+          "area": 145.97,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        },
+        "valid": {
+          "n": 2,
+          "area": 145.97,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        }
+      },
+      "iou": {
+        "min": 0.9958,
+        "p50": 0.99644,
+        "p95": 0.99702,
+        "max": 0.99709
+      },
+      "offset": {
+        "min": 0.01024,
+        "p50": 0.0119,
+        "p95": 0.0134,
+        "max": 0.01357
+      },
+      "areaDelta": {
+        "min": -0.06118,
+        "p50": -0.05427,
+        "p95": -0.04806,
+        "max": -0.04737
+      },
+      "rmse": {
+        "min": 0.25286,
+        "p50": 0.25399,
+        "p95": 0.25501,
+        "max": 0.25512
+      },
+      "pages": [
+        {
+          "file": "rural-0.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=252744,485159,253054,485469&limit=1000",
+          "sha256": "882975123afd6d0c3daebdb861f4affc4fb103f42c469da49de676300448358f",
+          "bytes": 8706,
+          "matched": 4,
+          "returned": 2
+        }
+      ],
+      "bagCentroids": 2,
+      "bagNoClaim": 0,
+      "repeatedKeys": 0,
+      "sharedKeys": 0,
+      "pointYears": {
+        "2021": 2
+      },
+      "quality": {
+        "True": 2
+      },
+      "sourceLOD": {
+        "1.2": {
+          "available": 2,
+          "valid": 2
+        },
+        "1.3": {
+          "available": 2,
+          "valid": 2
+        },
+        "2.2": {
+          "available": 2,
+          "valid": 2
+        }
+      },
+      "groups": [],
+      "station": []
+    },
+    "fields": {
+      "logical": 5,
+      "area": 1910.13,
+      "withValidRef": 5,
+      "absentStartYears": {},
+      "absentSourceYears": {},
+      "missingTag": 0,
+      "identity": {
+        "exact": 5
+      },
+      "decision": {
+        "import": 5
+      },
+      "types": {
+        "house": 2,
+        "yes": 3
+      },
+      "relations": 0,
+      "grouped": 0,
+      "orphanOrAmbiguous": 0,
+      "exact": {
+        "n": 5,
+        "area": 1910.13,
+        "percent": 100.0,
+        "areaPercent": 100.0
+      },
+      "imported": {
+        "n": 5,
+        "area": 1910.13,
+        "percent": 100.0,
+        "areaPercent": 100.0
+      },
+      "pitched": {
+        "n": 5,
+        "area": 1910.13,
+        "percent": 100.0,
+        "areaPercent": 100.0
+      },
+      "1.2": {
+        "available": {
+          "n": 5,
+          "area": 1910.13,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        },
+        "valid": {
+          "n": 5,
+          "area": 1910.13,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        }
+      },
+      "1.3": {
+        "available": {
+          "n": 5,
+          "area": 1910.13,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        },
+        "valid": {
+          "n": 5,
+          "area": 1910.13,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        }
+      },
+      "2.2": {
+        "available": {
+          "n": 5,
+          "area": 1910.13,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        },
+        "valid": {
+          "n": 5,
+          "area": 1910.13,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        }
+      },
+      "iou": {
+        "min": 0.99788,
+        "p50": 0.99934,
+        "p95": 0.99953,
+        "max": 0.99955
+      },
+      "offset": {
+        "min": 0.00264,
+        "p50": 0.00365,
+        "p95": 0.00968,
+        "max": 0.0111
+      },
+      "areaDelta": {
+        "min": -0.09236,
+        "p50": -0.00952,
+        "p95": 0.10585,
+        "max": 0.11501
+      },
+      "rmse": {
+        "min": 0.23689,
+        "p50": 0.25798,
+        "p95": 0.41937,
+        "max": 0.42102
+      },
+      "pages": [
+        {
+          "file": "fields-0.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=253757,485624,254067,485934&limit=1000",
+          "sha256": "9bf07af9c5db163553828832cc7ca76a2e71ecb5498340f5a0a4bd21b9c48b2c",
+          "bytes": 42633,
+          "matched": 11,
+          "returned": 5
+        }
+      ],
+      "bagCentroids": 5,
+      "bagNoClaim": 0,
+      "repeatedKeys": 0,
+      "sharedKeys": 0,
+      "pointYears": {
+        "2021": 4,
+        "2018": 1
+      },
+      "quality": {
+        "True": 5
+      },
+      "sourceLOD": {
+        "1.2": {
+          "available": 5,
+          "valid": 5
+        },
+        "1.3": {
+          "available": 5,
+          "valid": 5
+        },
+        "2.2": {
+          "available": 5,
+          "valid": 5
+        }
+      },
+      "groups": [],
+      "station": []
+    },
+    "village": {
+      "logical": 286,
+      "area": 21242.87,
+      "withValidRef": 284,
+      "absentStartYears": {
+        "2017": 1,
+        "2019": 1,
+        "2021": 2,
+        "2020": 1,
+        "2009": 1,
+        "2000": 1,
+        "2022": 1,
+        "2023": 2,
+        "2024": 6
+      },
+      "absentSourceYears": {
+        "2021": 1,
+        "2022": 1,
+        "2023": 4,
+        "2024": 3,
+        "2025": 2,
+        "2026": 5
+      },
+      "missingTag": 2,
+      "identity": {
+        "exact": 268,
+        "noValidRef": 2,
+        "absent": 16
+      },
+      "decision": {
+        "import": 221,
+        "misaligned": 30,
+        "invalid22": 4,
+        "unsupportedShell": 8,
+        "noValidRef": 2,
+        "quality": 5,
+        "absent": 16
+      },
+      "types": {
+        "yes": 126,
+        "retail": 3,
+        "church": 1,
+        "house": 149,
+        "apartments": 1,
+        "garage": 2,
+        "shed": 2,
+        "industrial": 1,
+        "roof": 1
+      },
+      "relations": 0,
+      "grouped": 0,
+      "orphanOrAmbiguous": 0,
+      "exact": {
+        "n": 268,
+        "area": 20929.87,
+        "percent": 93.71,
+        "areaPercent": 98.53
+      },
+      "imported": {
+        "n": 221,
+        "area": 15582.11,
+        "percent": 77.27,
+        "areaPercent": 73.35
+      },
+      "pitched": {
+        "n": 153,
+        "area": 13443.77,
+        "percent": 53.5,
+        "areaPercent": 63.29
+      },
+      "1.2": {
+        "available": {
+          "n": 268,
+          "area": 20929.87,
+          "percent": 93.71,
+          "areaPercent": 98.53
+        },
+        "valid": {
+          "n": 268,
+          "area": 20929.87,
+          "percent": 93.71,
+          "areaPercent": 98.53
+        }
+      },
+      "1.3": {
+        "available": {
+          "n": 268,
+          "area": 20929.87,
+          "percent": 93.71,
+          "areaPercent": 98.53
+        },
+        "valid": {
+          "n": 268,
+          "area": 20929.87,
+          "percent": 93.71,
+          "areaPercent": 98.53
+        }
+      },
+      "2.2": {
+        "available": {
+          "n": 268,
+          "area": 20929.87,
+          "percent": 93.71,
+          "areaPercent": 98.53
+        },
+        "valid": {
+          "n": 264,
+          "area": 19115.8,
+          "percent": 92.31,
+          "areaPercent": 89.99
+        }
+      },
+      "iou": {
+        "min": 0.57722,
+        "p50": 0.99425,
+        "p95": 0.99747,
+        "max": 0.99889
+      },
+      "offset": {
+        "min": 0.00809,
+        "p50": 0.01292,
+        "p95": 0.8937,
+        "max": 3.41316
+      },
+      "areaDelta": {
+        "min": -29.06277,
+        "p50": -0.00215,
+        "p95": 8.3498,
+        "max": 47.50184
+      },
+      "rmse": {
+        "min": 0.01356,
+        "p50": 0.21123,
+        "p95": 0.69863,
+        "max": 1.71958
+      },
+      "pages": [
+        {
+          "file": "village-0.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=258900,474378,259210,474688&limit=1000",
+          "sha256": "e324de18207a5764bdc49a41bf94413ed1f7e3599d2e972d17955d541932e3b8",
+          "bytes": 315303,
+          "matched": 584,
+          "returned": 50
+        },
+        {
+          "file": "village-1.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=258900.0,474378.0,259210.0,474688.0&offset=101&limit=100",
+          "sha256": "ebfb92c3bb580096111fc53406db84e60e197daf91b24c50d6a671424b474454",
+          "bytes": 342722,
+          "matched": 584,
+          "returned": 50
+        },
+        {
+          "file": "village-2.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=258900.0,474378.0,259210.0,474688.0&offset=201&limit=100",
+          "sha256": "3c15e6f26170093869e495ed2f6af75f66114e1a954deff931cca5d8ef785bd2",
+          "bytes": 291043,
+          "matched": 584,
+          "returned": 50
+        },
+        {
+          "file": "village-3.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=258900.0,474378.0,259210.0,474688.0&offset=301&limit=100",
+          "sha256": "04c4237faa4acfb0202d7b907f85f4f0336845a3f7dbcf8180b14dd35da6186f",
+          "bytes": 302113,
+          "matched": 584,
+          "returned": 49
+        },
+        {
+          "file": "village-4.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=258900.0,474378.0,259210.0,474688.0&offset=401&limit=100",
+          "sha256": "6ed6760ca5dcba8a7049bf059bb5c4b72bab6c1f97ad0e8a9dc5698431c602dd",
+          "bytes": 298194,
+          "matched": 584,
+          "returned": 50
+        },
+        {
+          "file": "village-5.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=258900.0,474378.0,259210.0,474688.0&offset=501&limit=100",
+          "sha256": "0ffe12968b5c6e3084ee91bbb6be049c3aefdc8e80d692579db6e1acd4ae3d9e",
+          "bytes": 192230,
+          "matched": 584,
+          "returned": 42
+        }
+      ],
+      "bagCentroids": 270,
+      "bagNoClaim": 1,
+      "repeatedKeys": 0,
+      "sharedKeys": 0,
+      "pointYears": {
+        "2022": 255,
+        "2019": 15
+      },
+      "quality": {
+        "True": 260,
+        "False": 10
+      },
+      "sourceLOD": {
+        "1.2": {
+          "available": 270,
+          "valid": 270
+        },
+        "1.3": {
+          "available": 270,
+          "valid": 270
+        },
+        "2.2": {
+          "available": 270,
+          "valid": 266
+        }
+      },
+      "groups": [],
+      "station": []
+    },
+    "farm": {
+      "logical": 9,
+      "area": 3092.18,
+      "withValidRef": 8,
+      "absentStartYears": {},
+      "absentSourceYears": {},
+      "missingTag": 1,
+      "identity": {
+        "exact": 8,
+        "noValidRef": 1
+      },
+      "decision": {
+        "import": 8,
+        "noValidRef": 1
+      },
+      "types": {
+        "farm_auxiliary": 5,
+        "farm": 2,
+        "house": 1,
+        "yes": 1
+      },
+      "relations": 0,
+      "grouped": 0,
+      "orphanOrAmbiguous": 0,
+      "exact": {
+        "n": 8,
+        "area": 3083.98,
+        "percent": 88.89,
+        "areaPercent": 99.74
+      },
+      "imported": {
+        "n": 8,
+        "area": 3083.98,
+        "percent": 88.89,
+        "areaPercent": 99.74
+      },
+      "pitched": {
+        "n": 8,
+        "area": 3083.98,
+        "percent": 88.89,
+        "areaPercent": 99.74
+      },
+      "1.2": {
+        "available": {
+          "n": 8,
+          "area": 3083.98,
+          "percent": 88.89,
+          "areaPercent": 99.74
+        },
+        "valid": {
+          "n": 8,
+          "area": 3083.98,
+          "percent": 88.89,
+          "areaPercent": 99.74
+        }
+      },
+      "1.3": {
+        "available": {
+          "n": 8,
+          "area": 3083.98,
+          "percent": 88.89,
+          "areaPercent": 99.74
+        },
+        "valid": {
+          "n": 8,
+          "area": 3083.98,
+          "percent": 88.89,
+          "areaPercent": 99.74
+        }
+      },
+      "2.2": {
+        "available": {
+          "n": 8,
+          "area": 3083.98,
+          "percent": 88.89,
+          "areaPercent": 99.74
+        },
+        "valid": {
+          "n": 8,
+          "area": 3083.98,
+          "percent": 88.89,
+          "areaPercent": 99.74
+        }
+      },
+      "iou": {
+        "min": 0.97911,
+        "p50": 0.99849,
+        "p95": 0.99911,
+        "max": 0.99928
+      },
+      "offset": {
+        "min": 0.0067,
+        "p50": 0.01049,
+        "p95": 0.05597,
+        "max": 0.07885
+      },
+      "areaDelta": {
+        "min": -0.13049,
+        "p50": 0.01271,
+        "p95": 1.02675,
+        "max": 1.55172
+      },
+      "rmse": {
+        "min": 0.18047,
+        "p50": 0.30322,
+        "p95": 0.65178,
+        "max": 0.72214
+      },
+      "pages": [
+        {
+          "file": "farm-0.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=255780,474959,256090,475269&limit=1000",
+          "sha256": "dda010d9596a79472697777e00c1fa9dbf16817601d9ae7620cecc4da6ae7afc",
+          "bytes": 44610,
+          "matched": 16,
+          "returned": 8
+        }
+      ],
+      "bagCentroids": 8,
+      "bagNoClaim": 0,
+      "repeatedKeys": 0,
+      "sharedKeys": 0,
+      "pointYears": {
+        "2021": 8
+      },
+      "quality": {
+        "True": 8
+      },
+      "sourceLOD": {
+        "1.2": {
+          "available": 8,
+          "valid": 8
+        },
+        "1.3": {
+          "available": 8,
+          "valid": 8
+        },
+        "2.2": {
+          "available": 8,
+          "valid": 8
+        }
+      },
+      "groups": [],
+      "station": []
+    },
+    "heritage": {
+      "logical": 138,
+      "area": 18874.64,
+      "withValidRef": 138,
+      "absentStartYears": {},
+      "absentSourceYears": {},
+      "missingTag": 0,
+      "identity": {
+        "exact": 138
+      },
+      "decision": {
+        "import": 118,
+        "invalid22": 12,
+        "unsupportedShell": 2,
+        "misaligned": 3,
+        "quality": 3
+      },
+      "types": {
+        "church": 1,
+        "house": 83,
+        "yes": 51,
+        "commercial": 1,
+        "apartments": 2
+      },
+      "relations": 0,
+      "grouped": 0,
+      "orphanOrAmbiguous": 0,
+      "exact": {
+        "n": 138,
+        "area": 18874.64,
+        "percent": 100.0,
+        "areaPercent": 100.0
+      },
+      "imported": {
+        "n": 118,
+        "area": 11516.32,
+        "percent": 85.51,
+        "areaPercent": 61.01
+      },
+      "pitched": {
+        "n": 94,
+        "area": 10447.18,
+        "percent": 68.12,
+        "areaPercent": 55.35
+      },
+      "1.2": {
+        "available": {
+          "n": 138,
+          "area": 18874.64,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        },
+        "valid": {
+          "n": 138,
+          "area": 18874.64,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        }
+      },
+      "1.3": {
+        "available": {
+          "n": 138,
+          "area": 18874.64,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        },
+        "valid": {
+          "n": 138,
+          "area": 18874.64,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        }
+      },
+      "2.2": {
+        "available": {
+          "n": 138,
+          "area": 18874.64,
+          "percent": 100.0,
+          "areaPercent": 100.0
+        },
+        "valid": {
+          "n": 126,
+          "area": 12124.02,
+          "percent": 91.3,
+          "areaPercent": 64.23
+        }
+      },
+      "iou": {
+        "min": 0.76769,
+        "p50": 0.9979,
+        "p95": 0.99922,
+        "max": 0.99961
+      },
+      "offset": {
+        "min": 0.00167,
+        "p50": 0.00536,
+        "p95": 0.2231,
+        "max": 1.34427
+      },
+      "areaDelta": {
+        "min": -27.92429,
+        "p50": 0.00232,
+        "p95": 0.64299,
+        "max": 31.63601
+      },
+      "rmse": {
+        "min": 0.01072,
+        "p50": 0.17732,
+        "p95": 0.58307,
+        "max": 0.9635
+      },
+      "pages": [
+        {
+          "file": "heritage-0.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=255072,485640,255382,485950&limit=1000",
+          "sha256": "2619728f4a0e6160399e3a0db915338fe0f960d43d77525b1a59cd406cf19059",
+          "bytes": 313530,
+          "matched": 284,
+          "returned": 50
+        },
+        {
+          "file": "heritage-1.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=255072.0,485640.0,255382.0,485950.0&offset=101&limit=100",
+          "sha256": "7b78dcb485af5990cac8956bfbb61ce80f2f1170e88db6a0e57731c4297584f5",
+          "bytes": 398668,
+          "matched": 284,
+          "returned": 50
+        },
+        {
+          "file": "heritage-2.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=255072.0,485640.0,255382.0,485950.0&offset=201&limit=100",
+          "sha256": "85499aba16b06d36c4ac6e0057f470bbc3e623f96a22b3b5580f55c4a58cb4bb",
+          "bytes": 235401,
+          "matched": 284,
+          "returned": 42
+        }
+      ],
+      "bagCentroids": 138,
+      "bagNoClaim": 0,
+      "repeatedKeys": 0,
+      "sharedKeys": 0,
+      "pointYears": {
+        "2021": 124,
+        "2018": 7,
+        "2022": 7
+      },
+      "quality": {
+        "False": 15,
+        "True": 123
+      },
+      "sourceLOD": {
+        "1.2": {
+          "available": 138,
+          "valid": 138
+        },
+        "1.3": {
+          "available": 138,
+          "valid": 138
+        },
+        "2.2": {
+          "available": 138,
+          "valid": 126
+        }
+      },
+      "groups": [],
+      "station": []
+    },
+    "factory": {
+      "logical": 28,
+      "area": 19955.63,
+      "withValidRef": 28,
+      "absentStartYears": {
+        "2024": 3,
+        "2023": 2,
+        "2015": 1
+      },
+      "absentSourceYears": {
+        "2025": 3,
+        "2023": 2,
+        "2024": 1
+      },
+      "missingTag": 0,
+      "identity": {
+        "exact": 22,
+        "absent": 6
+      },
+      "decision": {
+        "invalid22": 1,
+        "import": 21,
+        "absent": 6
+      },
+      "types": {
+        "industrial": 4,
+        "yes": 20,
+        "house": 3,
+        "commercial": 1
+      },
+      "relations": 0,
+      "grouped": 0,
+      "orphanOrAmbiguous": 0,
+      "exact": {
+        "n": 22,
+        "area": 19354.88,
+        "percent": 78.57,
+        "areaPercent": 96.99
+      },
+      "imported": {
+        "n": 21,
+        "area": 5404.48,
+        "percent": 75.0,
+        "areaPercent": 27.08
+      },
+      "pitched": {
+        "n": 7,
+        "area": 3739.47,
+        "percent": 25.0,
+        "areaPercent": 18.74
+      },
+      "1.2": {
+        "available": {
+          "n": 22,
+          "area": 19354.88,
+          "percent": 78.57,
+          "areaPercent": 96.99
+        },
+        "valid": {
+          "n": 22,
+          "area": 19354.88,
+          "percent": 78.57,
+          "areaPercent": 96.99
+        }
+      },
+      "1.3": {
+        "available": {
+          "n": 22,
+          "area": 19354.88,
+          "percent": 78.57,
+          "areaPercent": 96.99
+        },
+        "valid": {
+          "n": 22,
+          "area": 19354.88,
+          "percent": 78.57,
+          "areaPercent": 96.99
+        }
+      },
+      "2.2": {
+        "available": {
+          "n": 22,
+          "area": 19354.88,
+          "percent": 78.57,
+          "areaPercent": 96.99
+        },
+        "valid": {
+          "n": 21,
+          "area": 5404.48,
+          "percent": 75.0,
+          "areaPercent": 27.08
+        }
+      },
+      "iou": {
+        "min": 0.98345,
+        "p50": 0.99597,
+        "p95": 0.99878,
+        "max": 0.99949
+      },
+      "offset": {
+        "min": 0.00943,
+        "p50": 0.01359,
+        "p95": 0.0182,
+        "max": 0.02264
+      },
+      "areaDelta": {
+        "min": -1.42355,
+        "p50": 0.00533,
+        "p95": 0.09985,
+        "max": 0.17052
+      },
+      "rmse": {
+        "min": 0.02348,
+        "p50": 0.36882,
+        "p95": 1.60986,
+        "max": 3.78076
+      },
+      "pages": [
+        {
+          "file": "factory-0.json",
+          "url": "https://api.3dbag.nl/collections/pand/items?bbox=251862,469639,252172,469949&limit=1000",
+          "sha256": "c548477f60e337bb02147b58f84dfe9383cc735734b5c4b18523389e783e1ebb",
+          "bytes": 191922,
+          "matched": 46,
+          "returned": 23
+        }
+      ],
+      "bagCentroids": 22,
+      "bagNoClaim": 0,
+      "repeatedKeys": 0,
+      "sharedKeys": 0,
+      "pointYears": {
+        "2021": 22
+      },
+      "quality": {
+        "True": 21,
+        "False": 1
+      },
+      "sourceLOD": {
+        "1.2": {
+          "available": 22,
+          "valid": 22
+        },
+        "1.3": {
+          "available": 22,
+          "valid": 22
+        },
+        "2.2": {
+          "available": 22,
+          "valid": 21
+        }
+      },
+      "groups": [],
+      "station": []
+    }
+  }
+}

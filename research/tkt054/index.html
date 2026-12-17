@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Twente · Building comparison</title>
+  <style>
+    body {
+      margin: 0;
+      background: #d7dfdc;
+      color: #152f32;
+      font: 15px system-ui;
+    }
+    header,
+    footer {
+      position: fixed;
+      left: 18px;
+      background: #fcfcfaf2;
+      padding: 13px 18px;
+      border-radius: 8px;
+      box-shadow: 0 2px 10px #152f3218;
+    }
+    header {
+      top: 18px;
+    }
+    footer {
+      bottom: 18px;
+      font-size: 12px;
+    }
+    a {
+      color: #00675a;
+    }
+    select,
+    button {
+      padding: 7px;
+      margin-left: 10px;
+      font: inherit;
+      border: 1px solid #aac3be;
+      background: white;
+      border-radius: 6px;
+    }
+    button {
+      background: #145548;
+      color: white;
+      cursor: pointer;
+    }
+    p {
+      margin: 6px 0 0;
+    }
+  </style>
+  <header>
+    <b>Twente / 054</b
+    ><select aria-label="Study area"></select
+    ><button>Switch · Space</button>
+    <p id="status">Loading</p>
+    <p id="pick">
+      Click to inspect · Drag to orbit · Right drag to pan · Wheel to zoom
+    </p>
+  </header>
+  <footer>
+    ©
+    <a href="https://www.openstreetmap.org/copyright"
+      >OpenStreetMap contributors</a
+    >
+    via Geofabrik ·
+    <a href="https://docs.3dbag.nl/en/copyright/"
+      >© 3DBAG by tudelft3d and 3DGI</a
+    >
+    · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> ·
+    Reprojected, rebased, triangulated and clipped
+  </footer>
+  <script defer src="viewer.js"></script>
+</html>

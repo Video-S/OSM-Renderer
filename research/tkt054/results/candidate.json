@@ -1,0 +1,391 @@
+{
+  "mode": "candidate",
+  "node": "v24.24.0",
+  "cpu": "AMD EPYC 9V45 96-Core Processor",
+  "os": "6.18.64",
+  "peakRssKiB": 342984,
+  "sha256": "1d090baf08f95c2d06c96e3a86eb3b893cacf810d44d5be2af9cc62bfd21b397",
+  "total": {
+    "bakeMs": 514.7953179999993,
+    "loadMs": 15.863349999999173,
+    "decodeMs": 31.693883000000824,
+    "reconstructMs": 9.268744000001107,
+    "bytes": 8891348,
+    "gzip": 1969426,
+    "vertices": 239460,
+    "triangles": 79820,
+    "batches": 56,
+    "draws": 112,
+    "attributesBytes": 7662720,
+    "tiles": 22,
+    "prepareMs": 23.985573999999588,
+    "crossingImports": 44,
+    "distribution": [
+      1098,
+      12,
+      52,
+      196,
+      1482
+    ],
+    "slots": [
+      "building:roof:arch_civic",
+      "building:roof:arch_commercial",
+      "building:roof:arch_industrial",
+      "building:roof:default",
+      "building:wall:arch_civic",
+      "building:wall:arch_commercial",
+      "building:wall:arch_industrial",
+      "building:wall:default",
+      "building:wall:landmark",
+      "building:colour:wall:#a26149",
+      "building:roof:arch_religious",
+      "building:wall:arch_religious",
+      "building:colour:roof:black"
+    ]
+  },
+  "results": {
+    "station": {
+      "bakeMs": 112.54294999999979,
+      "loadMs": 2.537818000000243,
+      "decodeMs": 3.6935679999996864,
+      "reconstructMs": 2.3021680000003926,
+      "bytes": 868368,
+      "gzip": 174398,
+      "vertices": 23907,
+      "triangles": 7969,
+      "batches": 5,
+      "draws": 10,
+      "attributesBytes": 765024,
+      "tiles": 1,
+      "prepareMs": 4.928560999999945,
+      "crossingImports": 0,
+      "slots": [
+        "building:roof:arch_civic",
+        "building:roof:arch_commercial",
+        "building:roof:arch_industrial",
+        "building:roof:default",
+        "building:wall:arch_civic",
+        "building:wall:arch_commercial",
+        "building:wall:arch_industrial",
+        "building:wall:default",
+        "building:wall:landmark"
+      ],
+      "distribution": [
+        29,
+        12,
+        224,
+        688,
+        856
+      ]
+    },
+    "centre": {
+      "bakeMs": 193.15160800000012,
+      "loadMs": 2.416507999999567,
+      "decodeMs": 10.8309670000001,
+      "reconstructMs": 1.9365779999998267,
+      "bytes": 2865688,
+      "gzip": 638420,
+      "vertices": 77841,
+      "triangles": 25947,
+      "batches": 14,
+      "draws": 28,
+      "attributesBytes": 2490912,
+      "tiles": 4,
+      "prepareMs": 6.947415999999976,
+      "crossingImports": 24,
+      "slots": [
+        "building:colour:wall:#a26149",
+        "building:roof:arch_civic",
+        "building:roof:arch_commercial",
+        "building:roof:arch_industrial",
+        "building:roof:arch_religious",
+        "building:roof:default",
+        "building:wall:arch_civic",
+        "building:wall:arch_commercial",
+        "building:wall:arch_industrial",
+        "building:wall:arch_religious",
+        "building:wall:default"
+      ],
+      "distribution": [
+        231,
+        12,
+        82,
+        270,
+        1482
+      ]
+    },
+    "residential": {
+      "bakeMs": 53.37138499999992,
+      "loadMs": 1.9068039999999655,
+      "decodeMs": 2.2699210000000676,
+      "reconstructMs": 1.052900000000136,
+      "bytes": 327632,
+      "gzip": 73712,
+      "vertices": 8616,
+      "triangles": 2872,
+      "batches": 2,
+      "draws": 4,
+      "attributesBytes": 275712,
+      "tiles": 1,
+      "prepareMs": 2.2449730000000727,
+      "crossingImports": 0,
+      "slots": [
+        "building:roof:arch_religious",
+        "building:roof:default",
+        "building:wall:arch_religious",
+        "building:wall:default"
+      ],
+      "distribution": [
+        72,
+        12,
+        20,
+        92,
+        508
+      ]
+    },
+    "industry": {
+      "bakeMs": 10.604849999999942,
+      "loadMs": 0.2305519999997614,
+      "decodeMs": 1.063092000000097,
+      "reconstructMs": 0.49095600000009654,
+      "bytes": 274192,
+      "gzip": 58474,
+      "vertices": 7236,
+      "triangles": 2412,
+      "batches": 6,
+      "draws": 12,
+      "attributesBytes": 231552,
+      "tiles": 2,
+      "prepareMs": 0.7004569999999148,
+      "crossingImports": 5,
+      "slots": [
+        "building:roof:arch_commercial",
+        "building:roof:arch_industrial",
+        "building:roof:default",
+        "building:wall:arch_commercial",
+        "building:wall:arch_industrial",
+        "building:wall:default"
+      ],
+      "distribution": [
+        46,
+        12,
+        28,
+        108,
+        262
+      ]
+    },
+    "historic": {
+      "bakeMs": 51.02277499999991,
+      "loadMs": 7.862401000000091,
+      "decodeMs": 5.0732509999998,
+      "reconstructMs": 0.6774330000000646,
+      "bytes": 1801480,
+      "gzip": 402697,
+      "vertices": 48540,
+      "triangles": 16180,
+      "batches": 6,
+      "draws": 12,
+      "attributesBytes": 1553280,
+      "tiles": 1,
+      "prepareMs": 2.9249499999998534,
+      "crossingImports": 0,
+      "slots": [
+        "building:colour:roof:black",
+        "building:colour:wall:#a26149",
+        "building:roof:arch_civic",
+        "building:roof:arch_commercial",
+        "building:roof:arch_industrial",
+        "building:roof:default",
+        "building:wall:arch_civic",
+        "building:wall:arch_commercial",
+        "building:wall:arch_industrial",
+        "building:wall:default"
+      ],
+      "distribution": [
+        252,
+        12,
+        56,
+        140,
+        226
+      ]
+    },
+    "rural": {
+      "bakeMs": 1.4379080000001068,
+      "loadMs": 0.05235799999991286,
+      "decodeMs": 0.09939699999995355,
+      "reconstructMs": 0.29684000000020205,
+      "bytes": 4808,
+      "gzip": 1521,
+      "vertices": 96,
+      "triangles": 32,
+      "batches": 1,
+      "draws": 2,
+      "attributesBytes": 3072,
+      "tiles": 1,
+      "prepareMs": 0.02085099999999329,
+      "crossingImports": 0,
+      "slots": [
+        "building:roof:default",
+        "building:wall:default"
+      ],
+      "distribution": [
+        2,
+        12,
+        12,
+        12,
+        20
+      ]
+    },
+    "fields": {
+      "bakeMs": 2.0052989999996953,
+      "loadMs": 0.04898299999968003,
+      "decodeMs": 0.33694000000014057,
+      "reconstructMs": 0.29388600000015686,
+      "bytes": 66544,
+      "gzip": 14675,
+      "vertices": 1794,
+      "triangles": 598,
+      "batches": 1,
+      "draws": 2,
+      "attributesBytes": 57408,
+      "tiles": 1,
+      "prepareMs": 0.11714299999994182,
+      "crossingImports": 0,
+      "slots": [
+        "building:roof:default",
+        "building:wall:default"
+      ],
+      "distribution": [
+        5,
+        20,
+        64,
+        116,
+        334
+      ]
+    },
+    "village": {
+      "bakeMs": 50.9572720000001,
+      "loadMs": 0.37802099999976235,
+      "decodeMs": 4.67933700000026,
+      "reconstructMs": 0.6903019999999742,
+      "bytes": 1539872,
+      "gzip": 346892,
+      "vertices": 40908,
+      "triangles": 13636,
+      "batches": 8,
+      "draws": 16,
+      "attributesBytes": 1309056,
+      "tiles": 4,
+      "prepareMs": 4.455496999999923,
+      "crossingImports": 13,
+      "slots": [
+        "building:roof:arch_commercial",
+        "building:roof:arch_industrial",
+        "building:roof:arch_religious",
+        "building:roof:default",
+        "building:wall:arch_commercial",
+        "building:wall:arch_industrial",
+        "building:wall:arch_religious",
+        "building:wall:default"
+      ],
+      "distribution": [
+        286,
+        12,
+        28,
+        138,
+        444
+      ]
+    },
+    "farm": {
+      "bakeMs": 2.6776850000001104,
+      "loadMs": 0.0507660000002943,
+      "decodeMs": 0.33373400000050424,
+      "reconstructMs": 0.3174890000000232,
+      "bytes": 61808,
+      "gzip": 13904,
+      "vertices": 1590,
+      "triangles": 530,
+      "batches": 3,
+      "draws": 6,
+      "attributesBytes": 50880,
+      "tiles": 2,
+      "prepareMs": 0.09625200000004952,
+      "crossingImports": 1,
+      "slots": [
+        "building:roof:arch_industrial",
+        "building:roof:default",
+        "building:wall:arch_industrial",
+        "building:wall:default"
+      ],
+      "distribution": [
+        9,
+        12,
+        20,
+        100,
+        250
+      ]
+    },
+    "heritage": {
+      "bakeMs": 30.532795999999735,
+      "loadMs": 0.29729999999995016,
+      "decodeMs": 2.626568000000134,
+      "reconstructMs": 0.5145610000001852,
+      "bytes": 887008,
+      "gzip": 201017,
+      "vertices": 23814,
+      "triangles": 7938,
+      "batches": 3,
+      "draws": 6,
+      "attributesBytes": 762048,
+      "tiles": 1,
+      "prepareMs": 1.3036899999999605,
+      "crossingImports": 0,
+      "slots": [
+        "building:roof:arch_commercial",
+        "building:roof:arch_religious",
+        "building:roof:default",
+        "building:wall:arch_commercial",
+        "building:wall:arch_religious",
+        "building:wall:default"
+      ],
+      "distribution": [
+        138,
+        12,
+        48,
+        122,
+        700
+      ]
+    },
+    "factory": {
+      "bakeMs": 6.4907899999998335,
+      "loadMs": 0.08183899999994537,
+      "decodeMs": 0.6871080000000802,
+      "reconstructMs": 0.6956310000000485,
+      "bytes": 193948,
+      "gzip": 43716,
+      "vertices": 5118,
+      "triangles": 1706,
+      "batches": 7,
+      "draws": 14,
+      "attributesBytes": 163776,
+      "tiles": 4,
+      "prepareMs": 0.24578399999995781,
+      "crossingImports": 1,
+      "slots": [
+        "building:roof:arch_commercial",
+        "building:roof:arch_industrial",
+        "building:roof:default",
+        "building:wall:arch_commercial",
+        "building:wall:arch_industrial",
+        "building:wall:default"
+      ],
+      "distribution": [
+        28,
+        12,
+        28,
+        140,
+        364
+      ]
+    }
+  }
+}

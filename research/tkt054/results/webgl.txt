@@ -1,0 +1,22 @@
+station 3DBAG + OSM fallback · 7969 triangles · 10 calls
+OSM only · 5040 triangles · 10 calls
+centre 3DBAG + OSM fallback · 25947 triangles · 28 calls
+OSM only · 11233 triangles · 28 calls
+residential 3DBAG + OSM fallback · 2872 triangles · 4 calls
+OSM only · 1772 triangles · 4 calls
+industry 3DBAG + OSM fallback · 2412 triangles · 12 calls
+OSM only · 1440 triangles · 12 calls
+historic 3DBAG + OSM fallback · 16180 triangles · 12 calls
+OSM only · 9475 triangles · 12 calls
+rural 3DBAG + OSM fallback · 32 triangles · 2 calls
+OSM only · 24 triangles · 2 calls
+fields 3DBAG + OSM fallback · 598 triangles · 2 calls
+OSM only · 256 triangles · 2 calls
+village 3DBAG + OSM fallback · 13636 triangles · 16 calls
+OSM only · 8524 triangles · 16 calls
+farm 3DBAG + OSM fallback · 530 triangles · 6 calls
+OSM only · 224 triangles · 6 calls
+heritage 3DBAG + OSM fallback · 7938 triangles · 6 calls
+OSM only · 4988 triangles · 6 calls
+factory 3DBAG + OSM fallback · 1706 triangles · 14 calls
+OSM only · 1292 triangles · 14 calls

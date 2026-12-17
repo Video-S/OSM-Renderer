@@ -4900,6 +4900,10 @@ export class GeometryBuilder {
           : this.options.clipBuildingMeshes ? tileClipBounds : undefined;
         const geom = box ? clipBufferGeometryToBoxXZ(pitched, box) : pitched;
         if (box) pitched.dispose();
+        // MeshBoxClipper clones wholly contained geometry without changing its storage type.
+        if (imported && geom?.getAttribute('position').array instanceof Float64Array) {
+          geom.setAttribute('position', new THREE.Float32BufferAttribute(geom.getAttribute('position').array, 3));
+        }
         if (!geom) continue;
         resourceManager.registerGeometry(geom);
 

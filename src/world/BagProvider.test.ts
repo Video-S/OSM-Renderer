@@ -213,3 +213,36 @@ for (const lod of ['osm', '2.2', '1.3', '1.2'])
     }
     assert(Math.abs(total - 20) < 0.001);
   });
+
+import { buildImportedShell } from './BuildingShell';
+import { clipBufferGeometryToBoxXZ } from './tiling/MeshBoxClipper';
+
+test('Steep roof intersection remains coincident across opposite 2048 m origins', () => {
+  function edgeHeights(side: number) {
+    const x = 2048 * side;
+    const g = buildImportedShell({
+      lod: '2.2',
+      height: 12,
+      groundNAP: 34,
+      roof: [x - 0.01335, 3, 10, x + 0.0213, 12, 15, x - 0.012, 3, 20],
+      ground: [],
+      wall: [],
+    });
+    const clipped = clipBufferGeometryToBoxXZ(g, {
+      minX: side < 0 ? x : x - 1024,
+      maxX: side < 0 ? x + 1024 : x,
+      minZ: 0,
+      maxZ: 1024,
+    })!;
+    const p = clipped.getAttribute('position');
+    const heights = new Set<number>();
+    for (let i = 0; i < p.count; i++) if (p.getX(i) === x) heights.add(p.getY(i));
+    clipped.dispose();
+    g.dispose();
+    return [...heights].sort();
+  }
+  const left = edgeHeights(1),
+    right = edgeHeights(-1);
+  assert.equal(left.length, 2);
+  assert.deepEqual(left, right);
+});

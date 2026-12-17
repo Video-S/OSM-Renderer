@@ -4,12 +4,12 @@ import { createHash } from 'node:crypto';
 import { openSync, readSync, closeSync } from 'node:fs';
 import pc from 'polygon-clipping';
 import type { BuildingFeature as B } from '../../types/MapFeature';
-import type { StudyGridSpec } from '../../world/tiling/TileGrid';
+import { boxesOverlap2D, computeRingBBox, type StudyGridSpec } from '../../world/tiling/TileGrid';
 import type { BuildingShell } from '../../world/BuildingShell';
 import { isPart } from '../../world/BuildingVolumes';
 
 type Polygon = B['footprint'];
-const policy = '3dbag-v1';
+const policy = '3dbag-v2';
 type Row = {
   outline: Polygon;
   reason?: string;
@@ -173,6 +173,10 @@ export class BagProvider {
     const audit = [];
     for (const b of all) {
       if (b.parentId) continue;
+      // The untrimmed context participates in ownership and neighbour tests only.
+      // selectShell refuses geometry extending more than 2 m beyond this box.
+      const bounds = computeRingBBox(b.footprint);
+      if (!bounds || !boxesOverlap2D(bounds, grid.studyLocalBounds, 2)) continue;
       const tags = b.osmTags ?? {},
         ref = String(tags['ref:bag'] ?? ''),
         id = b.sourceFeatureId ?? b.id;

@@ -39,6 +39,7 @@ assert.deepEqual(left.config, right.config);
 assert.equal(left.sourceSha256, right.sourceSha256);
 assert(!left.buildingProvider && right.buildingProvider);
 const plan = createRegionalMosaicPlan(left.config);
+const margins: Record<string, number> = {};
 const decisions = new Map<string, string>(),
   disagreements = new Set<string>();
 const coverage: Record<string, { count: number; area: number }> = {};
@@ -49,6 +50,14 @@ for (const shard of plan.shards) {
   const bounds = shard.grid.studyUtmBounds;
   for (const r of read(path.join(candidate, shard.id + '.sqlite.buildings.json'))) {
     const key = r.component;
+    const distance = Math.max(
+      0,
+      bounds.minEasting - r.e,
+      r.e - bounds.maxEasting,
+      bounds.minNorthing - r.n,
+      r.n - bounds.maxNorthing,
+    );
+    margins[key] = Math.max(distance, margins[key] ?? 0);
     if (decisions.has(key) && decisions.get(key) !== r.source) disagreements.add(key);
     decisions.set(key, r.source);
     if (
@@ -84,7 +93,7 @@ function run(dir: string, imported: boolean) {
   const add = (k: string, v: number) => {
     totals[k] = (totals[k] || 0) + v;
   };
-  const seams = new Map<string, Set<string>>();
+  const seams = new Map<string, Map<string, [number, number]>>();
   let index = 0;
   for (const shard of plan.shards) {
     const pack = new TilePackSqliteStore(path.join(dir, shard.id + '.sqlite'));
@@ -171,7 +180,7 @@ function run(dir: string, imported: boolean) {
           const logical = String(info.osmTags?.['_3d:parent'] ?? info.sourceFeatureId ?? id);
           perBuilding[logical] = (perBuilding[logical] || 0) + r.endFace - r.startFace;
           if (lod === 'osm') continue;
-          assert.equal(lod, decisions.get(id));
+          if (!disagreements.has(id)) assert.equal(lod, decisions.get(id));
           const b = shard.grid.studyUtmBounds;
           for (let j = r.startFace * 3; j < r.endFace * 3; j++) {
             const i = (g.indices?.[j] ?? j) * 3;
@@ -201,9 +210,9 @@ function run(dir: string, imported: boolean) {
                 )
               )
                 continue;
-              const k = [id, axis, v, Math.round(other * 100), Math.round(h * 100)].join('/');
-              if (!seams.has(k)) seams.set(k, new Set());
-              seams.get(k)!.add(shard.id);
+              const k = [id, axis, v].join('/');
+              if (!seams.has(k)) seams.set(k, new Map());
+              seams.get(k)!.set([shard.id, other, h].join('/'), [other, h]);
             }
           }
         }
@@ -223,7 +232,21 @@ function run(dir: string, imported: boolean) {
     pack.close();
   }
   materialRegistry.dispose();
-  const unmatched = [...seams].filter(([, v]) => v.size !== 2);
+  // Compare both directions without rounding neighbouring vertices into different bins.
+  const unmatched: string[] = [];
+  let seamVertices = 0,
+    maxNearestMetres = 0;
+  for (const [key, pts] of seams) {
+    for (const [id, p] of pts) {
+      seamVertices++;
+      let nearest = Infinity;
+      for (const [other, q] of pts)
+        if (other.split('/')[0] !== id.split('/')[0])
+          nearest = Math.min(nearest, Math.hypot(p[0] - q[0], p[1] - q[1]));
+      if (nearest > 0.002) unmatched.push(key + '/' + id + ' gap ' + nearest);
+      if (isFinite(nearest)) maxNearestMetres = Math.max(maxNearestMetres, nearest);
+    }
+  }
   return {
     totals,
     slots: slots.size,
@@ -232,9 +255,11 @@ function run(dir: string, imported: boolean) {
     seen,
     crossing: crossing.size,
     importedCrossings: [...crossing].filter((k) => seen.get(k) !== 'osm').length,
-    seamVertices: seams.size,
+    seamVertices,
+    maxNearestMetres,
+    discrepantCrossings: [...crossing].filter((k) => disagreements.has(k)),
     unpaired: unmatched.length,
-    examples: unmatched.slice(0, 5).map(([k]) => k),
+    examples: unmatched.slice(0, 10),
   };
 }
 const { seen: a, ...baseline } = run(base, false);
@@ -248,6 +273,9 @@ const result = {
   biggest,
   logical: audits.size,
   decisionDifferences: disagreements.size,
+  minOutsideDistance: disagreements.size
+    ? Math.min(...[...disagreements].map((k) => margins[k]))
+    : null,
   missing,
   extra,
   absentImports: absentImports.length,

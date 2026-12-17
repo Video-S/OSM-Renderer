@@ -36,6 +36,11 @@ if __name__ == "__main__":
     p.add_argument(
         "--bounds", type=float, nargs=4, default=[347136, 5783552, 359424, 5795840]
     )
+    p.add_argument(
+        "--replay",
+        type=pathlib.Path,
+        help="Fetch exactly the tile list from a recorded manifest",
+    )
     args = p.parse_args()
     root = args.cache
     root.mkdir(exist_ok=True, parents=True)
@@ -60,6 +65,21 @@ if __name__ == "__main__":
 
     print(len(tiles), bbox, flush=True)
     missing = []
+    if args.replay:
+        if args.cached_subset:
+            raise ValueError("Choose replay or cached subset")
+        selected = json.loads(args.replay.read_text())
+        if (
+            selected["release"] != BASE
+            or selected["indexSha"] != digest(index)
+            or selected["bounds"] != args.bounds
+            or sorted(
+                selected["tiles"] + selected["missing"], key=lambda t: t["tile_id"]
+            )
+            != tiles
+        ):
+            raise ValueError("Release, bounds or tile index changed")
+        tiles, missing = selected["tiles"], selected["missing"]
     if args.cached_subset:
         missing = [
             t

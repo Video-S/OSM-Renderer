@@ -13,7 +13,9 @@ export interface BuildingShell {
 export function buildImportedShell(s: BuildingShell) {
   const g = new T.BufferGeometry();
   const caps = s.roof.length + s.ground.length;
-  const p = new T.Float32BufferAttribute(s.roof.concat(s.ground, s.wall), 3);
+  // Do not quantize before intersecting steep roof triangles with shard boundaries.
+  // Opposite shard origins otherwise produce different interpolated heights.
+  const p = new T.BufferAttribute(new Float64Array(s.roof.concat(s.ground, s.wall)), 3);
   g.setAttribute('position', p);
   g.setAttribute('uv', new T.BufferAttribute(new Float32Array(p.count * 2), 2));
   g.addGroup(0, caps / 3, 0);

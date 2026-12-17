@@ -1,6 +1,6 @@
 # Current Project Status
 
-> **Updated: 2026-12-16.** This page is the living summary of *current implementation and verified outcomes*. Ticket records retain their own statuses and acceptance gates. Historical milestone-by-milestone status text is preserved in [the 2026-11-22 status archive](history/status-before-regional-reconciliation-2026-11-22.md); earlier plans are not live status declarations.
+> **Updated: 2026-12-17 (TKT-055 feature branch only; other statuses preserved).** This page is the living summary of *current implementation and verified outcomes*. Ticket records retain their own statuses and acceptance gates. Historical milestone-by-milestone status text is preserved in [the 2026-11-22 status archive](history/status-before-regional-reconciliation-2026-11-22.md); earlier plans are not live status declarations.
 
 ## Product and current priorities
 
@@ -26,6 +26,7 @@ Execute only tickets explicitly assigned by the owner. Cancelled ticket IDs (`TK
 | [TKT-051](../tickets/TKT-051-local-3d-building-correctness-and-coverage.md) | Local 3D building correctness and coverage | `closed` (2026-12-15, owner accepted v2 implementation, full Twente asset work deferred) |
 | [TKT-052](../tickets/TKT-052-local-3d-land-and-water-coverage.md) | Local 3D land, ground cover and water coverage | `closed` (`2026-12-16` — owner accepted 9-shard candidate visual quality & perceived performance; `39,646` land/water features [`+2,458`], `0` non-land/water triangle deltas, `0` unexplained losses; full-region asset work & `TKT-032`/`TKT-034` deferred) |
 | [TKT-053](../tickets/TKT-053-local-3d-physical-objects-and-access-infrastructure.md) | Local 3D physical objects and access infrastructure | `in_progress` (`2026-12-16` — sandbox implementation, `LocalPhysicalObjectsAudit` + pre-GeoJSON check, `compare-local-building-cost.ts` extension, and Hengelo S2/S3/S4 fixture verification complete; canonical 9-shard Overijssel bake & owner visual QA pending) |
+| [TKT-055](../tickets/TKT-055-optional-3dbag-integration.md) | Optional offline 3DBAG building geometry provider | `blocked` (feature branch implementation and isolated Python fixtures; canonical production and full automated validation pending; not merged) |
 
 Preserve all historical implementations, reference modes, baked assets, architectural decisions, and benchmark evidence. No gameplay or simulation implementation is included.
 

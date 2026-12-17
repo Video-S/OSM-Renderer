@@ -77,7 +77,7 @@ test('Grouping respects holes, overlapping vertical intervals, explicit preceden
   const orphan = b('o', true, rect(-0.5, -0.5, 0.5, 0.5));
   assert.deepEqual(
     resolveBuildings([outer, lower, upper, orphan]).map((p) => p.association),
-    ['contained', 'contained', 'orphan', undefined],
+    ['contained', 'contained', 'orphan'],
   );
   assert.equal(upper.incomplete, true);
   const other = b('b', false, box);

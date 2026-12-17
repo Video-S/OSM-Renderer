@@ -64,135 +64,21 @@ test('Sub-threshold islands from a diagonal accessory do not discard the large r
   const result = resolveBuildings([host(), part]);
   assert.equal(result.length, 2);
   assert.equal(computeRingArea2D(result[1].footprint[0]), 399.5);
-  assert.equal(resolveBuildings([{ ...host(), levels: undefined }, accessory()]).length, 2);
+  assert.equal(resolveBuildings([{ ...host(), levels: undefined }, accessory()]).length, 1);
 });
-test('Incomplete groups retain their non-overlapping remainder, including explicit groups', () => {
+test('No residual for explicit groups, ordinary parts, major coverage or ambiguous overlap', () => {
   const b = host(),
     p = accessory();
-  assert.equal(resolveBuildings([b, { ...p, minHeight: 0 }]).length, 2);
-  assert.equal(resolveBuildings([b, { ...p, footprint: [box(10, 10, 9)] }]).length, 2);
-  const clipped = resolveBuildings([
-    b,
-    p,
-    { ...accessory(), id: 'other', sourceFeatureId: 'way/3', footprint: [box(-1, 1, 3)] },
-  ]);
-  assert.equal(clipped.length, 3);
+  assert.equal(resolveBuildings([b, { ...p, minHeight: 0 }]).length, 1);
+  assert.equal(resolveBuildings([b, { ...p, footprint: [box(10, 10, 9)] }]).length, 1);
   assert.equal(
-    clipped[2].footprint.reduce((n, r, i) => n + (i ? -1 : 1) * computeRingArea2D(r), 0),
-    381,
+    resolveBuildings([b, p, { ...accessory(), id: 'other', footprint: [box(-1, 1, 3)] }]).length,
+    2,
   );
   b.osmTags._outlineRelations = 'relation/8';
   p.osmTags._partRelations = 'relation/8';
-  assert.equal(resolveBuildings([b, p]).length, 2);
+  assert.equal(resolveBuildings([b, p]).length, 1);
 });
-
-test('Station-like partial roof and tower retain the remaining mapped exterior', () => {
-  const b: B = {
-    ...host(),
-    footprint: [box(0, 0, 20)],
-    buildingType: 'train_station',
-    levels: undefined,
-    height: 13,
-    osmTags: { building: 'train_station', min_level: '-1', max_level: '0' },
-    outerRingOsmNodeIds: ['1', '2', '3', '4', '1'],
-  };
-  const roof: B = {
-    ...accessory(),
-    footprint: [box(2, 2, 8)],
-    isRoofOnly: true,
-    buildingType: 'roof',
-    minHeight: 0,
-    height: 4,
-    osmTags: { 'building:part': 'roof' },
-  };
-  const tower: B = {
-    ...accessory(),
-    id: 'way/3-0',
-    sourceFeatureId: 'way/3',
-    footprint: [box(14, 14, 4)],
-    minHeight: 0,
-    height: 23,
-    osmTags: { 'building:part': 'yes', height: '23' },
-  };
-  const groups: Parameters<NonNullable<Parameters<typeof resolveBuildings>[1]>>[0][] = [];
-  const result = resolveBuildings([b, roof, tower], (g) => groups.push(g));
-  assert.equal(result.length, 3);
-  assert.equal(result[0].isRoofOnly, true);
-  assert.equal(result[1].height, 23);
-  const remainder = result[2];
-  assert.equal(remainder.id, 'way/1-0-remainder');
-  assert.equal(remainder.sourceFeatureId, b.sourceFeatureId);
-  assert.equal(remainder.height, 13);
-  assert.equal(remainder.footprint.length, 3);
-  assert.equal(remainder.osmTags['_3d:remainder'], true);
-  assert.equal(remainder.outerRingOsmNodeIds, undefined);
-  assert.equal(groups[0].uncovered, 320);
-  assert.equal(groups[0].retained, 320);
-});
-
-
-test('A 0.116 m² neighbouring canopy overlap clips only that area, not the entire remainder', () => {
-  const b = host();
-  const part = accessory();
-  const canopy: B = {
-    ...host(),
-    id: 'way/3-0',
-    sourceFeatureId: 'way/3',
-    buildingType: 'roof',
-    isRoofOnly: true,
-    height: 4,
-    minHeight: 0,
-    osmTags: { building: 'roof', layer: '1' },
-    footprint: [[[-1, 7], [0.058, 7], [0.058, 9], [-1, 9], [-1, 7]]],
-  };
-  const groups: Parameters<NonNullable<Parameters<typeof resolveBuildings>[1]>>[0][] = [];
-  const result = resolveBuildings([b, part, canopy], (g) => groups.push(g));
-  assert.equal(result.length, 3);
-  assert.ok(result.includes(canopy));
-  assert.ok(result.includes(part));
-  const remainder = result.find((p) => p.osmTags?.['_3d:remainder'])!;
-  assert.ok(remainder);
-  assert.equal(remainder.sourceFeatureId, b.sourceFeatureId);
-  const retainedArea = remainder.footprint.reduce(
-    (n, ring, i) => n + (i ? -1 : 1) * computeRingArea2D(ring),
-    0,
-  );
-  assert.ok(Math.abs(retainedArea - 386.884) < 1e-8);
-  assert.ok(Math.abs(groups[0].retained - retainedArea) < 1e-8);
-  assert.equal(groups[0].uncovered, 387);
-});
-
-test('Complete groups need no remainder; open outlines and level collections are not infilled', () => {
-  const b = host();
-  const complete = { ...accessory(), footprint: b.footprint, minHeight: 0 };
-  assert.equal(resolveBuildings([b, complete]).length, 1);
-  assert.equal(resolveBuildings([{ ...host(), isRoofOnly: true }, accessory()]).length, 1);
-  assert.equal(
-    resolveBuildings([{ ...host(), osmTags: { building: 'yes', _levelRelations: 'relation/9' } }, accessory()]).length,
-    1,
-  );
-});
-
-test('Disconnected remainder components receive stable identities and preserve source holes', () => {
-  const b = host();
-  const stripe: B = {
-    ...accessory(),
-    minHeight: 0,
-    footprint: [[[8, 0], [12, 0], [12, 20], [8, 20], [8, 0]]],
-  };
-  const result = resolveBuildings([b, stripe]);
-  const remainders = result.slice(1);
-  assert.deepEqual(remainders.map((r) => r.id), ['way/1-0-remainder', 'way/1-0-remainder-1']);
-  assert.equal(remainders[0].footprint.length, 2);
-  assert.equal(remainders[1].footprint.length, 1);
-  assert.equal(
-    remainders.reduce((total, r) =>
-      total + r.footprint.reduce((n, ring, i) => n + (i ? -1 : 1) * computeRingArea2D(ring), 0), 0),
-    316,
-  );
-  assert.ok(remainders.every((r) => r.sourceFeatureId === 'way/1' && r.osmTags['_3d:remainder']));
-});
-
 test('Duplicate outer and level collections retain provenance without separately extruding collections', () => {
   const elements: any[] = box(0, 0, 10)
     .slice(0, 4)

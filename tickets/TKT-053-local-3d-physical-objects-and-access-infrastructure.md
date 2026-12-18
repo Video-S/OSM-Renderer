@@ -5,7 +5,7 @@ type: feature
 status: in_progress
 priority: high
 created: 2026-12-16
-updated: 2026-12-16
+updated: 2026-12-18
 ---
 
 # TKT-053 — Local 3D Physical Objects and Access Infrastructure
@@ -67,28 +67,42 @@ Prior to TKT-053, inspection of the Overijssel audit (`overijssel-261114-8ae2819
 - [x] `LocalPhysicalObjectsAudit` (including pre-GeoJSON reconciliation), `GeographicCoverageAudit`, and `compare-local-building-cost.ts` extended.
 - [x] Automated unit/integration tests (`src/world/LocalPhysicalObjects.test.ts`), regression suites, `npm run lint`, `npm run build`, and `npm run docs:api` pass in sandbox with zero new regressions.
 - [ ] Owner bakes matched 9-shard Overijssel candidate (`data/osm/tkt053-candidate`, 144 tiles) against `overijssel-261114-8ae28196.sqlite`, verifies structural integrity (`verify-regional-mosaic.ts`), runs `audit-geographic-coverage.ts`, and runs `compare-local-building-cost.ts` against `data/osm/tkt052-candidate/mosaic.json`.
-- [ ] Owner performs visual QA (including representative locations such as Enschede Centraal and Hengelo Centrum/Station) and accepts visual quality and perceived performance.
+- [ ] Owner performs visual QA (including Enschede Centraal station building `way/371743831` and additional recovered incomplete-part buildings in Hengelo/Enschede) on a fresh rebake and accepts visual quality and perceived performance.
+
+## Missing Building Investigation & Remediation (2026-12-18)
+
+Following owner reports that Enschede Centraal (`way/371743831`) disappeared while interior paths/doors remained visible—and the revert (`8a6d4fd`) of earlier partial attempts (`9502d8d`, `5c3e780`)—a full 13-stage pipeline audit identified and remediated three root causes while preserving `OSMTILE1` v1 / `BAKE_SCHEMA_VERSION = '1.1.0'`:
+
+- **Generalized incomplete-building remainder reconstruction (`src/world/BuildingVolumes.ts`):** Replaced the narrow 10-condition remainder gate in `resolveBuildings()` so all incomplete non-roof-only building hosts (`uncoveredArea > 0.05 m²`) recover their uncovered footprint after subtracting both member parts and overlapping non-member `building:part` footprints (bbox-prefiltered), with sliver/micro-hole sanitization (`>= 0.05 m²` / `>= 0.02 m²`) and safe roof-plan recomputation. In the canonical 9-shard Overijssel audit (`144` tiles), **39/40** incomplete groups (`> 95,000 m²` uncovered area, including `way/371743831`) were previously suppressed; on real Hengelo scaling extracts (`hengelo-s5-4km`), all `3/3` incomplete groups are now recovered (`+1,867.28 m²`, `+6` remainders, `+216` / `863,236` building triangles = `+0.025%`), including clean non-overlapping `94.28 m²` retention on `way/1412971257`.
+- **Content-hashed tile URLs & warm-cache invalidation (`src/world/tiling/TileStreamManager.ts`):** Appends `?v=<contentHash.slice(0, 16)>` to tile fetch URLs and `warmPayloadCache` keys in both `startTileFetch` and `startTileFetchAndDecode`, preventing stale reuse under the server's `Cache-Control: public, max-age=31536000, immutable` header when rebaked tiles share `snapshotId`/`bakeSchemaVersion`.
+- **Node `Buffer` slab-safe binary decode (`src/world/tiling/TileBinaryCodec.ts`, `src/world/tiling/CompactTileTransport.ts`):** Normalizes `ByteReader` and `CompactByteReader` inputs to plain `Uint8Array` views so `.slice().buffer` never aliases Node's shared `Buffer` pool slab.
+- **Reusable read-only diagnostic CLI (`scripts/inspect-missing-buildings.ts`):** Audits Stages 1–7 from OSM SQLite and Stages 9–13 from any baked mosaic (compact & legacy decode, `geo.groups`, normals, theme colors, UTM/WGS84 bounds, frustum intersection, and raycast picking).
 
 ## Verification
 
-### Sandbox Verification (2026-12-16, Linux x64, Node `v22.24.0`, canonical `data/osm/` absent)
+### Sandbox Verification (2026-12-16 & 2026-12-18, Linux x64, canonical `data/osm/` absent)
 
-- `node --import tsx --test --test-concurrency=1 --test-force-exit src/world/LocalPhysicalObjects.test.ts`: **10/10 pass, 0 fail** (synthetic invariants + 2-tile boundary `OSMTILE1` round-trip + `LocalPhysicalObjectsAudit` + real Hengelo S3 1 km OSM dataset with 0 non-finite vertices).
-- `node --import tsx --test --test-concurrency=1 --test-force-exit src/world/LocalPhysicalObjects.test.ts src/world/LocalLandAndWater.test.ts src/world/GeographicCoverageAudit.test.ts`: **20/20 pass, 0 fail**.
-- Core domain & tiling regression batches (`BuildingVolumes`, `BuildingReview`, `FeatureCoverage`, `GeometryBuilder`, `mapThemes`, `SurfaceVisibilityPolicy`, `TunnelClassificationAndRendering`, `TilingM1bCodecAndRegistry`, `TilingSeamContinuity`, `OverijsselOfflineStore`, `TilingM1bBakeAndVerify`, `TilingRegionalMosaic`): **100% pass** (0 new failures; 1 skipped canonical SQLite test when local `data/osm/` is absent).
-- `ElevationAndZIndex.test.ts`: **18/19 pass** (1 pre-existing unrelated historical failure: `TKT-001 Regression: Railway_Rails 14 !== 6`).
-- `PlanarAndRoadSpatialIndex.test.ts`: **4/5 pass** (Phase 2 planar S1–S3 invariants pass 100%; 1 pre-existing unrelated historical failure in Phase 3 `S3 overlappingBlockerCount`, unchanged from TKT-051/TKT-052).
-- `npm run docs:api`: **PASS** (`0` errors, `14` warnings).
-- `npm run lint` (`tsc --noEmit`) & `npm run build` (`vite build`): verified clean (see implementation report).
+- **2026-12-16 (Physical Objects & Access Infrastructure):**
+  - `node --import tsx --test --test-concurrency=1 --test-force-exit src/world/LocalPhysicalObjects.test.ts`: **10/10 pass, 0 fail**.
+  - `node --import tsx --test --test-concurrency=1 --test-force-exit src/world/LocalPhysicalObjects.test.ts src/world/LocalLandAndWater.test.ts src/world/GeographicCoverageAudit.test.ts`: **20/20 pass, 0 fail**.
+  - Core domain & tiling regression batches: **100% pass** (0 new failures; 1 skipped canonical SQLite test).
+  - Pre-existing unrelated historical failures unchanged (`ElevationAndZIndex.test.ts` `18/19`, `PlanarAndRoadSpatialIndex.test.ts` `4/5`).
+  - `npm run docs:api`: **PASS** (`0` errors, `14` warnings).
+- **2026-12-18 (Missing Building Investigation & Remediation):**
+  - Targeted 11-suite building & tiling batch (`BuildingVolumes`, `BuildingReview`, `BuildingBatching`, `MissingBuildingRemediation`, `LocalPhysicalObjects`, `TilingM1bCodecAndRegistry`, `TilingM1bBakeAndVerify`, `TilingRegionalMosaic`, `TilingM2aStreaming`, `NonBlockingTilePreparation`, `RegionalMosaicIdentityAndZoomPolicy`): **68 passed, 0 failed, 1 skipped** (canonical 8×8 Hengelo SQLite test skipped when offline SQLite is absent).
+  - Real Hengelo scaling extracts (`hengelo-s1`–`hengelo-s5`) verified before/after (`hengelo-s5-4km`: `3/3` incomplete groups recovered, `+216` triangles / `+0.025%`).
+  - `npm run lint` (`tsc --noEmit`) & `npm run build` (`vite build`): verified clean.
 
 ### Pending Owner Verification Gates
 
-- Matched 9-shard Overijssel canonical bake (`data/osm/tkt053-candidate`), mosaic verification, full extended coverage audit (including pre-GeoJSON reconciliation), and matched cost comparison vs. `data/osm/tkt052-candidate/mosaic.json`.
-- Owner visual inspection (including Enschede Centraal bus station, Hengelo Centrum/Station, barriers, gates, entrances, crossings, railway signals, and street furniture) and qualitative performance acceptance.
+- Read-only CLI inspection (`scripts/inspect-missing-buildings.ts`) against canonical `overijssel-261114-8ae28196.sqlite` (and optionally prior `tkt053-station-fix-v2/mosaic.json`).
+- Fresh bounded Enschede Centraal rebake (`data/osm/tkt053-building-fix-candidate`) and matched 9-shard Overijssel canonical bake (`data/osm/tkt053-candidate`), mosaic verification (`verify-regional-mosaic.ts`), full extended coverage audit, and matched cost comparison vs. `data/osm/tkt052-candidate/mosaic.json`.
+- Owner visual inspection (confirming Enschede Centraal `way/371743831-0-remainder`, additional recovered incomplete-part buildings, bus station, barriers, gates, entrances, crossings, railway signals, and street furniture) and qualitative performance acceptance.
 
 ## Related References
 
-- Implementation report & owner verification commands: [`docs/reports/tkt053-local-3d-physical-objects-and-access-infrastructure.md`](../docs/reports/tkt053-local-3d-physical-objects-and-access-infrastructure.md)
+- Missing building investigation report & owner verification commands: [`docs/reports/tkt053-missing-building-investigation.md`](../docs/reports/tkt053-missing-building-investigation.md)
+- Physical objects implementation report: [`docs/reports/tkt053-local-3d-physical-objects-and-access-infrastructure.md`](../docs/reports/tkt053-local-3d-physical-objects-and-access-infrastructure.md)
 - Guiding product principle: [`docs/plans/colony-sim-design-discussion.md`](../docs/plans/colony-sim-design-discussion.md) (Section 18)
 - Prior Local 3D reports: [`docs/reports/tkt051-local-3d-building-correctness-and-coverage.md`](../docs/reports/tkt051-local-3d-building-correctness-and-coverage.md), [`docs/reports/tkt052-local-3d-land-and-water-coverage.md`](../docs/reports/tkt052-local-3d-land-and-water-coverage.md)
 - Geographic coverage audit baseline: [`docs/reports/tkt047-geographic-coverage-audit.md`](../docs/reports/tkt047-geographic-coverage-audit.md)

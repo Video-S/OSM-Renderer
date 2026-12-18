@@ -496,13 +496,16 @@ test('TKT-051 independent shard origins preserve pitched part identity, height, 
         try {
           const tile = pack.getTileDecoded(0,grid.minTx,grid.minTy)!;
           const infos = tile.featureInfos.filter(f=>f.category==='Building');
-          assert.deepEqual(infos.map(f=>f.sourceFeatureId),['way/2']);
-          assert.equal(infos[0].osmTags['_3d:parent'],'way/1');
-          assert.equal(infos[0].osmTags['_3d:roof'],'gabled');
+          const partInfo = infos.find(f=>f.sourceFeatureId==='way/2');
+          const hostInfo = infos.find(f=>f.sourceFeatureId==='way/1');
+          assert.ok(partInfo, 'Expected pitched building:part way/2');
+          assert.ok(hostInfo, 'Expected uncovered host remainder way/1');
+          assert.equal(partInfo.osmTags['_3d:parent'],'way/1');
+          assert.equal(partInfo.osmTags['_3d:roof'],'gabled');
+          assert.equal(hostInfo.osmTags['_3d:remainder'],true);
           const meshes = tile.meshes.filter(m=>m.layer==='buildings');
-          assert.equal(meshes.length,1);
-          const m=meshes[0];
-          assert.equal(m.materialSlotKeys[0],'building:colour:roof:red');
+          const m = meshes.find(mesh=>mesh.materialSlotKeys[0]==='building:colour:roof:red');
+          assert.ok(m, 'Expected red-roofed building:part mesh');
           assert.ok(m.faceRanges.every(r=>tile.featureInfos[r.infoIdx].sourceFeatureId==='way/2'));
           const y=m.positions.filter((_,i)=>i%3===1);
           assert.equal(Math.max(...y),12);

@@ -64,20 +64,48 @@ test('Sub-threshold islands from a diagonal accessory do not discard the large r
   const result = resolveBuildings([host(), part]);
   assert.equal(result.length, 2);
   assert.equal(computeRingArea2D(result[1].footprint[0]), 399.5);
-  assert.equal(resolveBuildings([{ ...host(), levels: undefined }, accessory()]).length, 1);
+  const noLevels = resolveBuildings([{ ...host(), levels: undefined }, accessory()]);
+  assert.equal(noLevels.length, 2);
+  assert.equal(noLevels[1].osmTags?.['_3d:remainder'], true);
 });
-test('No residual for explicit groups, ordinary parts, major coverage or ambiguous overlap', () => {
+test('Incomplete groups emit non-overlapping remainders while complete and roof-only hosts do not', () => {
   const b = host(),
     p = accessory();
-  assert.equal(resolveBuildings([b, { ...p, minHeight: 0 }]).length, 1);
-  assert.equal(resolveBuildings([b, { ...p, footprint: [box(10, 10, 9)] }]).length, 1);
+  // Ground-level part covering part of host leaves uncovered host remainder (396 - 9 = 387 m²).
+  const groundPartRes = resolveBuildings([b, { ...p, minHeight: 0 }]);
+  assert.equal(groundPartRes.length, 2);
+  assert.equal(groundPartRes[1].id, 'way/1-0-remainder');
+  // Larger part covering 81 m² leaves 315 m² uncovered remainder.
+  const majorPartRes = resolveBuildings([b, { ...p, footprint: [box(10, 10, 9)] }]);
+  assert.equal(majorPartRes.length, 2);
   assert.equal(
-    resolveBuildings([b, p, { ...accessory(), id: 'other', footprint: [box(-1, 1, 3)] }]).length,
-    2,
+    majorPartRes[1].footprint.reduce((n, r, i) => n + (i ? -1 : 1) * computeRingArea2D(r), 0),
+    315,
   );
-  b.osmTags._outlineRelations = 'relation/8';
-  p.osmTags._partRelations = 'relation/8';
-  assert.equal(resolveBuildings([b, p]).length, 1);
+  // Overlapping non-member part is subtracted rather than discarding the entire host remainder.
+  const overlapPart = { ...accessory(), id: 'other', sourceFeatureId: 'way/99', footprint: [box(-1, 1, 3)] };
+  const overlapRes = resolveBuildings([b, p, overlapPart]);
+  assert.equal(overlapRes.length, 3);
+  const overlapRem = overlapRes.find((x) => x.id === 'way/1-0-remainder');
+  assert.ok(overlapRem);
+  // 400 outer - 4 hole - 9 member part - 6 overlap from box(-1,1,3) intersecting [0,20]x[0,20] = 381 m²
+  assert.equal(
+    overlapRem.footprint.reduce((n, r, i) => n + (i ? -1 : 1) * computeRingArea2D(r), 0),
+    381,
+  );
+  // Relation-linked incomplete group also preserves uncovered host footprint.
+  const relHost = host();
+  const relPart = accessory();
+  relHost.osmTags._outlineRelations = 'relation/8';
+  relPart.osmTags._partRelations = 'relation/8';
+  const relRes = resolveBuildings([relHost, relPart]);
+  assert.equal(relRes.length, 2);
+  assert.equal(relRes[1].id, 'way/1-0-remainder');
+  // Complete breakdown emits zero remainders.
+  const completePart: B = { ...accessory(), footprint: host().footprint, minHeight: 0 };
+  assert.equal(resolveBuildings([host(), completePart]).length, 1);
+  // Open roof-only host emits zero solid remainders.
+  assert.equal(resolveBuildings([{ ...host(), isRoofOnly: true }, accessory()]).length, 1);
 });
 test('Duplicate outer and level collections retain provenance without separately extruding collections', () => {
   const elements: any[] = box(0, 0, 10)

@@ -155,13 +155,17 @@ class ByteWriter {
 }
 
 class ByteReader {
+  private readonly bytes: Uint8Array;
   private view: DataView;
   public pos = 0;
 
   constructor(
-    private readonly bytes: Uint8Array,
+    bytes: Uint8Array,
     private readonly tileKey: string
   ) {
+    // Normalize Node Buffer instances to a plain Uint8Array view so `.slice()`
+    // always allocates a tightly bounded copy rather than a shared-pool view.
+    this.bytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   }
 

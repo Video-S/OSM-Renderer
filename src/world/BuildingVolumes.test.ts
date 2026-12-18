@@ -75,10 +75,13 @@ test('Grouping respects holes, overlapping vertical intervals, explicit preceden
     upper = b('u', true, lower.footprint[0], 6);
   outer.footprint.push(rect(-1, -1, 1, 1));
   const orphan = b('o', true, rect(-0.5, -0.5, 0.5, 0.5));
+  const resolved = resolveBuildings([outer, lower, upper, orphan]);
   assert.deepEqual(
-    resolveBuildings([outer, lower, upper, orphan]).map((p) => p.association),
-    ['contained', 'contained', 'orphan'],
+    resolved.map((p) => p.association),
+    ['contained', 'contained', 'orphan', undefined],
   );
+  assert.equal(resolved[3].id, 'a-remainder');
+  assert.equal(resolved[3].osmTags?.['_3d:remainder'], true);
   assert.equal(upper.incomplete, true);
   const other = b('b', false, box);
   resolveBuildings([outer, other, lower]);

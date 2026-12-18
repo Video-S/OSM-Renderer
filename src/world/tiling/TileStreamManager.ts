@@ -8108,12 +8108,10 @@ export class TileStreamManager {
     const { lod, tx, ty } = record.manifest;
     const tileKey = record.tileKey;
     const tileSizeMeters = record.resolutionMeters;
-    const baseUrl = this.routeUsesResolutionPrefix
-      ? `${this.apiBaseUrl}/r/${tileSizeMeters}/${lod}/${tx}/${ty}`
-      : `${this.apiBaseUrl}/${lod}/${tx}/${ty}`;
-    const url = this.streamingFrameBudget.useCompressedHttpTransfer
-      ? `${baseUrl}?compressed=1`
-      : baseUrl;
+    const url = this.buildTileFetchUrl(
+      record,
+      this.streamingFrameBudget.useCompressedHttpTransfer
+    );
 
     const fetchStart = this.nowFn();
     record.pipeline.fetchStartAtMs = fetchStart;
@@ -8611,6 +8609,29 @@ export class TileStreamManager {
     })();
   }
 
+  private buildTileFetchUrl(
+    record: ManagedTileRecord,
+    useCompressed: boolean
+  ): string {
+    const { lod, tx, ty, contentHash } = record.manifest;
+    const tileSizeMeters = record.resolutionMeters;
+    const baseUrl = this.routeUsesResolutionPrefix
+      ? `${this.apiBaseUrl}/r/${tileSizeMeters}/${lod}/${tx}/${ty}`
+      : `${this.apiBaseUrl}/${lod}/${tx}/${ty}`;
+    const params: string[] = [];
+    if (useCompressed) {
+      params.push('compressed=1');
+    }
+    const versionTag =
+      typeof contentHash === 'string' && contentHash.length > 0
+        ? contentHash.slice(0, 16)
+        : '';
+    if (versionTag) {
+      params.push(`v=${encodeURIComponent(versionTag)}`);
+    }
+    return params.length > 0 ? `${baseUrl}?${params.join('&')}` : baseUrl;
+  }
+
   private startTileFetchAndDecode(record: ManagedTileRecord): void {
     const abortController = new AbortController();
     const generation = this.requestGenerationCounter++;
@@ -8622,9 +8643,7 @@ export class TileStreamManager {
     const { lod, tx, ty } = record.manifest;
     const tileKey = record.tileKey;
     const tileSizeMeters = record.resolutionMeters;
-    const url = this.routeUsesResolutionPrefix
-      ? `${this.apiBaseUrl}/r/${tileSizeMeters}/${lod}/${tx}/${ty}`
-      : `${this.apiBaseUrl}/${lod}/${tx}/${ty}`;
+    const url = this.buildTileFetchUrl(record, false);
     const fetchStart = this.nowFn();
     record.pipeline.fetchStartAtMs = fetchStart;
     if (record.pipeline.queuedAtMs !== null) {

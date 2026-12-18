@@ -130,11 +130,52 @@ export function dimensions(t: Tags, points: Point[], fallback: number, storey = 
   };
 }
 
+function ringAreaAbs(ring: Point[]): number {
+  return Math.abs(ShapeUtils.area(ring.map((p) => new Vector2(...p))));
+}
 function area(poly: Point[][]) {
-  return poly.reduce(
-    (sum, r, i) => sum + (i ? -1 : 1) * Math.abs(ShapeUtils.area(r.map((p) => new Vector2(...p)))),
-    0,
-  );
+  return poly.reduce((sum, r, i) => sum + (i ? -1 : 1) * ringAreaAbs(r), 0);
+}
+function bboxOf(ring: Point[]) {
+  let x = Infinity,
+    z = Infinity,
+    X = -Infinity,
+    Z = -Infinity;
+  for (const [px, pz] of ring) {
+    if (px < x) x = px;
+    if (px > X) X = px;
+    if (pz < z) z = pz;
+    if (pz > Z) Z = pz;
+  }
+  return { x, z, X, Z };
+}
+function cleanRing(ring: Point[], minArea: number): Point[] | null {
+  const pts: Point[] = [];
+  for (const [px, pz] of ring) {
+    if (!Number.isFinite(px) || !Number.isFinite(pz)) return null;
+    const prev = pts[pts.length - 1];
+    if (!prev || Math.hypot(px - prev[0], pz - prev[1]) > 1e-6) {
+      pts.push([px, pz]);
+    }
+  }
+  if (pts.length > 1 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) <= 1e-6) {
+    pts.pop();
+  }
+  if (pts.length < 3) return null;
+  if (ringAreaAbs(pts) < minArea) return null;
+  pts.push([pts[0][0], pts[0][1]]);
+  return pts;
+}
+function sanitizeRemainderPolygon(poly: Point[][]): Point[][] | null {
+  if (!poly.length) return null;
+  const outer = cleanRing(poly[0], 0.05);
+  if (!outer) return null;
+  const rings: Point[][] = [outer];
+  for (let i = 1; i < poly.length; i++) {
+    const hole = cleanRing(poly[i], 0.02);
+    if (hole) rings.push(hole);
+  }
+  return area(rings) >= 0.05 ? rings : null;
 }
 export type GroupReview = {
   parent: string;
@@ -148,13 +189,10 @@ export type GroupReview = {
 export function resolveBuildings(all: B[], review?: (group: GroupReview) => void) {
   const parts = all.filter((b) => isPart(b.osmTags ?? {}));
   if (!parts.length) return all;
+  const partBoxes = new Map(parts.map((p) => [p, bboxOf(p.footprint[0])]));
   const parents = all
     .filter((b) => !isPart(b.osmTags ?? {}))
-    .map((b) => {
-      const xs = b.footprint[0].map((p) => p[0]),
-        zs = b.footprint[0].map((p) => p[1]);
-      return { b, x: Math.min(...xs), z: Math.min(...zs), X: Math.max(...xs), Z: Math.max(...zs) };
-    });
+    .map((b) => ({ b, ...bboxOf(b.footprint[0]) }));
   const groups = new Map<B, B[]>();
   for (const p of parts) {
     delete p.parentId;
@@ -190,6 +228,7 @@ export function resolveBuildings(all: B[], review?: (group: GroupReview) => void
       groups.set(b, group);
     }
   }
+  const parentBoxes = new Map(parents.map((o) => [o.b, o]));
   const remnants: B[] = [];
   for (const [b, members] of groups) {
     const total = area(b.footprint);
@@ -209,36 +248,60 @@ export function resolveBuildings(all: B[], review?: (group: GroupReview) => void
       }
     }
     try {
-      const remaining = pc.difference(b.footprint, ...members.map((p) => p.footprint));
-      uncovered = remaining.reduce((a, r) => a + area(r), 0);
-      // A lone elevated accessory is weak evidence for deleting a mapped
-      // multi-storey host. Keep only the host outside the accessory footprint.
-      const accessory = members[0];
-      // Match the provider's outer-ring threshold. Tiny disconnected
-      // overlay slivers cannot invalidate an otherwise intact host.
-      const viable = remaining.filter((poly) => area(poly) >= 0.05);
-      if (
-        members.length === 1 &&
-        accessory.association === 'contained' &&
-        accessory.minHeight > 0 &&
-        (b.levels ?? 0) > 1 &&
-        !b.isRoofOnly &&
-        b.roofPlan?.shape === 'flat' &&
-        !b.osmTags?._outlineRelations &&
-        viable.length === 1 &&
-        area(viable[0]) >= total * 0.9
-      ) {
-        const footprint = viable[0];
-        // An overlapping orphan or another group makes the gap ambiguous.
-        const conflict = parts.some(
-          (p) => p !== accessory && pc.intersection(footprint, p.footprint).some((r) => area(r) > 0.05),
-        );
-        if (!conflict) {
-          retained = area(footprint);
+      const rawRemaining = pc.difference(b.footprint, ...members.map((p) => p.footprint));
+      uncovered = rawRemaining.reduce((a, r) => a + area(r), 0);
+      // Preserve genuinely uncovered mapped host footprint for incomplete building-part
+      // breakdowns while subtracting both member parts and any overlapping non-member
+      // building:part footprints so remainders never overlap mapped volumes.
+      if (!b.isRoofOnly && uncovered > 0.05 && rawRemaining.length > 0) {
+        const memberSet = new Set(members);
+        const hostBox = parentBoxes.get(b) ?? bboxOf(b.footprint[0]);
+        const overlappingExternalParts = parts.filter((p) => {
+          if (memberSet.has(p)) return false;
+          const pb = partBoxes.get(p);
+          if (!pb) return false;
+          return (
+            pb.X >= hostBox.x - 1e-4 &&
+            pb.x <= hostBox.X + 1e-4 &&
+            pb.Z >= hostBox.z - 1e-4 &&
+            pb.z <= hostBox.Z + 1e-4
+          );
+        });
+        const disjointRemaining =
+          overlappingExternalParts.length > 0
+            ? pc.difference(rawRemaining, ...overlappingExternalParts.map((p) => p.footprint))
+            : rawRemaining;
+        const viable = disjointRemaining
+          .map((poly) => sanitizeRemainderPolygon(poly))
+          .filter((poly): poly is Point[][] => poly !== null);
+        for (let i = 0; i < viable.length; i++) {
+          const footprint = viable[i];
+          let nextRoofPlan = b.roofPlan;
+          if (b.roofPlan && b.roofPlan.shape !== 'flat') {
+            if (viable.length === 1 && footprint.length === 1) {
+              const recomputed = dimensions(
+                b.osmTags ?? {},
+                footprint[0],
+                Math.max(0.1, b.height - b.minHeight),
+              );
+              nextRoofPlan = recomputed?.roofPlan
+                ? {
+                    ...recomputed.roofPlan,
+                    heightSource: b.roofPlan.heightSource,
+                    baseSource: b.roofPlan.baseSource,
+                  }
+                : { ...b.roofPlan, shape: 'flat', roof: 0, roofSource: 'none' };
+            } else {
+              nextRoofPlan = { ...b.roofPlan, shape: 'flat', roof: 0, roofSource: 'none' };
+            }
+          }
+          retained += area(footprint);
           remnants.push({
             ...b,
             footprint,
-            id: b.id + '-remainder',
+            fullFootprint: undefined,
+            roofPlan: nextRoofPlan,
+            id: i === 0 ? `${b.id}-remainder` : `${b.id}-remainder-${i}`,
             osmTags: { ...b.osmTags, '_3d:remainder': true },
           });
         }

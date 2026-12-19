@@ -316,6 +316,17 @@ test('Express tilePackHttpHandler serves manifest and OSMTILE1 binary payloads w
       const transferables = collectDecodedTileTransferables(decoded);
       assert.ok(transferables.length > 0);
 
+      // A stale manifest must never label a newer immutable tile as the requested payload.
+      const payloadUrl = `${srv.baseUrl}/${nonEmptyEntry.lod}/${nonEmptyEntry.tx}/${nonEmptyEntry.ty}`;
+      const currentContent = await fetch(`${payloadUrl}?content=${nonEmptyEntry.contentHash}`);
+      assert.equal(currentContent.status, 200);
+      await currentContent.arrayBuffer();
+      const staleHash = nonEmptyEntry.contentHash.slice(0, 16) +
+        (nonEmptyEntry.contentHash[16] === 'a' ? 'b' : 'a') + nonEmptyEntry.contentHash.slice(17);
+      const staleContent = await fetch(`${payloadUrl}?content=${staleHash}`);
+      assert.equal(staleContent.status, 409);
+      assert.equal((await staleContent.json()).code, 'TILE_MANIFEST_CHANGED');
+
       // 3. Conditional ETag request returns 304 Not Modified
       const etag = tileRes.headers.get('etag');
       assert.ok(etag);

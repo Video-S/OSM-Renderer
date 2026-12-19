@@ -1,0 +1,25 @@
+import * as T from 'three';
+
+/** Complete offline shell in shard coordinates. Never required by a streaming client. */
+export interface BuildingShell {
+  lod: '2.2' | '1.3' | '1.2';
+  height: number;
+  groundNAP: number;
+  roof: number[];
+  wall: number[];
+  ground: number[];
+}
+
+export function buildImportedShell(s: BuildingShell) {
+  const g = new T.BufferGeometry();
+  const caps = s.roof.length + s.ground.length;
+  // Do not quantize before intersecting steep roof triangles with shard boundaries.
+  // Opposite shard origins otherwise produce different interpolated heights.
+  const p = new T.BufferAttribute(new Float64Array(s.roof.concat(s.ground, s.wall)), 3);
+  g.setAttribute('position', p);
+  g.setAttribute('uv', new T.BufferAttribute(new Float32Array(p.count * 2), 2));
+  g.addGroup(0, caps / 3, 0);
+  g.addGroup(caps / 3, s.wall.length / 3, 1);
+  g.computeVertexNormals();
+  return g;
+}

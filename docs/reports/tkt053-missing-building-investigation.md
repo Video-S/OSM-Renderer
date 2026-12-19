@@ -146,6 +146,8 @@ Per-group breakdown on `hengelo-s5-4km`:
 | Compressed storage increase | `+7.11%` |
 | Unexplained physical object losses | `0` |
 
+The owner-provided `audit.json` identifies the accepted mosaic as `data/osm/tkt053-candidate-v2/mosaic.json` (12 × 12 tiles, nine shards); `cost-vs-tkt052.json` matches all 144 tiles, with no different shard origins. The audit records 103 retained remainder volumes and 68,763.85 m² total retained area, of which 1,744.68 m² is the station remainder. The two zero-retained incomplete groups have overlapping external parts; this does not prove wall/roof completeness. Physical objects reconcile 16,886 rendered source identities, with zero pre-GeoJSON drops, zero unexplained losses and zero duplicate point-object tiles. The separate verifier log and station-specific end-to-end inspection JSON were not supplied to the integrating agent; no independent canonical rebake or hardware benchmark is claimed. TKT-055 still excludes complex building groups until its eligibility policy is safely refined.
+
 ### Owner Visual QA & Known Limitation
 
 - Enschede Centraal (`way/371743831`) has **substantially improved**, but still exhibits **missing walls and partial roof geometry** under procedural OSM reconstruction.

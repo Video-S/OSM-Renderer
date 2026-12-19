@@ -103,6 +103,8 @@ These ADRs span historic Goalpost 1 decisions and current regional architecture.
 
 - [ADR-0021 Local building volumes](ADR-0021-local-building-volumes.md) records the accepted TKT-051 implementation for new Local 3D bakes.
 
+- [ADR-0022 Optional offline 3DBAG shells](ADR-0022-optional-offline-3dbag-shells.md) — feature branch implementation, pending production validation and owner acceptance.
+
 ## Decision record status convention
 
 An ADR may be accepted for one implemented scope while a broader application remains experimental. Keep historical decisions and dates intact. For a new execution path, cross-reference earlier decisions rather than incorrectly marking them globally superseded.

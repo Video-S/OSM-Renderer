@@ -30,7 +30,7 @@ Defined in: world/LocalGeoJsonProvider.ts:929
 
 > `optional` **onBuildingGroup?**: (`group`) => `void`
 
-Defined in: world/LocalGeoJsonProvider.ts:930
+Defined in: world/LocalGeoJsonProvider.ts:931
 
 #### Parameters
 
@@ -44,11 +44,33 @@ Defined in: world/LocalGeoJsonProvider.ts:930
 
 ***
 
+### onBuildingVolumes?
+
+> `optional` **onBuildingVolumes?**: (`all`, `resolved`) => `void`
+
+Defined in: world/LocalGeoJsonProvider.ts:930
+
+#### Parameters
+
+##### all
+
+[`BuildingFeature`](../../../types/MapFeature/interfaces/BuildingFeature.md)[]
+
+##### resolved
+
+[`BuildingFeature`](../../../types/MapFeature/interfaces/BuildingFeature.md)[]
+
+#### Returns
+
+`void`
+
+***
+
 ### onRejectedBuildingRing?
 
 > `optional` **onRejectedBuildingRing?**: (`id`, `ring`) => `void`
 
-Defined in: world/LocalGeoJsonProvider.ts:931
+Defined in: world/LocalGeoJsonProvider.ts:932
 
 #### Parameters
 

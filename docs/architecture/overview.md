@@ -2,6 +2,8 @@
 
 > **Reconciled: 2026-12-13.** This describes the **implemented** renderer. The older [regional LOD proposal](../plans/regional-tiling-streaming-lod-proposal.md) and the exploratory [regional colony simulation design discussion](../plans/colony-sim-design-discussion.md) record design context and future direction, **not** already delivered capabilities. See [current status](../STATUS.md) and [ADRs](../decisions/README.md).
 
+Feature branch qualification (2026-12-17): TKT-055 implements an optional offline 3DBAG building shell provider on its separate branch. See [ADR-0022](../decisions/ADR-0022-optional-offline-3dbag-shells.md) and [validation report](../reports/tkt055-3dbag-integration.md). This is not owner-accepted main-branch behavior.
+
 ## 1. Product and execution paths
 
 The OSM Renderer is a browser-based isometric 3D geographic viewer (React 19, TypeScript, Three.js r186, React Three Fiber v9, Tailwind, Node/Express). Its scope is **rendering map content and navigating it**; gameplay, agents and physics have not been implemented.

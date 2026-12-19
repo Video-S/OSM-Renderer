@@ -119,6 +119,7 @@ export interface TileBakeReport {
 }
 
 export interface BakeStudyRegionOptions {
+  providerIdentity?: string;
   ingested: IngestedStudyRegion;
   outPath: string;
   snapshotId: string;
@@ -134,6 +135,7 @@ export interface BakeStudyRegionOptions {
 }
 
 export interface BakeHengeloFromStoreOptions {
+  bag?: import('./BagProvider').BagProvider;
   indexPath?: string;
   expectedSha256?: string;
   outPath?: string;
@@ -257,7 +259,7 @@ export function bakeStudyRegionTilesToSqlite(options: BakeStudyRegionOptions): T
     sourceSha256: sourceSha256.toLowerCase(),
     projectionId,
     bakeSchemaVersion: BAKE_SCHEMA_VERSION,
-    lodPolicyHash,
+    lodPolicyHash: options.providerIdentity ? lodPolicyHash + ':' + options.providerIdentity : lodPolicyHash,
     compression: 'deflate',
     tileSizeMeters: grid.tileSizeMeters,
     collarMeters: grid.collarMeters,
@@ -464,7 +466,7 @@ export function bakeStudyRegionTilesToSqlite(options: BakeStudyRegionOptions): T
     sourceSha256: sourceSha256.toLowerCase(),
     projectionId,
     bakeSchemaVersion: BAKE_SCHEMA_VERSION,
-    lodPolicyHash,
+    lodPolicyHash: options.providerIdentity ? lodPolicyHash + ':' + options.providerIdentity : lodPolicyHash,
     lod,
     includeBvh,
     batchDimension,
@@ -568,11 +570,17 @@ export function bakeHengeloTilesFromStore(options: BakeHengeloFromStoreOptions =
       queryRes.timings.spatialQueryMs +
       queryRes.timings.osmtogeojsonMs +
       queryRes.timings.nodeIdEnrichMs;
-    ingested = ingestCanonicalStudyGeoJson(queryRes.geojson, grid);
+    ingested = ingestCanonicalStudyGeoJson(queryRes.geojson, grid, {
+      onBuildingVolumes: options.bag ? (all, resolved) => {
+        const audit = options.bag!.apply(all, resolved, grid);
+        fs.writeFileSync(outPath + '.buildings.json', JSON.stringify(audit));
+      } : undefined,
+    });
 
     const report = bakeStudyRegionTilesToSqlite({
       ingested,
       outPath,
+      providerIdentity: options.bag?.identity,
       snapshotId: queryRes.snapshotMetadata.snapshotId || CANONICAL_HENGELO_SNAPSHOT_ID,
       sourceSha256: queryRes.snapshotMetadata.sourceSha256,
       lod: 0,

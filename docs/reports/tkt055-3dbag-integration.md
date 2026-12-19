@@ -1,0 +1,259 @@
+# TKT-055 — Optional offline 3DBAG integration
+
+**2026-12-19. Status: code integration authorized by the owner; TKT-055 remains in progress. OSM-only default preserved; updated asset verification and acceptance pending.** [Ticket](../../tickets/TKT-055-optional-3dbag-integration.md) · [ADR-0022](../decisions/ADR-0022-optional-offline-3dbag-shells.md).
+
+## 0. Main reconciliation and continuation (2026-12-19)
+
+The owner authorized merging the pre-existing feature implementation into `main` so Gemini can continue in its main-only workspace. The reconciled tree combines the six TKT-055 commits through `f26da611` with the accepted TKT-053 changes and closure on `26e5ea5`. Research branch `research/tkt054-3dbag-feasibility` at `d42c3d5a` is preserved. No accepted map assets, dependency lockfile, source datasets or bake format were changed. TKT-055 remains `in_progress`; selecting the optional offline provider requires `--3dbag`.
+
+Both branches changed the tile URL. The reconciliation shares a URL builder for both fetching paths, preserves the TKT-053 version parameter and warm-cache identity, and includes the full SHA-256 as `content=` to activate the TKT-055 server-side stale-manifest rejection. Tests cover equal hash prefixes with different full hashes and server rejection of a mismatched full hash. Also close the SQLite input/output handles in `screen.py` on success or exception, resolving the owner's reported Windows temporary file lock; the geometric `plan-v2` policy is unchanged. Existing compatible screened databases may be reused, with their original provenance digest preserved.
+
+### Merged-code verification (2026-12-19, Linux x64)
+
+Actual dependency checkout: Node 24.24.0, `npm ci` using the existing lockfile; Python 3.12.16 using the exact pinned `scripts/3dbag/requirements.txt` in an isolated venv. Results:
+
+| Check | Result |
+| --- | --- |
+| Python preparation/download/screen tests | **6 passed**, 0 failures |
+| Focused building/provider/audit/tiling/seams tests | **91 passed**, 0 failures, 1 skipped (canonical SQLite absent) |
+| `npm run lint` | Pass |
+| `npm run build` | Pass (existing Vite config/chunk-size warnings) |
+| `npm run docs:api` | Pass, 0 errors / 15 warnings; no unrelated generated link churn committed |
+| Full pre-reconciliation main (`624858b`, code-identical to closure `26e5ea5`) | 640 tests: **618 pass, 19 fail, 3 skipped** |
+| Full reconciled implementation | 647 tests: **625 pass, 19 fail, 3 skipped** |
+
+Both full runs used `node --import tsx --test --test-concurrency=1 --test-force-exit src/world/*.test.ts`, identical Node/dependencies and Linux environment. Compared the exact failing test-name sets: **0 new failures, 0 removed failures**. This is not a clean full-suite claim: historical geometry/topology/benchmark failures remain; two browser tests cannot launch because Playwright Chromium is not installed. No canonical assets or target-hardware GPU tests are available in this checkout. Only synthetic/offline repository fixtures were executed here. The owner previously reported the Windows focused tests, lint/build and all six Python tests (after locally closing the screening SQLite handles) passed; Windows re-execution of the revised handles is still outstanding.
+
+### Historical owner production comparison (pre-TKT-053 reconciliation)
+
+- 139 bulk tiles selected and present, 0 missing; `v20250903`. Preparation reported `151,396` LoD 2.2, `6,985` LoD 1.3, `50` LoD 1.2, `5,544` quality and `9` no-valid-LoD records. Screening indexed 130,372 outlines; 826 vetoes (777 provider overlap, 26 path, 12 barrier, 11 road). Prepared and screened databases were about 235 MB each.
+- Both nine-shard mosaics structurally verified 144/144 tiles. 141,554 logical OSM identities: 90,671 imported LoD 2.2, 3,121 LoD 1.3, 30 LoD 1.2 = 93,822 (66.28%); imported OSM area 68.13%. Largest recorded fallback category `neighbour` (24,546); 8,705 unavailable, 7,941 disagreement, 4,571 quality, 118 group. Missing/extra/unpaired reported 0 in that comparison; this is not proof of every surface or all seam types.
+- Building triangles 3,568,815 → 5,260,585 (+47.40%); total decoded expanded triangles 58,501,338 → 60,193,108 (+2.89%); building batches 557 → 557; mosaic compressed payload 177.75 → 210.39 MiB (+18.36%). The owner saw substantial fidelity improvement but noted warped edges/reconstruction artifacts. This did not constitute final benchmark or asset acceptance.
+
+### Next work on main
+
+1. Repeat the matched nine-shard comparison on the current accepted OSM baseline using fresh output directories. Reuse canonical index, release manifest and compatible screened geometry; no full-Twente rebake yet.
+2. Investigate actual reason distribution and high-impact neighbour rejections. Distinguish shared-wall/rounding and vertical separation from genuine new overlaps; do not lower geometric gates solely to obtain more imports.
+3. Evaluate safe whole-group substitution for complex groups including Enschede Centraal (`way/371743831`, 99.97% footprint agreement in TKT-054). The current provider **still rejects groups**; no station-specific exception. Preserve parts, canopies/passages, independent neighbours, identity and entrance semantics. Stop for unresolved overlap or omission.
+4. Review independent geometric regularization research before duplicating it; isolated before/after experiments, conservative straightening/planarity, protect genuine unusual architecture and preserve original fallback. Human owner judges visuals.
+5. Report baseline versus candidate coverage by count and area, reasons, triangle/storage/batch/processing cost, independent shard/codec/picking and performance evidence. Keep provider disabled by default and accepted assets untouched until separate owner authorization. No additional datasets, navigation or gameplay.
+
+The original December 17 continuation account below is retained as historical evidence, not the current workspace state. For new validation commands use `main`, not the original historical feature revision.
+
+## 1. Scope and revision
+
+Implementation branch feature/tkt055-3dbag-integration originated at main 8a6d4fd1157b05742e67f7453ffbae941658a6d7. The three inherited commits are 2a825278e9a38ee49e0856bb3923434199f117df (provider, bake, identity), be371278612cc52ada4c307eb6a89bec43da784b (precision and benchmarks), and 27bb7b37c3fc8352da8b7bc932674c9f15555683 (screening). Initial HEAD matched the handover. Continuation commit ef771977ba9de7263bc1d26720e1899efa214b01 corrects an isolated screening defect. The research branch research/tkt054-3dbag-feasibility at d42c3d5ab7826d94c4bbf7907848cd896ffb9ec9 was verified unchanged. [Research report](https://github.com/Video-S/OSM-Renderer/blob/d42c3d5ab7826d94c4bbf7907848cd896ffb9ec9/docs/reports/tkt054-3dbag-feasibility.md).
+
+Canonical OSM: overijssel-261114-8ae28196, SHA-256 8ae281964831675c89f45db6aaa3566168a224767d3313c7068ad255c5f221c0. At the original branch revision, the procedural baseline was 8a6d4fd plus TKT-055 changes, not the later accepted TKT-053 fix. The reconciled main baseline now requires a fresh matched comparison.
+
+## 2. Implemented architecture (source inspection, not end-to-end verification)
+
+| Stage | Implemented contract |
+| --- | --- |
+| [Download](../../scripts/3dbag/download.py) | Pinned v20250903 object-store release, FlatGeobuf tile index, bounds plus 250 m collar, tile SHA-256 verification before publication and cache reuse, replayable manifest including missing tiles. |
+| [Prepare](../../scripts/3dbag/prepare.py) | Validate tile hashes, RD New/NAP reference system, transform to E, height above local ground, -N; semantic face triangulation with holes and winding checks; SQLite status, compressed payload, quality/attempt diagnostics and global ambiguous OSM claims. |
+| [Screen](../../scripts/3dbag/screen.py) | Separate output; matching OSM source SHA; bounded outline overlap and newly introduced at-grade infrastructure centreline crossing vetoes; metadata includes input/script digests and policy. |
+| [Provider](../../src/server/tiles/BagProvider.ts) | Exact 16-digit ref:bag, one active component, no complex groups/open/elevated structures, no globally ambiguous claims. IoU >= 0.90, centroid offset <= 1 m, mesh envelope within original bounds +2 m, neighbour overlap veto. Failure leaves procedural OSM geometry. |
+| Geometry | LocalGeoJsonProvider resolves logical volumes before callback; TiledStudyPipeline disables pre-clipping; GeometryBuilder uses BuildingShell caps/walls and existing materials, clips before Float32 conversion, preserves OSM face/pick identity. |
+| Bake/serve | OfflineHengeloTileBaker writes per-shard building audit sidecar, OSMTILE1 pack identity; regional bake CLI --3dbag accepts screened SQLite; mosaic manifest carries provider attribution; HTTP handler checks shard provider identity; tile URL includes content hash. |
+| Runtime | Existing compressed transfer, worker decoding and scene reconstruction; no 3DBAG runtime service. No dynamic building LOD or tile format redesign. |
+
+The download manifest includes a fresh verifiedUTC timestamp on each execution, including replay. Since prepare embeds the manifest, a replay can reproduce source bytes and decisions without reproducing the SQLite file hash. Byte-identical reproducibility is not established; keep the existing raw/screened database for unchanged inputs. Preparation chooses 2.2, then 1.3, then 1.2 when reconstruction and quality gates allow; attempts are recorded. Provider rejection after compilation does not retry lower LoDs. The ground baseline is flattened and NAP absolute terrain is not represented. Complex groups (including the known station group), unresolved source records and unsupported geometry remain procedural. This ticket does not repair independent OSM group defects.
+
+Screen plan-v2 / provider 3dbag-v3 identity: the policy and full SHA-256 of screened SQLite plus context are bound into lodPolicyHash and mosaic metadata. Context must be >=128 m; each shard must lie inside the screened study bounds. Old plan-v1 is incompatible; create a new screened database from the raw prepared database. Do not re-download or prepare again solely for this policy change. An OSM-only bake omits --3dbag entirely.
+
+## 3. Demonstrated defect and correction
+
+Original screen.py only considered highway/barrier ways. A railway centreline could intersect the newly imported outline while not intersecting the original. A 10 x 10 m fixture with a 0.48 m footprint translation retains IoU ~0.908 and meets the footprint threshold; the track crosses the newly occupied strip after the 0.2 m inward tolerance. The original implementation incorrectly retained status 2.2. The added fixture failed against the original code (one failure), then passed after adding linear railway catalogue types to the existing at-grade screen. Existing crossings and explicit bridge controls remain accepted. Railway POIs and turntables are not linear track types. The provider now requires plan-v2 and its TS fixture tests reject the old policy. Python screening code and test blob hashes were verified against the committed versions.
+
+This is a centreline veto only; it does not prove complete road/rail width clearance, passage semantics, neighbour shell-volume separation or door attachment fidelity. Missing source members, complex relation controls, spatial collar and varying grade semantics remain empirical risks. Do not infer universal clearance from this fixture.
+
+## 4. Historical executed tests and environmental limitations (2026-12-17)
+
+The execution environment cannot resolve github.com from the container; git ls-remote returned exit 128. Repository reads/writes were available via the authenticated GitHub connector, not a runnable checkout. The canonical SQLite, downloaded CityJSON, prepared databases and production candidate assets are absent from this environment; none were substituted. No production benchmark reports were found on the implementation tree. The installed Python is 3.13.5 with pyproj 3.7.2, Shapely 2.1.2, Fiona 1.10.1 and NumPy 2.3.5; mapbox-earcut is absent. This is not the pinned Python environment. Node 22.16.0 and npm 10.9.2 are present but no dependency checkout is available.
+
+| Check | Actual continuation result |
+| --- | --- |
+| Original download.py, screen.py and test_screen.py | Reconstructed verbatim from GitHub and verified Git blob SHA-1 against 31c2c460691f7c96e219310ad2d66491b85df6df, 7f14d787d1a20df961204d43ba0ac741344c3569, 203829fde9ae494ea2933e100ee9b6ae278e4bb8 respectively. |
+| Original Python screening test | python -m unittest -v test_screen: 1 pass, exit 0. |
+| Extended railway regression on old screen | Same command: 1 failure, exit 1; newly crossing rail was not rejected. |
+| Extended regression on fixed screen | Same command: 1 pass, exit 0. Fixed source/test hashes 2494f63ea35a87ab75171009b8a0a43d32130303 / 431a0149bf3bae99d8fc0d2ea5929f75e67c4b3a. Eight synthetic outlines, 2 overlap vetoes, 1 new path veto, 1 new railway veto. |
+| Cache/checksum and screening tests | python -m unittest -v test_download test_screen: 3 pass, exit 0; cache reuse without network, corrupt cache refusal, failed new checksum does not publish. |
+| Python preparation tests | Not run: mapbox-earcut and pinned environment unavailable. |
+| BagProvider.test.ts and related TS tests | Not run: checkout/dependencies unavailable. |
+| npm test, npm run lint, npm run build, npm run docs:api | Not run. No current-branch result or distinction of historical failures can be claimed yet. |
+| Canonical data acquisition, preparation, screening, bake, actual WebGL/runtime | Not run. |
+
+## 5. Production measurement requirements (repeat on reconciled code)
+
+The 1,098-building TKT-054 research cohort recorded 95.08% exact matches, 91.35% valid 2.2, 81.51% imported count, 69.29% imported OSM area, +80.31% building triangles, +62.90% compressed building-only storage and 112 -> 112 draw calls. These are historical experimental observations, not production results.
+
+[compare-3dbag.ts](../../scripts/compare-3dbag.ts) checks matched config and OSM SHA, pack provider identity, decode, material groups, face ranges, reconstructed visible meshes, pick metadata, bounds, seam vertex pairs, missing/extra geometry, provider decision differences, absent imports and geometry/storage costs. Its coverage aggregates candidate audit records by logical source ID assigned to centroid-in-shard, and fallback reason; report counts and OSM-area fractions, explicitly qualify complex-group and boundary denominator limitations. Non-building triangle counts are not proof of byte-identical geometry. Compare reported missing/extra, unpaired seams, absent imports and decision differences individually; a successful process exit does not imply all diagnostic counts are zero. [bagPair.ts](../../benchmarks/bagPair.ts) verifies the served 144 tile hashes against the selected local packs, exercises actual production streaming at two poses and measures available WebGL frame diagnostics. It is not a per-building visual test.
+
+Record the following in a continuation commit after the actual run: exact code revision, OSM and provider identities, complete/missing manifest tiles, preparation and screening wall time/peak RSS where measured, raw/cache/SQLite bytes, LoD2.2/1.3/1.2 and fallback counts and area fractions, reason distribution (including largest exclusions), building and total vertices/triangles/materials/batches/storage, offline bake time and RSS, streaming/decode/reconstruct costs, runtime CPU/GPU timings and memory where measurable, seam and picking results. Do not claim VRAM from JS heap or attribute bytes. Owner visual QA remains mandatory; no LLM screenshot gate.
+
+## 6. Owner procedure — Windows PowerShell (commands inspected, not executed here)
+
+Keep both existing main and TKT-054 worktrees intact. Run from the main checkout root. Use Node 24 (as in the research run), Python 3.12 and curl.exe. Use a fresh detached verification worktree for an exact reproducible main revision; keep the existing main checkout and its accepted assets untouched. If an implementation worktree already exists and is clean, fetch and fast-forward that worktree instead. Reuse the canonical index in main; never copy or rebuild it just for this ticket. Keep caches/candidates private.
+
+### A. Worktree and dependency checks
+
+```powershell
+$ErrorActionPreference = 'Stop'
+function Check-Exit($step) { if ($LASTEXITCODE -ne 0) { throw "$step failed (exit $LASTEXITCODE)" } }
+$repo = (git rev-parse --show-toplevel).Trim()
+Check-Exit 'Locate repository'
+$idx = Join-Path $repo 'data/osm/overijssel-261114-8ae28196.sqlite'
+$regional = Join-Path $repo 'data/osm/regional-vector-map/twente-full-v15-tkt050.rvmap.sqlite'
+if (!(Test-Path $idx)) { throw "Locate your existing canonical index: $idx" }
+git fetch origin main
+Check-Exit 'Fetch'
+$rev = (git rev-parse FETCH_HEAD).Trim()
+Check-Exit 'Resolve revision'
+$wt = Join-Path (Split-Path $repo -Parent) 'OSM-Renderer-tkt055-validation'
+if (Test-Path $wt) { throw 'Choose a new worktree directory or update the existing clean one' }
+git worktree add --detach $wt $rev
+Check-Exit 'Worktree'
+Set-Location $wt
+git rev-parse HEAD
+node --version
+py -3.12 --version
+npm ci
+Check-Exit 'npm ci'
+$lab = Join-Path $env:TEMP ('tkt055-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+New-Item -ItemType Directory $lab | Out-Null
+py -3.12 -m venv "$lab/venv"
+Check-Exit 'venv'
+$py = "$lab/venv/Scripts/python.exe"
+& $py -m pip install -r scripts/3dbag/requirements.txt
+Check-Exit 'Python dependencies'
+& $py -m unittest discover -s scripts/3dbag -p 'test_*.py' -v
+Check-Exit 'Python fixtures'
+node --import tsx --test --test-concurrency=1 src/world/BagProvider.test.ts src/world/BuildingVolumes.test.ts src/world/BuildingBatching.test.ts src/world/BuildingReview.test.ts src/world/TilingM1bBakeAndVerify.test.ts src/world/TilingM1bCodecAndRegistry.test.ts src/world/TilingRegionalSeams.test.ts src/world/TilingM2aStreaming.test.ts
+Check-Exit 'Focused TS suites (investigate before expensive bake)'
+npm test 2>&1 | Tee-Object "$lab/npm-test.txt"
+$fullTestExit = $LASTEXITCODE
+Write-Host "Full suite exit: $fullTestExit (investigate failures; do not assume historical)"
+npm run lint
+Check-Exit 'lint'
+npm run build
+Check-Exit 'build'
+npm run docs:api
+Check-Exit 'API docs'
+```
+
+If full suite fails, preserve the log and compare failures to the same branch base rather than assuming old status reports apply. Stop for unexplained regressions before baking. Generated docs may modify the detached worktree; don't commit unrelated changes.
+
+### B. Bounded acquisition, preparation and screening
+
+The cache path below can be replaced with an existing v20250903 **bulk CityJSON** cache; the TKT-054 live API response cache is not equivalent. The default 12x12 aligned study bounds are 347136,5783552,359424,5795840 in EPSG:25832. The dry run must confirm them. Use a complete cache (not --cached-subset) for acceptance. The manifest records hashes and can be replayed via --replay with the same bounds; copy it to a separate file before replaying.
+
+```powershell
+$plan = @('--preset=twente-pilot','--cols=12','--rows=12','--center-lon=6.845','--center-lat=52.24',"--index-path=$idx")
+$base = Join-Path $lab 'osm-only'
+$bag = Join-Path $lab 'bag-enabled'
+node --import tsx scripts/bake-regional-pilot.ts @plan "--out-dir=$base" "--report-out=$lab/plan.json" --dry-run
+Check-Exit 'Dry run'
+$p = Get-Content "$lab/plan.json" -Raw | ConvertFrom-Json
+$b = $p.grid.utmBounds
+if ($p.grid.totalTiles -ne 144 -or $p.grid.totalShards -ne 9 -or $b.minEasting -ne 347136 -or $b.minNorthing -ne 5783552 -or $b.maxEasting -ne 359424 -or $b.maxNorthing -ne 5795840) { throw 'Unexpected study extent; do not download/bake until resolved' }
+$cache = Join-Path $repo 'data/osm/3dbag-v20250903-tkt055-cache'
+& $py scripts/3dbag/download.py $cache --bounds 347136 5783552 359424 5795840
+Check-Exit 'Download and SHA verification'
+Copy-Item "$cache/manifest.json" "$lab/source-manifest.json"
+$m = Get-Content "$lab/source-manifest.json" -Raw | ConvertFrom-Json
+if ($m.missing.Count -ne 0) { throw 'Incomplete source cache' }
+$raw = Join-Path $lab 'prepared.sqlite'
+$screened = Join-Path $lab 'screened-plan-v2.sqlite'
+& $py scripts/3dbag/prepare.py $cache $idx $raw --workers 3 2>&1 | Tee-Object "$lab/prepare.txt"
+Check-Exit 'Prepare'
+& $py scripts/3dbag/screen.py $raw $idx $screened 2>&1 | Tee-Object "$lab/screen.txt"
+Check-Exit 'Screen'
+Get-Item $raw,$screened | Select-Object Name,Length
+Get-FileHash $screened -Algorithm SHA256
+```
+
+To verify an existing complete source manifest without redownloading valid cached tiles, optionally run:
+
+```powershell
+& $py scripts/3dbag/download.py $cache --bounds 347136 5783552 359424 5795840 --replay "$lab/source-manifest.json"
+Check-Exit 'Replay manifest and cached tile hashes'
+```
+
+This updates the cache manifest timestamp; retain the archived original and reuse the already prepared index if unchanged. Do not expect identical prepared SQLite SHA solely from a replay.
+
+If a verified unscreened raw index for the same release, bounds and canonical OSM snapshot is already available, set $raw to that file and skip preparation. Screen into a fresh output. Never pass an already screened database to screen.py. On Windows choose fewer workers if memory requires it; record the choice. Retain logs and manifest; preparation and screening currently print elapsed seconds, but peak RSS must be collected separately if needed.
+
+### C. Matched bakes and comparison
+
+Use same revision/config and fresh paths. A partial failed bake may be resumed only with unchanged source, provider and code, and matching sidecars. Do not force reuse or overwrite accepted assets. If an isolated issue is found use the existing --shards flag in a separate diagnostic directory before repeating a complete bake.
+
+```powershell
+if ((Test-Path $base) -or (Test-Path $bag)) { throw 'Choose fresh candidate directories' }
+node --import tsx scripts/bake-regional-pilot.ts @plan "--out-dir=$base" 2>&1 | Tee-Object "$lab/osm-bake.txt"
+Check-Exit 'OSM-only bake'
+node --import tsx scripts/bake-regional-pilot.ts @plan "--out-dir=$bag" "--3dbag=$screened" 2>&1 | Tee-Object "$lab/bag-bake.txt"
+Check-Exit '3DBAG bake'
+node --import tsx scripts/verify-regional-mosaic.ts "--index=$base/mosaic.json"
+Check-Exit 'OSM pack verification'
+node --import tsx scripts/verify-regional-mosaic.ts "--index=$bag/mosaic.json"
+Check-Exit '3DBAG pack verification'
+node --import tsx scripts/compare-3dbag.ts $base $bag "$lab/comparison.json"
+Check-Exit 'Matched comparison'
+$c = Get-Content "$lab/comparison.json" -Raw | ConvertFrom-Json
+$c.coverage | ConvertTo-Json -Depth 6
+$c | Select-Object logical,decisionDifferences,minOutsideDistance,absentImports,missing,extra | ConvertTo-Json -Depth 6
+$c.enabled | ConvertTo-Json -Depth 8
+Write-Host "Artifacts: $lab"
+```
+
+Inspect the comparison's missing/extra IDs, absent imports, enabled.unpaired and enabled.discrepantCrossings, decisionDifferences, nonBuildingChangedTiles and the largest rejection samples. Explain all discrepancies; do not accept solely on a successful command. Calculate per-LoD and fallback count and area shares from coverage entries, and inspect raw sidecar attempts for invalid/quality/ambiguous reasons. Compare against identical procedural baseline, not a prior accepted pack. Preserve evidence and report exact errors before doing another full bake.
+
+### D. Owner visual and optional hardware comparison
+
+From the same verification worktree, use the same existing Regional 2D pack if present. In the first PowerShell terminal set the following, start the server, and open http://localhost:3055/?view=local-standalone. Inspect familiar streets, large industrial roofs, party walls, courtyards, station surroundings, shifted building/road/rail boundaries and doors. Check selected building identity and appearance in both modes. Keep identical camera and theme when comparing. No LLM screenshot interpretation.
+
+```powershell
+$env:PORT = '3055'
+if (Test-Path $regional) { $env:OVERIJSSEL_REGIONAL_VECTOR_MAP_PATH = $regional }
+$env:OVERIJSSEL_REGIONAL_MOSAIC_PATH = Join-Path $base 'mosaic.json'
+npm run dev
+# Stop with Ctrl+C before starting the candidate.
+$env:OVERIJSSEL_REGIONAL_MOSAIC_PATH = Join-Path $bag 'mosaic.json'
+npm run dev
+```
+
+Optional benchmark: while each respective server is running, use a second terminal at the verification worktree root. Set $lab to the exact artifact directory printed above. Install Chromium once if not already available using npx playwright install chromium. Do not pass --software for a target-hardware claim.
+
+```powershell
+$lab = 'REPLACE_WITH_PRINTED_ARTIFACT_DIRECTORY'
+$base = Join-Path $lab 'osm-only'
+$bag = Join-Path $lab 'bag-enabled'
+# While OSM-only is served:
+node --import tsx benchmarks/bagPair.ts http://localhost:3055 $base "$lab/osm-runtime.json"
+# After switching the server to 3DBAG:
+node --import tsx benchmarks/bagPair.ts http://localhost:3055 $bag "$lab/bag-runtime.json"
+```
+
+The benchmark uses two fixed zooms, fresh browser contexts and verifies every served tile hash. Record GPU renderer, comparable frame/CPU/GPU medians, draw counts, memory diagnostics and load time. Software-only runs (explicit --software) are smoke tests, not target-hardware performance evidence. Save comparison.json, both logs, source manifest and any runtime JSON; no need to upload private raw inputs or full baked assets.
+
+## 7. Licensing
+
+[© 3DBAG by tudelft3d and 3DGI](https://docs.3dbag.nl/en/copyright/) — [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Record reprojecting, ground rebasing, triangulation, material mapping and clipping; retain attribution and licence links. Commercial reuse is permitted with the licence conditions. [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) via Geofabrik — [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Follow [OSMF attribution guidance](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines). A rendered Produced Work and reusable keyed combined database/mesh pack may have different obligations. Separate files alone do not settle whether a derivative database exists. Before public distribution review ODbL share-alike and machine-readable offer requirements, attribution, change disclosure and restrictive packaging/DRM with both licences. **No combined-asset public distribution clearance.**
+
+## 8. Continuation checklist
+
+- [x] Inspect inherited branch head, three commits, research revision, implementation files and relevant project policy.
+- [x] Reproduce and correct new rail-crossing screen defect; update screening policy and provider compatibility contract.
+- [x] Run isolated exact-source screening and download cache fixtures; preserve code and test evidence.
+- [x] Add ticket, ADR and reproducible owner procedure; preserve research and main.
+- [x] Run pinned Python preparation/screening/download suite and TS focused/full/lint/build checks on reconciled code; 19 baseline-identical full-suite failures and environment limitations documented.
+- [ ] Verify actual bounded source acquisition, cache replay, preparation, global ID claims, source checks, lower LoD and veto distribution.
+- [ ] Verify matched production bakes and comparison (including seam decisions, drawable/picking evidence, unrelated categories).
+- [ ] Verify HTTP, worker, scene attachment and actual rendered output; record software/hardware distinction.
+- [ ] Review large rejected geometry based on evidence; no open-ended conflation work.
+- [x] Reconcile code with separately accepted TKT-053 changes by explicit owner authorization. Updated canonical comparison remains open.
+- [ ] Owner visual and target-hardware acceptance or explicit waiver; document remaining restrictions.
+- [x] Owner authorized code merge into main; do not close TKT-055 or replace accepted assets without updated validation and owner acceptance.
+
+No full Overijssel bake, dynamic LOD, terrain, external integrations, simulation, navigation or speculative optimization authorized.

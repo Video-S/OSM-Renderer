@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { BagProvider } from '../src/server/tiles/BagProvider';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -34,6 +35,7 @@ import {
 } from '../src/world/tiling/TiledStudyPipeline';
 
 export interface RegionalPilotBakeCliOptions {
+  bagPath?: string;
   config: RegionalMosaicConfig;
   outDir: string;
   indexPath: string;
@@ -94,6 +96,7 @@ export function parseRegionalPilotBakeArgs(
   let reportOut: string | undefined;
   let markdownOut: string | undefined;
   let maxShards: number | undefined;
+  let bagPath: string | undefined;
   let shardIds: string[] | undefined;
 
   for (const arg of argv) {
@@ -108,6 +111,9 @@ export function parseRegionalPilotBakeArgs(
     const raw = arg.slice(pivot + 1);
     switch (key) {
       case 'preset': break; // already applied
+      case '3dbag':
+        if (!raw.trim()) throw Error('Expected --3dbag=path');
+        bagPath = path.resolve(raw); break;
       case 'out-dir': outDir = path.resolve(raw); break;
       case 'index-path': indexPath = path.resolve(raw); break;
       case 'cols': config.cols = getNumber(raw, key); break;
@@ -136,6 +142,7 @@ export function parseRegionalPilotBakeArgs(
 
   return {
     config,
+    ...(bagPath ? {bagPath} : {}),
     outDir,
     indexPath,
     force,
@@ -183,7 +190,8 @@ export function inspectExistingRegionalShard(
   filepath: string,
   shard: RegionalMosaicShard,
   sourceSha256: string,
-  expectedSnapshotId: string = CANONICAL_HENGELO_SNAPSHOT_ID
+  expectedSnapshotId: string = CANONICAL_HENGELO_SNAPSHOT_ID,
+  providerIdentity?: string
 ): ExistingShardValidationResult {
   if (!fs.existsSync(filepath)) return { status: 'missing' };
 
@@ -215,6 +223,9 @@ export function inspectExistingRegionalShard(
 
   try {
     const meta = pack.getMetadata();
+    if (meta.lodPolicyHash.split(':')[1] !== providerIdentity) {
+      return { status: 'incompatible_grid_or_source', reason: 'Building provider or configuration changed' };
+    }
     if (
       meta.gridCols !== shard.grid.cols ||
       meta.gridRows !== shard.grid.rows ||
@@ -359,6 +370,9 @@ export async function bakeRegionalPilot(
     toBake = toBake.slice(0, Math.max(0, Math.floor(options.maxShards)));
   }
 
+  const bag = options.bagPath
+    ? new BagProvider(options.bagPath, OVERIJSSEL_PBF_EXPECTED_SHA256, options.config.contextMarginMeters)
+    : undefined;
   const tRunStart = performance.now();
   let peakMemory = captureProcessMemorySnapshot();
   let sharedStore: OverijsselOsmStore | null = null;
@@ -381,7 +395,9 @@ export async function bakeRegionalPilot(
         const validation = inspectExistingRegionalShard(
           outfile,
           shard,
-          OVERIJSSEL_PBF_EXPECTED_SHA256
+          OVERIJSSEL_PBF_EXPECTED_SHA256,
+          CANONICAL_HENGELO_SNAPSHOT_ID,
+          bag?.identity
         );
         if (validation.status === 'valid') {
           reused++;
@@ -420,6 +436,7 @@ export async function bakeRegionalPilot(
         `[regional] ${step}/${toBake.length} (plan ${allShards.length}) baking ${shard.id} (${shard.grid.cols}×${shard.grid.rows} tiles)`
       );
       const { report } = bakeHengeloTilesFromStore({
+        bag,
         store: sharedStore,
         indexPath: options.indexPath,
         expectedSha256: OVERIJSSEL_PBF_EXPECTED_SHA256,
@@ -450,6 +467,7 @@ export async function bakeRegionalPilot(
       );
     }
   } finally {
+    bag?.close();
     sharedStore?.close();
     sharedStore = null;
   }
@@ -467,6 +485,7 @@ export async function bakeRegionalPilot(
 
   const index: RegionalMosaicIndex = {
     schemaVersion: 1,
+    ...(bag ? {buildingProvider: bag.provenance} : {}),
     config: plan.config,
     snapshotId: CANONICAL_HENGELO_SNAPSHOT_ID,
     sourceSha256: OVERIJSSEL_PBF_EXPECTED_SHA256,

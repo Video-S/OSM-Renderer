@@ -159,6 +159,9 @@ function loadSingleResolutionMosaic(
       allowCustomSnapshot,
     });
     try {
+      if (store.getMetadata().lodPolicyHash.split(':')[1] !== index.buildingProvider?.identity) {
+        throw Error('Regional building provider does not match shard ' + entry.id);
+      }
       totalDbSizeBytes += store.getFileSizeBytes();
       return {
         id: entry.id,

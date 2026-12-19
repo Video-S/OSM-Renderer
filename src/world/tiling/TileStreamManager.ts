@@ -8618,18 +8618,7 @@ export class TileStreamManager {
     const baseUrl = this.routeUsesResolutionPrefix
       ? `${this.apiBaseUrl}/r/${tileSizeMeters}/${lod}/${tx}/${ty}`
       : `${this.apiBaseUrl}/${lod}/${tx}/${ty}`;
-    const params: string[] = [];
-    if (useCompressed) {
-      params.push('compressed=1');
-    }
-    const versionTag =
-      typeof contentHash === 'string' && contentHash.length > 0
-        ? contentHash.slice(0, 16)
-        : '';
-    if (versionTag) {
-      params.push(`v=${encodeURIComponent(versionTag)}`);
-    }
-    return params.length > 0 ? `${baseUrl}?${params.join('&')}` : baseUrl;
+    return tileContentUrl(baseUrl, contentHash, useCompressed);
   }
 
   private startTileFetchAndDecode(record: ManagedTileRecord): void {
@@ -9354,4 +9343,15 @@ export class TileStreamManager {
       this.onDiagnosticsChange(this.getDiagnostics());
     }
   }
+}
+
+// Keep the TKT-053 version parameter and warm-cache identity, and send the full
+// SHA-256 to the server so a stale manifest is rejected rather than mislabeled.
+export function tileContentUrl(base: string, hash: string, compressed: boolean): string {
+  const params = compressed ? ['compressed=1'] : [];
+  if (typeof hash === 'string' && hash.length > 0) {
+    params.push(`v=${encodeURIComponent(hash.slice(0, 16))}`);
+    if (/^[0-9a-f]{64}$/i.test(hash)) params.push(`content=${hash}`);
+  }
+  return params.length ? `${base}?${params.join('&')}` : base;
 }

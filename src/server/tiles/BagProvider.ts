@@ -37,9 +37,19 @@ const CONGRUENCE_MAX_CENTROID_M = 0.35;
 const CONGRUENCE_MAX_HAUSDORFF_M = 0.35;
 const CONGRUENCE_MIN_AREA_RATIO = 0.80;
 
-// Diagnostic classification bounds for remaining disagreement rejections.
+// Diagnostic classification bounds for remaining disagreement rejections (conservative mode).
 const MODERATE_SHIFT_MAX_HAUSDORFF_M = 0.75;
 const MODERATE_SHIFT_MAX_CENTROID_M = 0.75;
+
+// Experimental 3DBAG-priority minimum spatial correspondence guards (replaces high-IoU rejection
+// with physically defensible correspondence invariants rather than an arbitrary lower IoU cutoff):
+// 1. At least 50% of the smaller footprint must physically overlap the larger footprint.
+// 2. Neither footprint may be less than 50% of the area of the other (blocks split/merge/wrong-ID scale collapse).
+// 3. Centroid displacement must stay within max(2.0 m, 15% of sqrt(minArea)) alongside the preserved ±2.0 m envelope.
+const PRIORITY_MIN_OVERLAP_RATIO_MIN = 0.50;
+const PRIORITY_MIN_AREA_RATIO = 0.50;
+const PRIORITY_MAX_CENTROID_BASE_M = 2.0;
+const PRIORITY_MAX_CENTROID_SCALE_FRACTION = 0.15;
 
 // Whole-group substitution and quality-fallback height safety thresholds.
 const GROUP_MEMBER_MIN_CONTAINMENT = 0.95;
@@ -50,7 +60,17 @@ const QUALITY_FALLBACK_MAX_HEIGHT_RATIO = 1.75;
 const VERTICAL_EPS = 1e-3;
 const CELL_SIZE = 40;
 
+export type BagSelectionPolicy = 'conservative' | 'priority';
+
 export interface BagProviderOptions {
+  /**
+   * Building geometry selection policy:
+   * - `'conservative'` (default): high-IoU / boundary-congruence footprint agreement (`3dbag-v6`).
+   * - `'priority'`: experimental 3DBAG-priority geometry selection (`3dbag-v6-priority`), accepting
+   *   unambiguous valid 3DBAG geometry under defensible minimum spatial correspondence while
+   *   preserving quality, 2 m envelope, group, infrastructure, and neighbour protections.
+   */
+  selectionPolicy?: BagSelectionPolicy;
   /** Opt-in conservative geometric regularization for isolated before/after evaluation. Default: false. */
   regularize?: boolean;
 }
@@ -70,6 +90,10 @@ export interface BagAuditMetrics {
   centroidOffsetM?: number;
   hausdorffM?: number;
   areaRatio?: number;
+  overlapRatioMin?: number;
+  bagAreaM2?: number;
+  newlyOccupiedAreaM2?: number;
+  unoccupiedOsmAreaM2?: number;
   candidateRef?: string;
 }
 
@@ -412,7 +436,13 @@ function computeSliverMetrics(deltaPolys: Polygon[], cand: Polygon, other: Polyg
   return { totalArea, maxThickness, maxDepth };
 }
 
-export function selectShell(row: Row, footprint: Polygon, E: number, N: number) {
+export function selectShell(
+  row: Row,
+  footprint: Polygon,
+  E: number,
+  N: number,
+  selectionPolicy: BagSelectionPolicy = 'conservative',
+) {
   const groundNAP = row.quality.b3_h_maaiveld;
   if (
     !row.mesh ||
@@ -428,10 +458,16 @@ export function selectShell(row: Row, footprint: Polygon, E: number, N: number) 
   const union = a.area + b.area - intersection;
   const iou = union > 0 ? intersection / union : 0;
   const centroidOffsetM = Math.hypot(a.x - b.x, a.z - b.z);
+  const minArea = Math.min(a.area, b.area);
   const maxArea = Math.max(a.area, b.area);
-  const areaRatio = maxArea > 0 ? Math.min(a.area, b.area) / maxArea : 0;
+  const areaRatio = maxArea > 0 ? minArea / maxArea : 0;
+  const overlapRatioMin = minArea > 0 ? intersection / minArea : 0;
+  const bagAreaM2 = Number(b.area.toFixed(3));
+  const newlyOccupiedAreaM2 = Number(Math.max(0, b.area - intersection).toFixed(3));
+  const unoccupiedOsmAreaM2 = Number(Math.max(0, a.area - intersection).toFixed(3));
 
   let boundaryCongruence = false;
+  let priorityAccepted = false;
   let hausdorffM: number | undefined;
 
   if (!(iou >= 0.9 && centroidOffsetM <= 1)) {
@@ -445,6 +481,31 @@ export function selectShell(row: Row, footprint: Polygon, E: number, N: number) 
       areaRatio >= CONGRUENCE_MIN_AREA_RATIO
     ) {
       boundaryCongruence = true;
+    } else if (selectionPolicy === 'priority') {
+      const maxCentroidM = Math.max(
+        PRIORITY_MAX_CENTROID_BASE_M,
+        PRIORITY_MAX_CENTROID_SCALE_FRACTION * Math.sqrt(Math.max(0, minArea)),
+      );
+      const priorityMetrics: BagAuditMetrics = {
+        iou,
+        centroidOffsetM,
+        hausdorffM,
+        areaRatio,
+        overlapRatioMin,
+        bagAreaM2,
+        newlyOccupiedAreaM2,
+        unoccupiedOsmAreaM2,
+      };
+      if (!(overlapRatioMin >= PRIORITY_MIN_OVERLAP_RATIO_MIN)) {
+        throw new ShellSelectionError('disagreement', priorityMetrics, 'implausible-overlap');
+      }
+      if (!(areaRatio >= PRIORITY_MIN_AREA_RATIO)) {
+        throw new ShellSelectionError('disagreement', priorityMetrics, 'implausible-scale');
+      }
+      if (!(centroidOffsetM <= maxCentroidM)) {
+        throw new ShellSelectionError('disagreement', priorityMetrics, 'implausible-centroid');
+      }
+      priorityAccepted = true;
     } else {
       // Purely geometric disagreement taxonomy (avoids speculating whether divergence stems from
       // a historical extension/remodel, footprint representation difference, or digitization offset).
@@ -461,11 +522,30 @@ export function selectShell(row: Row, footprint: Polygon, E: number, N: number) 
               : 'severe-mismatch';
       throw new ShellSelectionError(
         'disagreement',
-        { iou, centroidOffsetM, hausdorffM, areaRatio },
+        {
+          iou,
+          centroidOffsetM,
+          hausdorffM,
+          areaRatio,
+          overlapRatioMin,
+          bagAreaM2,
+          newlyOccupiedAreaM2,
+          unoccupiedOsmAreaM2,
+        },
         detail,
       );
     }
   }
+  const metricsPayload: BagAuditMetrics = {
+    iou,
+    centroidOffsetM,
+    ...(hausdorffM !== undefined ? { hausdorffM } : {}),
+    areaRatio,
+    overlapRatioMin,
+    bagAreaM2,
+    newlyOccupiedAreaM2,
+    unoccupiedOsmAreaM2,
+  };
   // Keep the entire replacement inside the OSM query collar, including roof overhangs.
   const xs = footprint[0].map((p) => p[0]),
     zs = footprint[0].map((p) => p[1]);
@@ -473,6 +553,10 @@ export function selectShell(row: Row, footprint: Polygon, E: number, N: number) 
     x1 = Math.max(...xs) + 2,
     z0 = Math.min(...zs) - 2,
     z1 = Math.max(...zs) + 2;
+  let sMinX = Infinity,
+    sMaxX = -Infinity,
+    sMinZ = Infinity,
+    sMaxZ = -Infinity;
   function local(pos: number[]) {
     if (!pos.length || pos.length % 9) throw new ShellSelectionError('invalid-faces');
     const p = pos.map((n, i) => n + (i % 3 === 0 ? -E : i % 3 === 2 ? N : 0));
@@ -481,19 +565,40 @@ export function selectShell(row: Row, footprint: Polygon, E: number, N: number) 
         y = p[i + 1],
         z = p[i + 2];
       if (!(x >= x0 && x <= x1 && z >= z0 && z <= z1 && y >= -0.05 && y <= row.height))
-        throw new ShellSelectionError('outside-envelope');
+        throw new ShellSelectionError('outside-envelope', metricsPayload);
+      if (x < sMinX) sMinX = x;
+      if (x > sMaxX) sMaxX = x;
+      if (z < sMinZ) sMinZ = z;
+      if (z > sMaxZ) sMaxZ = z;
     }
     return p;
   }
+  const roof = local(row.mesh.RoofSurface);
+  const wall = local(row.mesh.WallSurface);
+  const ground = local(row.mesh.GroundSurface);
   const shell: BuildingShell = {
     lod: row.lod,
     height: row.height,
     groundNAP,
-    roof: local(row.mesh.RoofSurface),
-    wall: local(row.mesh.WallSurface),
-    ground: local(row.mesh.GroundSurface),
+    roof,
+    wall,
+    ground,
+    boundsXZ: { minX: sMinX, maxX: sMaxX, minZ: sMinZ, maxZ: sMaxZ },
   };
-  return { shell, outline, iou, centroidOffsetM, hausdorffM, areaRatio, boundaryCongruence };
+  return {
+    shell,
+    outline,
+    iou,
+    centroidOffsetM,
+    hausdorffM,
+    areaRatio,
+    overlapRatioMin,
+    bagAreaM2,
+    newlyOccupiedAreaM2,
+    unoccupiedOsmAreaM2,
+    boundaryCongruence,
+    priorityAccepted,
+  };
 }
 
 function cellKeysForBox(box: Box2D, pad = 3): string[] {
@@ -684,6 +789,7 @@ export class BagProvider {
   private db: DatabaseSync;
   private readonly context: number;
   private readonly hasExtentColumns: boolean;
+  readonly selectionPolicy: BagSelectionPolicy;
   readonly regularize: boolean;
   readonly identity: string;
   readonly provenance;
@@ -691,6 +797,7 @@ export class BagProvider {
   constructor(file: string, osmSha: string, context: number, options?: BagProviderOptions) {
     this.db = new DatabaseSync(file, { readOnly: true });
     this.context = context;
+    this.selectionPolicy = options?.selectionPolicy ?? 'conservative';
     this.regularize = Boolean(options?.regularize);
     try {
       const info = JSON.parse(String(this.db.prepare('select info from metadata').get()?.info));
@@ -712,11 +819,14 @@ export class BagProvider {
       );
       this.hasExtentColumns =
         cols.has('x') && cols.has('Xmax') && cols.has('z') && cols.has('Zmax');
-      const policy = this.regularize ? `${POLICY_BASE}-reg` : POLICY_BASE;
+      const basePolicy =
+        this.selectionPolicy === 'priority' ? `${POLICY_BASE}-priority` : POLICY_BASE;
+      const policy = this.regularize ? `${basePolicy}-reg` : basePolicy;
       this.identity = policy + '-' + sha(file) + '-' + context;
       this.provenance = {
         identity: this.identity,
         info,
+        selectionPolicy: this.selectionPolicy,
         regularize: this.regularize,
         credit:
           '© 3DBAG by tudelft3d and 3DGI https://docs.3dbag.nl/en/copyright/ CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ Reprojected, rebased, triangulated and clipped.',
@@ -992,18 +1102,21 @@ export class BagProvider {
       maxZ: Math.min(grid.studyLocalBounds.maxZ + expandMargin, screenedLocalBounds.maxZ),
     };
 
+    // Two adjacent candidates can each extend up to ±2.0 m beyond their OSM footprints, so
+    // connected-component BFS expands across a 4.5 m OSM gap to guarantee identical cross-shard
+    // candidate sets and fixed-point decisions.
     const evaluatedHosts = new Set<B>(studySeeds);
     const bfsQueue: B[] = [...studySeeds];
     while (bfsQueue.length > 0) {
       const cur = bfsQueue.pop()!;
       const curBox = hostBoxMap.get(cur);
       if (!curBox) continue;
-      for (const k of cellKeysForBox(curBox, 3)) {
+      for (const k of cellKeysForBox(curBox, 5)) {
         const list = resolvedBins.get(k);
         if (!list) continue;
         for (const rv of list) {
           const rm = resolvedMeta.get(rv);
-          if (!rm || !boxesOverlap2D(curBox, rm.box, 2.5)) continue;
+          if (!rm || !boxesOverlap2D(curBox, rm.box, 4.5)) continue;
           const nbHost = hostOfResolvedVolume(rv);
           if (!nbHost || nbHost.parentId || evaluatedHosts.has(nbHost)) continue;
           const nbBox = hostBoxMap.get(nbHost);
@@ -1146,15 +1259,22 @@ export class BagProvider {
                   detail = classifyQualityDetail(row.quality, row.qualityDetail);
                 }
               } else {
-                const selected = selectShell(row, b.footprint, E, N);
+                const selected = selectShell(row, b.footprint, E, N, this.selectionPolicy);
                 metrics = {
                   iou: selected.iou,
                   centroidOffsetM: selected.centroidOffsetM,
                   ...(selected.hausdorffM !== undefined ? { hausdorffM: selected.hausdorffM } : {}),
                   areaRatio: selected.areaRatio,
+                  overlapRatioMin: selected.overlapRatioMin,
+                  bagAreaM2: selected.bagAreaM2,
+                  newlyOccupiedAreaM2: selected.newlyOccupiedAreaM2,
+                  unoccupiedOsmAreaM2: selected.unoccupiedOsmAreaM2,
                 };
                 if (selected.boundaryCongruence) {
                   initialWaivers.push('boundary-congruence');
+                }
+                if (selected.priorityAccepted) {
+                  initialWaivers.push('3dbag-priority');
                 }
                 if (row.qualityFallback) {
                   const isLowerQualityFallback =

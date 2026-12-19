@@ -12,6 +12,8 @@ export interface BuildingShell {
   replacedPartIds?: string[];
   /** True when conservative geometric regularization adjusted this shell. */
   regularized?: boolean;
+  /** Exact XZ bounding box of the imported shell vertices in shard-local coordinates. */
+  boundsXZ?: { minX: number; maxX: number; minZ: number; maxZ: number };
 }
 
 export function buildImportedShell(s: BuildingShell) {

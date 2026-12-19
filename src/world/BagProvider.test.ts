@@ -1381,5 +1381,429 @@ test('3dbag-v6: policy identity versioning and high-IoU large-footprint centroid
   disposeIngestedStudyRegionPlans(ing);
 });
 
+import { execFileSync } from 'node:child_process';
+import { sliceStudyInputsForTile } from './tiling/TiledStudyPipeline';
+import { createRegionalMosaicPlan } from './tiling/RegionalMosaicPlan';
+
+test('--3dbag-priority: CLI opt-in, distinct policy/cache identity, and conservative v6 preservation', (t) => {
+  assert.throws(() => parseRegionalPilotBakeArgs(['--3dbag-priority']), /requires --3dbag/);
+  const parsedDefault = parseRegionalPilotBakeArgs(['--3dbag=screened.sqlite']);
+  assert.equal(Boolean(parsedDefault.bagPriority), false);
+  const parsedPriority = parseRegionalPilotBakeArgs(['--3dbag=screened.sqlite', '--3dbag-priority']);
+  assert.equal(parsedPriority.bagPriority, true);
+  assert.ok(parsedPriority.bagPath?.endsWith('screened.sqlite'));
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-priority-id-'));
+  const pConservative = makeMultiBagDb(
+    dir,
+    [{ ref, row: makeBoxRow(rectRing(0, 0, 10, 10), 10) }],
+    { name: 'same.sqlite' },
+  );
+  const pPriority = new BagProvider(path.join(dir, 'same.sqlite'), sha, 1024, {
+    selectionPolicy: 'priority',
+  });
+  const pPriorityReg = new BagProvider(path.join(dir, 'same.sqlite'), sha, 1024, {
+    selectionPolicy: 'priority',
+    regularize: true,
+  });
+  t.after(() => {
+    pConservative.close();
+    pPriority.close();
+    pPriorityReg.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  assert.equal(pConservative.selectionPolicy, 'conservative');
+  assert.equal(pPriority.selectionPolicy, 'priority');
+  assert.ok(
+    pConservative.identity.startsWith('3dbag-v6-') &&
+      !pConservative.identity.startsWith('3dbag-v6-priority-'),
+  );
+  assert.ok(pPriority.identity.startsWith('3dbag-v6-priority-'));
+  assert.ok(pPriorityReg.identity.startsWith('3dbag-v6-priority-reg-'));
+  assert.notEqual(pConservative.identity, pPriority.identity);
+  assert.notEqual(pPriority.identity, pPriorityReg.identity);
+  assert.equal((pPriority.provenance as any).selectionPolicy, 'priority');
+  assert.equal((pConservative.provenance as any).selectionPolicy, 'conservative');
+});
+
+test('--3dbag-priority: accepts harmless footprint discrepancies without distorting mesh vertices while rejecting implausible and conflicting matches', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-priority-rules-'));
+  const file = path.join(dir, 'rules.sqlite');
+  const db = new DatabaseSync(file);
+  db.exec(
+    'create table metadata(info text); create table buildings(id text primary key,status text,payload blob); create table ambiguous(id text primary key)',
+  );
+  db.prepare('insert into metadata values(?)').run(
+    JSON.stringify({
+      format: 1,
+      preparePolicy: 'prepare-v3',
+      osm: sha,
+      screen: { policy: 'plan-v2' },
+      manifest: { release: 'fixture', bounds: [E - 8192, N - 8192, E + 8192, N + 8192] },
+    }),
+  );
+  const ins = db.prepare('insert into buildings values(?,?,?)');
+  const put = (id: string, status: string, row: any) =>
+    ins.run(id, status, deflateSync(JSON.stringify(row)));
+
+  // --- A. Harmless footprint discrepancies (rejected in conservative v6, ACCEPTED in priority) ---
+  // 1. Rear extension (+1.5 m within ±2.0 m envelope): 10x6 OSM vs 10x7.5 3DBAG (+15 m² newly occupied)
+  const rExt = '0153100000900001';
+  const extOsm = rectRing(0, 0, 10, 6);
+  const extBag = rectRing(0, 0, 10, 7.5);
+  put(rExt, '2.2', makeBoxRow(extBag, 8, '2.2'));
+
+  // 2. Courtyard hole present in 3DBAG but missing in OSM (16 m² unoccupied OSM area)
+  const rHole = '0153100000900002';
+  const holeOsm = rectRing(30, 0, 40, 10);
+  const holeInner = rectRing(33, 3, 37, 7).reverse();
+  put(rHole, '2.2', {
+    ...makeBoxRow(holeOsm, 9, '2.2'),
+    outline: [
+      holeOsm.map(([x, z]) => [E + x, z - N]),
+      holeInner.map(([x, z]) => [E + x, z - N]),
+    ],
+  });
+
+  // 3. Moderate digitization shift (+0.60 m east): 10x10 OSM vs shifted 10x10 3DBAG (6 m² new, 6 m² unoccupied)
+  const rShift = '0153100000900003';
+  const shiftOsm = rectRing(60, 0, 70, 10);
+  const shiftBag = rectRing(60.6, 0, 70.6, 10);
+  put(rShift, '1.3', makeBoxRow(shiftBag, 7, '1.3'));
+
+  // 4. Large warehouse (100x40 OSM vs 93x40 3DBAG inside OSM bbox -> IoU=0.93, centroidOffset=3.5m <= 0.15*sqrt(3720)=9.15m)
+  const rHall = '0153100000900004';
+  const hallOsm = rectRing(90, 0, 190, 40);
+  const hallBag = rectRing(90, 0, 183, 40);
+  put(rHall, '2.2', makeBoxRow(hallBag, 11, '2.2'));
+
+  // --- B. Implausible / conflicting replacements (MUST REMAIN REJECTED in priority) ---
+  // 5. Swapped / barely touching ref:bag (overlapRatioMin = 0.20 < 0.50 -> implausible-overlap)
+  const rBadOverlap = '0153100000900005';
+  const badOvOsm = rectRing(0, 60, 10, 70);
+  const badOvBag = rectRing(8, 60, 18, 70);
+  put(rBadOverlap, '2.2', makeBoxRow(badOvBag, 8, '2.2'));
+
+  // 6. Scale collapse: 20x20 OSM building replaced by 10x10 annex inside it (areaRatio = 0.25 < 0.50 -> implausible-scale)
+  const rBadScale = '0153100000900006';
+  const badScaleOsm = rectRing(30, 60, 50, 80);
+  const badScaleBag = rectRing(35, 65, 45, 75);
+  put(rBadScale, '2.2', makeBoxRow(badScaleBag, 8, '2.2'));
+
+  // 7. Extreme asymmetric truncation: 100x20 OSM vs 55x20 inside (areaRatio=0.55, overlap=1.0, centroidOffset=22.5m > 4.97m -> implausible-centroid)
+  const rBadCentroid = '0153100000900007';
+  const badCentOsm = rectRing(70, 60, 170, 80);
+  const badCentBag = rectRing(70, 60, 125, 80);
+  put(rBadCentroid, '2.2', makeBoxRow(badCentBag, 8, '2.2'));
+
+  // 8. Envelope breach: +2.5 m protrusion beyond OSM bbox (> ±2.0 m envelope -> outside-envelope with metrics!)
+  const rEnv = '0153100000900008';
+  const envOsm = rectRing(0, 100, 10, 110);
+  const envBag = rectRing(0, 100, 12.5, 110);
+  put(rEnv, '2.2', makeBoxRow(envBag, 8, '2.2'));
+
+  // 9. Extension colliding with an adjacent OSM neighbour -> neighbour:vs-osm-overlap
+  const rColl = '0153100000900009';
+  const collOsm = rectRing(30, 100, 40, 110);
+  const collBag = rectRing(30, 100, 41.5, 110);
+  const collNeighbour = rectRing(40.5, 100, 50.5, 110);
+  put(rColl, '2.2', makeBoxRow(collBag, 8, '2.2'));
+
+  // 10. Grouped host with elevated passage/part -> STILL rejected as group:elevated-or-passage-member
+  const rGroupElev = '0153100000900010';
+  const grpOsm = rectRing(70, 100, 90, 120);
+  const grpPart = rectRing(70, 100, 80, 110);
+  put(rGroupElev, '2.2', makeBoxRow(grpOsm, 12, '2.2'));
+
+  // 11. Infrastructure screen veto from screen.py (crossing-road) -> STILL rejected
+  const rScreen = '0153100000900011';
+  const scrOsm = rectRing(110, 100, 120, 110);
+  put(rScreen, 'crossing-road', {
+    outline: [scrOsm.map(([x, z]) => [E + x, z - N])],
+    reason: 'crossing-road',
+    attempts: {},
+    quality: { b3_h_maaiveld: 20 },
+  });
+
+  db.close();
+
+  const bagConservative = new BagProvider(file, sha, 1024, { selectionPolicy: 'conservative' });
+  const bagPriority = new BagProvider(file, sha, 1024, { selectionPolicy: 'priority' });
+  t.after(() => {
+    bagConservative.close();
+    bagPriority.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const features = [
+    polyFeature('way/901', extOsm, { building: 'house', 'ref:bag': rExt }),
+    polyFeature('way/902', holeOsm, { building: 'house', 'ref:bag': rHole }),
+    polyFeature('way/903', shiftOsm, { building: 'house', 'ref:bag': rShift }),
+    polyFeature('way/904', hallOsm, { building: 'warehouse', 'ref:bag': rHall }),
+    polyFeature('way/905', badOvOsm, { building: 'house', 'ref:bag': rBadOverlap }),
+    polyFeature('way/906', badScaleOsm, { building: 'house', 'ref:bag': rBadScale }),
+    polyFeature('way/907', badCentOsm, { building: 'warehouse', 'ref:bag': rBadCentroid }),
+    polyFeature('way/908', envOsm, { building: 'house', 'ref:bag': rEnv }),
+    polyFeature('way/909', collOsm, { building: 'house', 'ref:bag': rColl }),
+    polyFeature('way/9091', collNeighbour, { building: 'house' }),
+    polyFeature('way/910', grpOsm, { building: 'commercial', 'ref:bag': rGroupElev }),
+    polyFeature('way/9101', grpPart, { 'building:part': 'yes', min_height: '3', height: '12' }),
+    polyFeature('way/911', scrOsm, { building: 'house', 'ref:bag': rScreen }),
+  ];
+
+  let auditV6: any[] = [];
+  const ingV6 = ingestCanonicalStudyGeoJson({ type: 'FeatureCollection', features }, anchor, {
+    onBuildingVolumes: (all, res) => {
+      auditV6 = bagConservative.apply(all, res, anchor);
+    },
+  });
+  disposeIngestedStudyRegionPlans(ingV6);
+
+  let auditPrio: any[] = [];
+  const ingPrio = ingestCanonicalStudyGeoJson({ type: 'FeatureCollection', features }, anchor, {
+    onBuildingVolumes: (all, res) => {
+      auditPrio = bagPriority.apply(all, res, anchor);
+    },
+  });
+
+  const v6ById = new Map(auditV6.map((r) => [r.id, r]));
+  const prioById = new Map(auditPrio.map((r) => [r.id, r]));
+
+  // Verify conservative v6 rejects all 4 harmless discrepancies cleanly as before:
+  assert.equal(v6ById.get('way/901').reason, 'disagreement');
+  assert.equal(v6ById.get('way/902').detail, 'hole-mismatch');
+  assert.equal(v6ById.get('way/903').detail, 'moderate-edge-shift');
+  assert.equal(v6ById.get('way/904').detail, 'centroid-only');
+
+  // Verify priority accepts all 4 with waiver '3dbag-priority' and exact footprint area deltas:
+  assert.equal(prioById.get('way/901').source, '2.2');
+  assert.ok(prioById.get('way/901').waivedChecks?.includes('3dbag-priority'));
+  assert.ok(Math.abs(prioById.get('way/901').metrics.newlyOccupiedAreaM2 - 15) < 0.01);
+  assert.ok(Math.abs(prioById.get('way/901').metrics.unoccupiedOsmAreaM2 - 0) < 0.01);
+
+  // Confirm 3DBAG mesh vertices for way/901 are NEVER stretched or translated to fit OSM:
+  const extBuilt = ingPrio.data.buildings.find((b) => b.sourceFeatureId === 'way/901')!;
+  assert(extBuilt.importedShell?.boundsXZ);
+  assert.ok(Math.abs(extBuilt.importedShell.boundsXZ.minX - 0) < 1e-6);
+  assert.ok(Math.abs(extBuilt.importedShell.boundsXZ.maxX - 10) < 1e-6);
+  assert.ok(Math.abs(extBuilt.importedShell.boundsXZ.minZ - 0) < 1e-6);
+  assert.ok(Math.abs(extBuilt.importedShell.boundsXZ.maxZ - 7.5) < 1e-6);
+
+  assert.equal(prioById.get('way/902').source, '2.2');
+  assert.ok(prioById.get('way/902').waivedChecks?.includes('3dbag-priority'));
+  assert.ok(Math.abs(prioById.get('way/902').metrics.newlyOccupiedAreaM2 - 0) < 0.01);
+  assert.ok(Math.abs(prioById.get('way/902').metrics.unoccupiedOsmAreaM2 - 16) < 0.01);
+
+  assert.equal(prioById.get('way/903').source, '1.3');
+  assert.ok(Math.abs(prioById.get('way/903').metrics.newlyOccupiedAreaM2 - 6) < 0.01);
+  assert.ok(Math.abs(prioById.get('way/903').metrics.unoccupiedOsmAreaM2 - 6) < 0.01);
+
+  assert.equal(prioById.get('way/904').source, '2.2');
+  assert.ok(Math.abs(prioById.get('way/904').metrics.unoccupiedOsmAreaM2 - 280) < 0.05);
+
+  // Verify all 7 implausible / unsafe / conflicting cases remain REJECTED under priority:
+  assert.equal(prioById.get('way/905').source, 'osm');
+  assert.equal(prioById.get('way/905').reason, 'disagreement');
+  assert.equal(prioById.get('way/905').detail, 'implausible-overlap');
+
+  assert.equal(prioById.get('way/906').source, 'osm');
+  assert.equal(prioById.get('way/906').reason, 'disagreement');
+  assert.equal(prioById.get('way/906').detail, 'implausible-scale');
+
+  assert.equal(prioById.get('way/907').source, 'osm');
+  assert.equal(prioById.get('way/907').reason, 'disagreement');
+  assert.equal(prioById.get('way/907').detail, 'implausible-centroid');
+
+  assert.equal(prioById.get('way/908').source, 'osm');
+  assert.equal(prioById.get('way/908').reason, 'outside-envelope');
+  assert.ok(Math.abs(prioById.get('way/908').metrics.newlyOccupiedAreaM2 - 25) < 0.01);
+
+  assert.equal(prioById.get('way/909').source, 'osm');
+  assert.equal(prioById.get('way/909').reason, 'neighbour');
+  assert.equal(prioById.get('way/909').detail, 'vs-osm-overlap');
+
+  assert.equal(prioById.get('way/910').source, 'osm');
+  assert.equal(prioById.get('way/910').reason, 'group');
+  assert.equal(prioById.get('way/910').detail, 'elevated-or-passage-member');
+
+  assert.equal(prioById.get('way/911').source, 'osm');
+  assert.equal(prioById.get('way/911').reason, 'crossing-road');
+
+  disposeIngestedStudyRegionPlans(ingPrio);
+});
+
+test('--3dbag-priority: tile ownership, zero-collar slicing, clipping, cross-shard seam & BFS parity, and compare-3dbag-policies end-to-end', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-priority-seam-'));
+  const refSeamProtrude = '0153100000910001';
+  const refCrossWest = '0153100000910002';
+  const refCrossEast = '0153100000910003';
+  const refMatched = '0153100000910004';
+
+  // 1. Building way/950: OSM footprint ends 0.5 m WEST of shard seam x=0 ([-10.5, -0.5]),
+  //    while its valid 3DBAG shell extends +1.5 m EAST across the seam ([-10.5, +1.0]).
+  const seamOsm = rectRing(-10.5, 20, -0.5, 40);
+  const seamBag = rectRing(-10.5, 20, 1.0, 40);
+
+  // 2. Two buildings 3.5 m apart in OSM across x=0 seam whose priority shells extend +1.9 m
+  //    toward each other (overlapping by 0.3 m across the seam). Both shards MUST agree to reject both!
+  const cwOsm = rectRing(-11.75, 100, -1.75, 110);
+  const cwBag = rectRing(-11.75, 100, 0.15, 110);
+  const ceOsm = rectRing(1.75, 100, 11.75, 110);
+  const ceBag = rectRing(-0.15, 100, 11.75, 110);
+
+  // 3. Exact match building accepted in both v6 and priority
+  const matchOsm = rectRing(40, 20, 50, 30);
+
+  const dbPath = path.join(dir, 'seam.sqlite');
+  const tmpBag = makeMultiBagDb(
+    dir,
+    [
+      { ref: refSeamProtrude, row: makeBoxRow(seamBag, 14, '2.2') },
+      { ref: refCrossWest, row: makeBoxRow(cwBag, 10, '2.2') },
+      { ref: refCrossEast, row: makeBoxRow(ceBag, 10, '2.2') },
+      { ref: refMatched, row: makeBoxRow(matchOsm, 9, '2.2') },
+    ],
+    { name: 'seam.sqlite' },
+  );
+  tmpBag.close();
+  const bagV6 = new BagProvider(dbPath, sha, 1024, { selectionPolicy: 'conservative' });
+  const bagPrio = new BagProvider(dbPath, sha, 1024, { selectionPolicy: 'priority' });
+  t.after(() => {
+    bagV6.close();
+    bagPrio.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const features = [
+    polyFeature('way/950', seamOsm, { building: 'house', 'ref:bag': refSeamProtrude }),
+    polyFeature('way/951', cwOsm, { building: 'house', 'ref:bag': refCrossWest }),
+    polyFeature('way/952', ceOsm, { building: 'house', 'ref:bag': refCrossEast }),
+    polyFeature('way/953', matchOsm, { building: 'house', 'ref:bag': refMatched }),
+  ];
+
+  // A. Explicitly verify zero-collar tile slicing includes way/950 on BOTH west and east tiles!
+  const ingTwoTile = ingestCanonicalStudyGeoJson({ type: 'FeatureCollection', features }, anchor, {
+    onBuildingVolumes: (all, res) => bagPrio.apply(all, res, anchor),
+  });
+  const westTile = anchor.tiles.find((tile) => tile.localBounds.maxX === 0 && tile.localBounds.minZ === 0)!;
+  const eastTile = anchor.tiles.find((tile) => tile.localBounds.minX === 0 && tile.localBounds.minZ === 0)!;
+  const zeroCollarWest = { ...westTile, collarLocalBounds: westTile.localBounds };
+  const zeroCollarEast = { ...eastTile, collarLocalBounds: eastTile.localBounds };
+  const probeBeyondOsmPad = {
+    ...eastTile,
+    collarLocalBounds: { minX: 2.2, maxX: 1024, minZ: 0, maxZ: 1024 },
+  };
+  const slicedWest = sliceStudyInputsForTile(ingTwoTile, zeroCollarWest);
+  const slicedEast = sliceStudyInputsForTile(ingTwoTile, zeroCollarEast);
+  const slicedProbe = sliceStudyInputsForTile(ingTwoTile, probeBeyondOsmPad);
+  assert.ok(
+    slicedWest.tileData.buildings.some((b) => b.sourceFeatureId === 'way/950'),
+    'west tile must receive way/950 with zero collar',
+  );
+  assert.ok(
+    slicedEast.tileData.buildings.some((b) => b.sourceFeatureId === 'way/950'),
+    'east tile must receive way/950 with zero collar because importedShell.boundsXZ crosses x=0',
+  );
+  assert.ok(
+    slicedProbe.tileData.buildings.some((b) => b.sourceFeatureId === 'way/950'),
+    'sliceStudyInputsForTile must include importedShell.boundsXZ beyond OSM footprint bbox',
+  );
+  disposeIngestedStudyRegionPlans(ingTwoTile);
+
+  // B. Build a real 2-shard mosaic pair (v6 vs priority) and run scripts/compare-3dbag-policies.ts end-to-end!
+  const mosaicConfig = {
+    name: 'seam-pair',
+    centerLonLat: anchor.projection.toGeo(0, 512) as [number, number],
+    cols: 2,
+    rows: 1,
+    shardDimension: 1,
+    tileSizeMeters: 1024,
+    collarMeters: 64,
+    contextMarginMeters: 1024,
+  };
+  const plan = createRegionalMosaicPlan(mosaicConfig);
+  assert.equal(plan.shards.length, 2);
+
+  const bakeMosaic = (subDir: string, provider: BagProvider) => {
+    const outDir = path.join(dir, subDir);
+    fs.mkdirSync(outDir, { recursive: true });
+    for (const shard of plan.shards) {
+      let audit: any[] = [];
+      const ingested = ingestCanonicalStudyGeoJson({ type: 'FeatureCollection', features }, shard.grid, {
+        onBuildingVolumes: (all, res) => {
+          audit = provider.apply(all, res, shard.grid);
+        },
+      });
+      const packPath = path.join(outDir, shard.id + '.sqlite');
+      bakeStudyRegionTilesToSqlite({
+        ingested,
+        outPath: packPath,
+        snapshotId,
+        sourceSha256: sha,
+        providerIdentity: provider.identity,
+      });
+      disposeIngestedStudyRegionPlans(ingested);
+      fs.writeFileSync(packPath + '.buildings.json', JSON.stringify(audit, null, 2));
+    }
+    fs.writeFileSync(
+      path.join(outDir, 'mosaic.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          snapshotId,
+          sourceSha256: sha,
+          config: mosaicConfig,
+          buildingProvider: provider.provenance,
+          shards: plan.shards.map((s) => ({ id: s.id, file: s.id + '.sqlite' })),
+        },
+        null,
+        2,
+      ),
+    );
+    return outDir;
+  };
+
+  const v6Out = bakeMosaic('mosaic-v6', bagV6);
+  const prioOut = bakeMosaic('mosaic-priority', bagPrio);
+  const reportPath = path.join(dir, 'policy-diff.json');
+
+  execFileSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      'scripts/compare-3dbag-policies.ts',
+      v6Out,
+      prioOut,
+      reportPath,
+      '--allow-custom-snapshot',
+    ],
+    { encoding: 'utf8' },
+  );
+
+  const diff = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+  assert.equal(diff.coverageComparison.totalLogical, 4);
+  assert.equal(diff.coverageComparison.v6.imported.count, 1); // way/953 only
+  assert.equal(diff.coverageComparison.priority.imported.count, 2); // way/953 + way/950
+  assert.equal(diff.recovered.total.count, 1); // way/950 recovered!
+  assert.equal(diff.recovered.byLod['2.2'].count, 1);
+  assert.equal(diff.regressed.total.count, 0);
+  // way/950 protrudes +1.5 m * 20 m = +30 m² newly occupied, 0 m² unoccupied
+  assert.ok(Math.abs(diff.footprintAreaChanges.recoveredOnly.newlyOccupiedAreaM2 - 30) < 0.05);
+  assert.ok(Math.abs(diff.footprintAreaChanges.recoveredOnly.unoccupiedOsmAreaM2 - 0) < 0.05);
+  // way/951 & way/952 were disagreement in v6 -> newly revealed neighbour:vs-bag-overlap conflicts in priority!
+  assert.equal(diff.rejectionChanges.newlyRevealedConflicts.count, 2);
+  // Zero cross-shard decision discrepancies & zero unpaired seam vertices across the x=0 shard seam!
+  assert.equal(diff.geometryAndSeamComparison.delta.priorityDecisionDifferences, 0);
+  assert.equal(diff.geometryAndSeamComparison.delta.priorityUnpairedSeams, 0);
+  assert.equal(diff.geometryAndSeamComparison.delta.logicalMissing, 0);
+  assert.equal(diff.geometryAndSeamComparison.delta.logicalExtra, 0);
+  assert.equal(diff.geometryAndSeamComparison.delta.nonBuildingChangedTiles, 0);
+  assert.equal(diff.inspectionSamples.largestRecovered[0].id, 'way/950');
+  assert.equal(diff.inspectionSamples.largestNewlyRevealedConflicts.length, 2);
+});
+
+
 
 

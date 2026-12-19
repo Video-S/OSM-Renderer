@@ -144,6 +144,45 @@ Additional owner-verified `v5` invariants:
 - `npm run docs:api`, `npm run lint`, and `npm run build`: verified clean.
 - **Not executed in sandbox (remaining owner closure gates):** Python geospatial `unittest` suite (`test_download.py`, `test_prepare.py`, `test_screen.py` in pinned Python 3.12 venv), canonical nine-shard `prepare-v3` / `screen.py` (`plan-v2`) / `3dbag-v6` bake + `compare-3dbag.ts` + `diagnose_rejections.py`, and owner visual/hardware QA sign-off for formal `TKT-055` closure.
 
+### 0.4 Experimental 3DBAG-priority geometry selection (`--3dbag-priority` / `3dbag-v6-priority`, 2026-12-19)
+
+**Owner canonical nine-shard `v6` (`prepare-v3` / `3dbag-v6`) conservative baseline:**
+
+The owner confirmed the `prepare-v3` / `3dbag-v6` canonical nine-shard baseline, which is preserved unchanged as the conservative reference policy:
+
+| Metric | `v3` | `v4` | `v5` | `v6` (conservative baseline) |
+| --- | --- | --- | --- | --- |
+| Logical buildings | `141,554` | `141,554` | `141,554` | `141,554` |
+| Imported buildings | `93,822` | `118,318` | `120,437` | `122,639` |
+| Building coverage (count) | `66.28%` | `83.59%` | `85.08%` | `86.64%` |
+| Footprint area coverage | `68.13%` | `86.52%` | `87.06%` | `88.22%` |
+| LoD 2.2 imports | `90,671` | `114,344` | `114,579` | `116,755` |
+| Footprint disagreement rejections | `7,941` | — | `7,866` | `7,956` |
+
+**Architectural decision (source authority):** Satisfied with 3DBAG's visual improvement, the owner reconsidered the relative authority of the two geographical sources: **where an unambiguous and valid 3DBAG representation exists, it should be the preferred source of physical building geometry**, while OSM remains authoritative for identity, classification, entrances, POIs, and other semantic information. Footprint disagreement alone is no longer sufficient grounds for rejecting valid reconstructed geometry.
+
+**Implemented opt-in experimental policy (`--3dbag-priority`):**
+- **Opt-in flag & distinct cache identity (`scripts/bake-regional-pilot.ts`, `src/server/tiles/BagProvider.ts`):** Passing `--3dbag-priority` alongside `--3dbag=<screened.sqlite>` selects `BagSelectionPolicy = 'priority'` with distinct provider/cache identity `3dbag-v6-priority-<sha>-<context>` (and `selectionPolicy: 'priority'` in `mosaic.json` provenance). Conservative `3dbag-v6-<sha>-<context>` remains the default when `--3dbag` is passed without `--3dbag-priority`, and OSM-only remains the default when `--3dbag` is omitted. Promoting `--3dbag-priority` to the default for `--3dbag` is gated behind numerical validation and owner visual acceptance.
+- **Defensible minimum spatial correspondence (not an arbitrary lower IoU threshold):** Under `priority`, buildings passing conservative Path 1 or Path 2 are accepted identically; buildings that would have failed conservative footprint agreement are evaluated against three physically defensible correspondence invariants (and tagged with waiver `3dbag-priority` plus full footprint metrics `iou`, `centroidOffsetM`, `hausdorffM`, `areaRatio`, `overlapRatioMin`, `bagAreaM2`, `newlyOccupiedAreaM2`, `unoccupiedOsmAreaM2`):
+  1. `overlapRatioMin = intersection / min(osmArea, bagArea) >= 0.50` — blocks swapped/mislinked `ref:bag` IDs (`disagreement:implausible-overlap`).
+  2. `areaRatio = min(osmArea, bagArea) / max(osmArea, bagArea) >= 0.50` — blocks split/merged buildings or wrong-ID scale collapses (`disagreement:implausible-scale`).
+  3. `centroidOffsetM <= max(2.0 m, 0.15 × sqrt(min(osmArea, bagArea)))` — blocks extreme asymmetric truncations (`disagreement:implausible-centroid`).
+- **All existing spatial, structural, and semantic protections preserved:** `screen.py` (`plan-v2` — audited and verified **100% reusable without re-screening** because `screen.py` already screens every valid prepared building within `bounds ± 128 m` for `provider-overlap > 0.05 m²` and newly introduced at-grade road/path/barrier/rail centreline crossings independently of `BagProvider.ts`'s footprint threshold), the `±2.0 m` spatial envelope check (`outside-envelope`, now also attaching `metrics` for diagnostics), quality/geometry/winding checks, whole-group substitution guards (`>=95%` member containment, mapped height preservation, elevated/passage member bans, distinct member `ref:bag` ban, LoD `2.2`/`1.3` only), active-footprint convergent fixed-point neighbour conflict resolution, OSM identity/materials/picking/batching, and untouched unmodified 3DBAG mesh vertices (never stretched or translated). Regularization (`--3dbag-regularize`) remains disabled and out of scope.
+- **Spatial indexing, tile ownership, clipping, and cross-shard BFS audit & hardening:**
+  1. `BuildingShell.boundsXZ` (`src/world/BuildingShell.ts`, populated directly from local `roof`/`wall`/`ground` vertices in `BagProvider.ts`) records the exact XZ envelope of the unmodified 3DBAG shell.
+  2. `TiledStudyPipeline.ts` (`sliceStudyInputsForTile`) and `LocalGeoJsonProvider.ts` (scene `bounds`) now union `computeRingBBox(b.footprint)` with `b.importedShell?.boundsXZ`, ensuring every tile overlapped by a protruding 3DBAG shell receives the building even at zero collar before `GeometryBuilder.ts` clips the double-precision shell to `tile.localBounds`.
+  3. `BagProvider.ts` cross-shard connected-component BFS expansion was widened from `(pad=3, dist=2.5 m)` to `(pad=5, dist=4.5 m)` so two buildings up to `4.0 m` apart in OSM whose priority shells extend up to `±2.0 m` toward each other across a shard boundary always reach identical conflict decisions on both shards.
+- **Direct policy comparison & diagnostics tooling:**
+  - Added [`scripts/compare-3dbag-policies.ts`](../../scripts/compare-3dbag-policies.ts) to compare a conservative `v6` mosaic directory directly against a `--3dbag-priority` mosaic directory across the same nine-shard extent, reporting: recovered buildings split by LoD (`2.2`, `1.3`, `1.2`) and prior `v6` rejection reason; any `v6`-accepted buildings that regress to procedural OSM; count-based and footprint-area-weighted coverage; exact `newlyOccupiedAreaM2` and `unoccupiedOsmAreaM2` totals; rejection category/detail deltas and newly revealed conflicts (`disagreement -> neighbour / outside-envelope / group / implausible-*`); full `OSMTILE1` decode, geometry/storage/batch costs, cross-shard decision differences, and seam vertex pairing; plus top-15 owner-inspection samples with WGS84 `(lon, lat)` coordinates.
+  - Extended `scripts/compare-3dbag.ts` and `scripts/3dbag/diagnose_rejections.py` with `selectionPolicy` and `footprintAreaChanges` (`importedNewlyOccupiedAreaM2`, `importedUnoccupiedOsmAreaM2`, `priorityWaivedCount`, `priorityWaivedNewlyOccupiedAreaM2`, `priorityWaivedUnoccupiedOsmAreaM2`).
+
+**Sandbox verification (`--3dbag-priority`, 2026-12-19, Linux x64, canonical `data/osm/` & Python geospatial packages absent):**
+- `python3 -m py_compile scripts/3dbag/*.py && python3 -m unittest discover -s scripts/3dbag -p 'test_diagnose.py' -v`: **2 passed, 0 failed**.
+- `node --import tsx --test --test-concurrency=1 src/world/BagProvider.test.ts`: **20 passed, 0 failed** (including 3 new `--3dbag-priority` suites: CLI/identity/v6 preservation, harmless discrepancies vs implausible/envelope/neighbour/group/screen vetoes without mesh distortion, and zero-collar tile slicing + clipping + cross-shard `4.5 m` BFS parity + end-to-end 2-shard `compare-3dbag-policies.ts` verification with `0` decision discrepancies and `0` unpaired seam vertices).
+- 10-suite focused TS regression batch (`BagProvider`, `BuildingVolumes`, `BuildingBatching`, `BuildingReview`, `MissingBuildingRemediation`, `GeometryBuilder`, `TilingProjectionAndGrid`, `TilingM1bCodecAndRegistry`, `TilingRegionalMosaic`, `TilingRegionalSeams`): **94 passed, 0 failed, 0 skipped**.
+- `npm run docs:api`, `npm run lint`, and `npm run build`: verified clean (see verification summary).
+- **Not executed in sandbox (remaining decision gates):** Canonical nine-shard `--3dbag-priority` bake reusing `screened-v3-plan-v2.sqlite`, `compare-3dbag-policies.ts` (`v6` vs `priority`) + `compare-3dbag.ts` (`osm-only` vs `priority`) + `diagnose_rejections.py` evaluation, and owner visual inspection of representative changes before deciding whether to promote `--3dbag-priority` to default for `--3dbag`.
+
 The original December 17 continuation account below is retained as historical evidence, not the current workspace state. For new validation commands use `main`, not the original historical feature revision.
 
 ## 1. Scope and revision
@@ -314,6 +353,41 @@ Write-Host "Artifacts: $lab"
 ```
 
 Inspect `coverageSummary` (both count-based and area-weighted shares, `byLod`, `byCategory`, `byDetail`, `waivedChecks`, and `ceilingBreakdown`), `diagnostics-v6.json` (`unavailable`, `disagreement` including `byIouAndDetail` / `byHausdorffBucket` / `byCentroidBucket` / `topMidIouExamples` / `topHighIouExamples`, `quality`, and `dbQualityBreakdown`), plus `missing`/`extra` IDs, `absentImports`, `enabled.unpaired`, `enabled.discrepantCrossings`, `decisionDifferences`, `nonBuildingChangedTiles`, `groupReplacements`, and the largest rejection samples. Verify that `diagnostics-v6.json` `totalLogical`, `totalAreaM2`, and `imported` reconcile identically with `comparison-v6.json`. Explain all discrepancies; do not accept solely on a successful command. Compare against identical procedural baseline, not a prior accepted pack. Preserve evidence and report exact errors before doing another full bake.
+
+### C2. Experimental `--3dbag-priority` bake and `v6`-vs-`priority` comparison
+
+Existing `screened-v3-plan-v2.sqlite`, `osm-only`, and `bag-enabled` (`v6`) directories can be reused directly (no new download, `prepare.py`, or `screen.py` run is required). Bake into a fresh `$bagPriority` directory and compare against both `osm-only` and conservative `v6`:
+
+```powershell
+# Point $existingLab to your existing v6 validation artifact directory (containing osm-only, bag-enabled, screened-v3-plan-v2.sqlite):
+$base = Join-Path $existingLab 'osm-only'
+$bagV6 = Join-Path $existingLab 'bag-enabled'
+$screened = Join-Path $existingLab 'screened-v3-plan-v2.sqlite'
+$bagPriority = Join-Path $existingLab 'bag-priority'
+if (Test-Path $bagPriority) { throw 'Choose a fresh priority output directory' }
+
+node --import tsx scripts/bake-regional-pilot.ts @plan "--out-dir=$bagPriority" "--3dbag=$screened" --3dbag-priority 2>&1 | Tee-Object "$existingLab/bag-priority-bake.txt"
+Check-Exit '3DBAG priority bake'
+node --import tsx scripts/verify-regional-mosaic.ts "--index=$bagPriority/mosaic.json"
+Check-Exit '3DBAG priority pack verification'
+node --import tsx scripts/compare-3dbag.ts $base $bagPriority "$existingLab/comparison-v6-priority-vs-osm.json"
+Check-Exit 'Priority vs OSM comparison'
+node --import tsx scripts/compare-3dbag-policies.ts $bagV6 $bagPriority "$existingLab/comparison-v6-vs-priority.json"
+Check-Exit 'Direct v6 vs priority policy comparison'
+& $py scripts/3dbag/diagnose_rejections.py $screened $idx $bagPriority --out "$existingLab/diagnostics-v6-priority.json" 2>&1 | Tee-Object "$existingLab/diagnostics-v6-priority.txt"
+Check-Exit 'Priority rejection diagnostics'
+
+$diff = Get-Content "$existingLab/comparison-v6-vs-priority.json" -Raw | ConvertFrom-Json
+$diff.coverageComparison | ConvertTo-Json -Depth 8
+$diff.recovered | ConvertTo-Json -Depth 6
+$diff.regressed | Select-Object total,byPriorV6Lod,byNewPriorityDetail | ConvertTo-Json -Depth 6
+$diff.footprintAreaChanges | ConvertTo-Json -Depth 6
+$diff.rejectionChanges | Select-Object newlyRevealedConflicts,implausibleRejections,conflictTransitions | ConvertTo-Json -Depth 6
+$diff.geometryAndSeamComparison.delta | ConvertTo-Json -Depth 6
+$diff.inspectionSamples | ConvertTo-Json -Depth 6
+```
+
+Use `$diff.inspectionSamples` (`largestRecovered`, `largestNewlyOccupiedArea`, `largestUnoccupiedOsmArea`, `largestHoleMismatchRecovered`, `largestRegressed`, `largestNewlyRevealedConflicts`, `largestImplausibleRejections` — each with WGS84 `lon`/`lat`) to visually compare `bag-enabled` (`v6`) vs `bag-priority` in the viewer (`$env:OVERIJSSEL_REGIONAL_MOSAIC_PATH = Join-Path $bagPriority 'mosaic.json'`). Do not promote `--3dbag-priority` to the default until numerical validation and owner visual inspection confirm acceptable quality.
 
 ### D. Owner visual and optional hardware comparison
 

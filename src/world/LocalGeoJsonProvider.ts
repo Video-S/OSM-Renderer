@@ -2816,6 +2816,10 @@ export class LocalGeoJsonProvider implements MapDataProvider {
       for (const ring of b.footprint) {
         for (const pt of ring) updateBounds(pt[0], pt[1]);
       }
+      if (b.importedShell?.boundsXZ) {
+        updateBounds(b.importedShell.boundsXZ.minX, b.importedShell.boundsXZ.minZ);
+        updateBounds(b.importedShell.boundsXZ.maxX, b.importedShell.boundsXZ.maxZ);
+      }
     }
     for (const r of chainedRoads) {
       for (const pt of r.points) updateBounds(pt[0], pt[1]);

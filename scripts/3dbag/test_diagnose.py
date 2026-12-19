@@ -156,12 +156,15 @@ class DiagnoseRejectionsTest(unittest.TestCase):
 
             # Reconcile exact logical counts & summed multi-component area (matching compare-3dbag.ts):
             # 6 logical buildings: way/101 (80), way/102 (30+20=50), way/103 (120), way/104 (4000), way/105 (60), way/106 (25)
+            self.assertEqual(report["selectionPolicy"], "conservative")
             self.assertEqual(report["preparePolicy"], "prepare-v3")
             self.assertEqual(report["screenPolicy"], "plan-v2")
             self.assertEqual(report["totalLogical"], 6)
             self.assertEqual(report["totalAreaM2"], 4335.0)
             self.assertEqual(report["imported"]["count"], 2)
             self.assertEqual(report["imported"]["areaM2"], 130.0)
+            self.assertIn("footprintAreaChanges", report)
+            self.assertEqual(report["footprintAreaChanges"]["priorityWaivedCount"], 0)
 
             # Disagreement breakdown includes IoU, IoU x detail, Hausdorff, centroid, areaRatio, and examples
             dis = report["disagreement"]

@@ -338,9 +338,26 @@ def diagnose(bag_path, osm_path, candidate_dir, out_path=None, quiet=False):
 
     imported_count = sum(cat_stats[k]["count"] for k in ("2.2", "1.3", "1.2") if k in cat_stats)
     imported_area = sum(cat_stats[k]["area"] for k in ("2.2", "1.3", "1.2") if k in cat_stats)
+    imported_new_occ = 0.0
+    imported_unocc_osm = 0.0
+    priority_waived_count = 0
+    priority_waived_new_occ = 0.0
+    priority_waived_unocc_osm = 0.0
+    for r in audits.values():
+        if r.get("source") != "osm":
+            m = r.get("metrics") or {}
+            no = float(m.get("newlyOccupiedAreaM2") or 0.0)
+            uo = float(m.get("unoccupiedOsmAreaM2") or 0.0)
+            imported_new_occ += no
+            imported_unocc_osm += uo
+            if "3dbag-priority" in (r.get("waivedChecks") or []):
+                priority_waived_count += 1
+                priority_waived_new_occ += no
+                priority_waived_unocc_osm += uo
 
     report = dict(
         providerIdentity=mosaic.get("buildingProvider", {}).get("identity"),
+        selectionPolicy=mosaic.get("buildingProvider", {}).get("selectionPolicy", "conservative"),
         preparePolicy=bag_info.get("preparePolicy", "prepare-v1"),
         screenPolicy=bag_info.get("screen", {}).get("policy"),
         totalLogical=total_count,
@@ -350,6 +367,14 @@ def diagnose(bag_path, osm_path, candidate_dir, out_path=None, quiet=False):
             pctCount=round(100.0 * imported_count / total_count, 3) if total_count else 0.0,
             areaM2=round(imported_area, 2),
             pctArea=round(100.0 * imported_area / total_area, 3) if total_area else 0.0,
+        ),
+        footprintAreaChanges=dict(
+            importedNewlyOccupiedAreaM2=round(imported_new_occ, 2),
+            importedUnoccupiedOsmAreaM2=round(imported_unocc_osm, 2),
+            importedNetAreaDeltaM2=round(imported_new_occ - imported_unocc_osm, 2),
+            priorityWaivedCount=priority_waived_count,
+            priorityWaivedNewlyOccupiedAreaM2=round(priority_waived_new_occ, 2),
+            priorityWaivedUnoccupiedOsmAreaM2=round(priority_waived_unocc_osm, 2),
         ),
         dbStatusCounts=db_status_counts,
         dbQualityBreakdown=db_quality_breakdown.most_common(30),

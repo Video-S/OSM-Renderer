@@ -36,6 +36,7 @@ import {
 
 export interface RegionalPilotBakeCliOptions {
   bagPath?: string;
+  bagPriority?: boolean;
   bagRegularize?: boolean;
   config: RegionalMosaicConfig;
   outDir: string;
@@ -98,6 +99,7 @@ export function parseRegionalPilotBakeArgs(
   let markdownOut: string | undefined;
   let maxShards: number | undefined;
   let bagPath: string | undefined;
+  let bagPriority = false;
   let bagRegularize = false;
   let shardIds: string[] | undefined;
 
@@ -105,6 +107,7 @@ export function parseRegionalPilotBakeArgs(
     if (arg === '--force') { force = true; continue; }
     if (arg === '--recover-corrupt') { recoverCorrupt = true; continue; }
     if (arg === '--dry-run') { dryRun = true; continue; }
+    if (arg === '--3dbag-priority') { bagPriority = true; continue; }
     if (arg === '--3dbag-regularize') { bagRegularize = true; continue; }
     const pivot = arg.indexOf('=');
     if (pivot < 0 || !arg.startsWith('--')) {
@@ -143,6 +146,9 @@ export function parseRegionalPilotBakeArgs(
     }
   }
 
+  if (bagPriority && !bagPath) {
+    throw new Error('--3dbag-priority requires --3dbag=<screened.sqlite>');
+  }
   if (bagRegularize && !bagPath) {
     throw new Error('--3dbag-regularize requires --3dbag=<screened.sqlite>');
   }
@@ -150,6 +156,7 @@ export function parseRegionalPilotBakeArgs(
   return {
     config,
     ...(bagPath ? { bagPath } : {}),
+    ...(bagPriority ? { bagPriority: true } : {}),
     ...(bagRegularize ? { bagRegularize: true } : {}),
     outDir,
     indexPath,
@@ -383,7 +390,10 @@ export async function bakeRegionalPilot(
         options.bagPath,
         OVERIJSSEL_PBF_EXPECTED_SHA256,
         options.config.contextMarginMeters,
-        { regularize: Boolean(options.bagRegularize) }
+        {
+          selectionPolicy: options.bagPriority ? 'priority' : 'conservative',
+          regularize: Boolean(options.bagRegularize),
+        }
       )
     : undefined;
   const tRunStart = performance.now();

@@ -425,12 +425,44 @@ const ceilingBreakdown = Object.fromEntries(
   Object.entries(ceilingRaw).map(([k, v]) => [k, share(v.count, v.area)]),
 );
 
+let importedNewlyOccupiedAreaM2 = 0;
+let importedUnoccupiedOsmAreaM2 = 0;
+let priorityWaivedCount = 0;
+let priorityWaivedOsmAreaM2 = 0;
+let priorityWaivedNewlyOccupiedAreaM2 = 0;
+let priorityWaivedUnoccupiedOsmAreaM2 = 0;
+for (const r of audits.values()) {
+  if (r.source !== 'osm' && r.metrics) {
+    const newOcc = Number(r.metrics.newlyOccupiedAreaM2 ?? 0);
+    const unocc = Number(r.metrics.unoccupiedOsmAreaM2 ?? 0);
+    importedNewlyOccupiedAreaM2 += newOcc;
+    importedUnoccupiedOsmAreaM2 += unocc;
+    if (Array.isArray(r.waivedChecks) && r.waivedChecks.includes('3dbag-priority')) {
+      priorityWaivedCount++;
+      priorityWaivedOsmAreaM2 += Number(r.area || 0);
+      priorityWaivedNewlyOccupiedAreaM2 += newOcc;
+      priorityWaivedUnoccupiedOsmAreaM2 += unocc;
+    }
+  }
+}
+
 const coverageSummary = {
   totalLogical,
   totalAreaM2: Number(totalAreaM2.toFixed(2)),
   imported: share(importedCount, importedArea),
   byLod,
   fallback: share(fallbackCount, fallbackArea),
+  footprintAreaChanges: {
+    importedNewlyOccupiedAreaM2: Number(importedNewlyOccupiedAreaM2.toFixed(2)),
+    importedUnoccupiedOsmAreaM2: Number(importedUnoccupiedOsmAreaM2.toFixed(2)),
+    importedNetAreaDeltaM2: Number(
+      (importedNewlyOccupiedAreaM2 - importedUnoccupiedOsmAreaM2).toFixed(2),
+    ),
+    priorityWaivedCount,
+    priorityWaivedOsmAreaM2: Number(priorityWaivedOsmAreaM2.toFixed(2)),
+    priorityWaivedNewlyOccupiedAreaM2: Number(priorityWaivedNewlyOccupiedAreaM2.toFixed(2)),
+    priorityWaivedUnoccupiedOsmAreaM2: Number(priorityWaivedUnoccupiedOsmAreaM2.toFixed(2)),
+  },
   byCategory: Object.entries(coverage)
     .sort((x, y) => y[1].count - x[1].count || x[0].localeCompare(y[0]))
     .map(([category, v]) => ({ category, ...share(v.count, v.area) })),
@@ -445,6 +477,7 @@ const coverageSummary = {
 
 const result = {
   identity: right.buildingProvider.identity,
+  selectionPolicy: (right.buildingProvider as any).selectionPolicy ?? 'conservative',
   preparePolicy: (right.buildingProvider as any).info?.preparePolicy ?? 'prepare-v1',
   screenPolicy: (right.buildingProvider as any).info?.screen?.policy ?? 'unknown',
   coverage,
@@ -474,10 +507,12 @@ const result = {
 fs.writeFileSync(output, JSON.stringify(result, null, 2) + '\n');
 console.log({
   identity: result.identity,
+  selectionPolicy: result.selectionPolicy,
   preparePolicy: result.preparePolicy,
   logical: audits.size,
   imported: coverageSummary.imported,
   byLod: coverageSummary.byLod,
+  footprintAreaChanges: coverageSummary.footprintAreaChanges,
   ceilingBreakdown,
   groupReplacements: groupReplacements.length,
   missing: missing.length,

@@ -698,7 +698,18 @@ export function sliceStudyInputsForTile(
 
   const buildings: BuildingFeature[] = data.buildings.filter((b) => {
     const bb = computeRingBBox(b.footprint);
-    return bb ? boxesOverlap2D(bb, collar, 2) : false;
+    const sb = b.importedShell?.boundsXZ;
+    if (!bb && !sb) return false;
+    const merged =
+      bb && sb
+        ? {
+            minX: Math.min(bb.minX, sb.minX),
+            maxX: Math.max(bb.maxX, sb.maxX),
+            minZ: Math.min(bb.minZ, sb.minZ),
+            maxZ: Math.max(bb.maxZ, sb.maxZ),
+          }
+        : (bb ?? sb)!;
+    return boxesOverlap2D(merged, collar, 2);
   });
 
   const resolvedPlanarById = ingested.precomputedGlobalPlans.planarResolution?.resolvedById;

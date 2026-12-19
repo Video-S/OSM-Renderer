@@ -8,6 +8,10 @@ export interface BuildingShell {
   roof: number[];
   wall: number[];
   ground: number[];
+  /** Member building:part source IDs replaced when substituting an entire OSM building group. */
+  replacedPartIds?: string[];
+  /** True when conservative geometric regularization adjusted this shell. */
+  regularized?: boolean;
 }
 
 export function buildImportedShell(s: BuildingShell) {

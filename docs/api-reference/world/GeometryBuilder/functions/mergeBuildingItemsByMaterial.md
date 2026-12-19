@@ -8,7 +8,7 @@
 
 > **mergeBuildingItemsByMaterial**(`items`, `resourceManager?`): `object`
 
-Defined in: world/GeometryBuilder.ts:955
+Defined in: world/GeometryBuilder.ts:956
 
 Consolidates a bucket of building geometries by `materialIndex` so each building bucket mesh
 emits at most one contiguous `BufferGeometry` group (and therefore one WebGL draw call per pass)

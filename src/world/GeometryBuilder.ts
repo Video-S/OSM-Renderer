@@ -4934,10 +4934,28 @@ export class GeometryBuilder {
           materials[1] = tint(materials[1],wallColor);
           bucketKey += '|'+(roofColor||'')+'|'+(wallColor||'');
         }
-        const membership = [tags._partRelations,tags._outlineRelations,tags._outerWays,tags._levelRelations].filter(Boolean).join(',').split(',').filter(Boolean);
+        const membership = [
+          tags._partRelations,
+          tags._outlineRelations,
+          tags._outerWays,
+          tags._levelRelations,
+        ]
+          .filter(Boolean)
+          .join(',')
+          .split(',')
+          .filter(Boolean);
+        const replacedParts = imported?.replacedPartIds ?? [];
         const buildingInfo: InspectableFeatureInfo = {
-          sourceFeatureIds: membership.length || bldg.parentId
-            ? [...new Set([bldg.sourceFeatureId || bldg.id, bldg.parentId, ...membership].filter(Boolean))] : undefined,
+          sourceFeatureIds:
+            membership.length || bldg.parentId || replacedParts.length
+              ? [
+                  ...new Set(
+                    [bldg.sourceFeatureId || bldg.id, bldg.parentId, ...membership, ...replacedParts].filter(
+                      Boolean
+                    )
+                  ),
+                ]
+              : undefined,
           id: bldg.id,
           sourceFeatureId: bldg.sourceFeatureId || bldg.id,
           name: bldg.name || bldg.cartoLabel || 'Building',
@@ -4952,12 +4970,26 @@ export class GeometryBuilder {
           levels: bldg.levels,
           osmTags: {
             ...sanitizeOsmTags(bldg.osmTags),
-            ...(imported ? {'_3d:height':'3DBAG', '_3d:roof':'reconstructed', '_3d:lod':imported.lod,
-              '_3d:groundNAP':imported.groundNAP} : plan ? {'_3d:height':plan.heightSource,'_3d:base':plan.baseSource,
-              '_3d:roof':pitched===shell?'flat':plan.shape,'_3d:rise':pitched===shell?'none':plan.roofSource} : {}),
-            ...(bldg.association ? {'_3d:association':bldg.association} : {}),
-            ...(bldg.parentId ? {'_3d:parent':bldg.parentId} : {}),
-            ...(bldg.incomplete ? {'_3d:incomplete':true} : {}),
+            ...(imported
+              ? {
+                  '_3d:height': '3DBAG',
+                  '_3d:roof': 'reconstructed',
+                  '_3d:lod': imported.lod,
+                  '_3d:groundNAP': imported.groundNAP,
+                  ...(replacedParts.length ? { '_3d:groupReplaced': true } : {}),
+                  ...(imported.regularized ? { '_3d:regularized': true } : {}),
+                }
+              : plan
+                ? {
+                    '_3d:height': plan.heightSource,
+                    '_3d:base': plan.baseSource,
+                    '_3d:roof': pitched === shell ? 'flat' : plan.shape,
+                    '_3d:rise': pitched === shell ? 'none' : plan.roofSource,
+                  }
+                : {}),
+            ...(bldg.association ? { '_3d:association': bldg.association } : {}),
+            ...(bldg.parentId ? { '_3d:parent': bldg.parentId } : {}),
+            ...(bldg.incomplete ? { '_3d:incomplete': true } : {}),
           },
         };
 
@@ -4967,6 +4999,7 @@ export class GeometryBuilder {
         buildingsByBucket.get(bucketKey)!.items.push({ geom, info: buildingInfo });
 
         if (bldg.sourceFeatureId) renderedSourceIds.add(bldg.sourceFeatureId);
+        for (const pid of replacedParts) renderedSourceIds.add(pid);
       } catch (err) {
         console.warn(`Skipping invalid building feature ${bldg.id}`, err);
       }

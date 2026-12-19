@@ -1,4 +1,4 @@
-/** Matched full-scene decode, reconstruction, ownership and seam checks. */
+/** Matched full-scene decode, reconstruction, ownership, group-replacement and seam checks. */
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -43,6 +43,9 @@ const margins: Record<string, number> = {};
 const decisions = new Map<string, string>(),
   disagreements = new Set<string>();
 const coverage: Record<string, { count: number; area: number }> = {};
+const coverageByDetail: Record<string, { count: number; area: number }> = {};
+const waivedSummary: Record<string, { count: number; area: number }> = {};
+const topByCategory: Record<string, any[]> = {};
 
 const biggest: Record<string, unknown> = {};
 const audits = new Map<string, any>();
@@ -78,14 +81,49 @@ for (const r of audits.values()) {
   row.count++;
   row.area += r.area;
   if (!biggest[k] || r.area > (biggest[k] as any).area) biggest[k] = r;
+
+  const dk = r.reason
+    ? r.detail
+      ? `${r.reason}:${r.detail}`
+      : r.reason
+    : r.groupReplaced
+      ? `${r.source}:group-replaced`
+      : `${r.source}:single`;
+  const drow = (coverageByDetail[dk] ??= { count: 0, area: 0 });
+  drow.count++;
+  drow.area += r.area;
+
+  if (Array.isArray(r.waivedChecks)) {
+    for (const w of r.waivedChecks) {
+      const wrow = (waivedSummary[w] ??= { count: 0, area: 0 });
+      wrow.count++;
+      wrow.area += r.area;
+    }
+  }
+
+  const list = (topByCategory[k] ??= []);
+  list.push(r);
+  list.sort((a, b) => b.area - a.area);
+  if (list.length > 5) list.length = 5;
 }
 const nonBuilding: number[] = [];
+
+interface SeenComponentRecord {
+  lod: string;
+  logical: string;
+  sourceFeatureId: string;
+  sourceFeatureIds?: string[];
+  groupReplaced: boolean;
+  regularized: boolean;
+}
+
 function run(dir: string, imported: boolean) {
   const totals: Counts = {},
     perBuilding: Counts = {},
     slots = new Set<string>(),
     bslots = new Set<string>();
-  const seen = new Map<string, string>(),
+  const seen = new Map<string, SeenComponentRecord>(),
+    logicalSeen = new Set<string>(),
     crossing = new Set<string>(),
     owner = new Map<string, string>();
   const root = new T.Group(),
@@ -173,11 +211,19 @@ function run(dir: string, imported: boolean) {
           const info = d.featureInfos[r.infoIdx],
             id = info.id;
           const lod = String(info.osmTags?.['_3d:lod'] ?? 'osm');
-          if (seen.has(id)) assert.equal(seen.get(id), lod, id);
-          seen.set(id, lod);
+          const logical = String(info.osmTags?.['_3d:parent'] ?? info.sourceFeatureId ?? id);
+          if (seen.has(id)) assert.equal(seen.get(id)!.lod, lod, id);
+          seen.set(id, {
+            lod,
+            logical,
+            sourceFeatureId: info.sourceFeatureId || id,
+            sourceFeatureIds: info.sourceFeatureIds,
+            groupReplaced: info.osmTags?.['_3d:groupReplaced'] === true,
+            regularized: info.osmTags?.['_3d:regularized'] === true,
+          });
+          logicalSeen.add(logical);
           if (owner.has(id) && owner.get(id) !== shard.id) crossing.add(id);
           owner.set(id, shard.id);
-          const logical = String(info.osmTags?.['_3d:parent'] ?? info.sourceFeatureId ?? id);
           perBuilding[logical] = (perBuilding[logical] || 0) + r.endFace - r.startFace;
           if (lod === 'osm') continue;
           if (!disagreements.has(id)) assert.equal(lod, decisions.get(id));
@@ -253,8 +299,10 @@ function run(dir: string, imported: boolean) {
     buildingSlots: bslots.size,
     distribution: stats(perBuilding),
     seen,
+    logicalSeen,
     crossing: crossing.size,
-    importedCrossings: [...crossing].filter((k) => seen.get(k) !== 'osm').length,
+    importedCrossings: [...crossing].filter((k) => seen.get(k)?.lod !== 'osm').length,
+    regularizedComponents: [...seen.values()].filter((r) => r.regularized).length,
     seamVertices,
     maxNearestMetres,
     discrepantCrossings: [...crossing].filter((k) => disagreements.has(k)),
@@ -262,15 +310,59 @@ function run(dir: string, imported: boolean) {
     examples: unmatched.slice(0, 10),
   };
 }
-const { seen: a, ...baseline } = run(base, false);
-const { seen: b, ...enabled } = run(candidate, true);
-const missing = [...a.keys()].filter((k) => !b.has(k)),
-  extra = [...b.keys()].filter((k) => !a.has(k));
+const { seen: a, logicalSeen: logicalA, ...baseline } = run(base, false);
+const { seen: b, logicalSeen: logicalB, ...enabled } = run(candidate, true);
+
+// Reconcile accounted whole-group substitutions: a candidate host with `_3d:groupReplaced === true`
+// replaces its baseline logical parent's member parts and remainders while preserving logical identity.
+const replacedByLogical = new Map<string, SeenComponentRecord>();
+for (const rec of b.values()) {
+  if (rec.groupReplaced) replacedByLogical.set(rec.logical, rec);
+}
+const groupReplacements: Array<{
+  logical: string;
+  hostComponent: string;
+  lod: string;
+  replacedBaselineComponents: string[];
+}> = [];
+const accountedMissing = new Set<string>();
+const accountedExtra = new Set<string>();
+
+for (const [logical, hostRec] of replacedByLogical) {
+  const baselineComps = [...a.entries()]
+    .filter(([, rec]) => rec.logical === logical)
+    .map(([compId]) => compId);
+  if (baselineComps.length > 0) {
+    for (const compId of baselineComps) accountedMissing.add(compId);
+    for (const [compId, rec] of b.entries()) {
+      if (rec === hostRec) accountedExtra.add(compId);
+    }
+    groupReplacements.push({
+      logical,
+      hostComponent: [...b.entries()].find(([, rec]) => rec === hostRec)?.[0] ?? logical,
+      lod: hostRec.lod,
+      replacedBaselineComponents: baselineComps,
+    });
+  }
+}
+
+const missing = [...a.keys()].filter((k) => !b.has(k) && !accountedMissing.has(k)),
+  extra = [...b.keys()].filter((k) => !a.has(k) && !accountedExtra.has(k));
+const logicalMissing = [...logicalA].filter((k) => !logicalB.has(k)),
+  logicalExtra = [...logicalB].filter((k) => !logicalA.has(k));
 const absentImports = [...audits.values()].filter((r) => r.source !== 'osm' && !b.has(r.component));
 const result = {
   identity: right.buildingProvider.identity,
   coverage,
+  coverageByDetail,
+  waivedSummary,
   biggest,
+  topByCategory,
+  groupReplacements: {
+    count: groupReplacements.length,
+    replacedBaselineComponentCount: accountedMissing.size,
+    entries: groupReplacements,
+  },
   logical: audits.size,
   decisionDifferences: disagreements.size,
   minOutsideDistance: disagreements.size
@@ -278,6 +370,8 @@ const result = {
     : null,
   missing,
   extra,
+  logicalMissing,
+  logicalExtra,
   absentImports: absentImports.length,
   baseline,
   enabled,
@@ -286,7 +380,10 @@ fs.writeFileSync(output, JSON.stringify(result, null, 2) + '\n');
 console.log({
   logical: audits.size,
   coverage,
+  groupReplacements: groupReplacements.length,
   missing: missing.length,
   extra: extra.length,
+  logicalMissing: logicalMissing.length,
+  logicalExtra: logicalExtra.length,
   unpaired: enabled.unpaired,
 });

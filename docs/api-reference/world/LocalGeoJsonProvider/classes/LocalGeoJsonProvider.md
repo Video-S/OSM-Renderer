@@ -6,7 +6,7 @@
 
 # Class: LocalGeoJsonProvider
 
-Defined in: world/LocalGeoJsonProvider.ts:940
+Defined in: world/LocalGeoJsonProvider.ts:941
 
 Common provider interface for geographic features.
 In this version, LocalGeoJsonProvider provides the data.
@@ -22,7 +22,7 @@ Future implementations could fetch vector tiles (MVT/PMTiles) or Overpass API qu
 
 > **new LocalGeoJsonProvider**(`options?`): `LocalGeoJsonProvider`
 
-Defined in: world/LocalGeoJsonProvider.ts:949
+Defined in: world/LocalGeoJsonProvider.ts:950
 
 #### Parameters
 
@@ -40,7 +40,7 @@ Defined in: world/LocalGeoJsonProvider.ts:949
 
 > `readonly` **id**: `"local-geojson"` = `'local-geojson'`
 
-Defined in: world/LocalGeoJsonProvider.ts:941
+Defined in: world/LocalGeoJsonProvider.ts:942
 
 #### Implementation of
 
@@ -52,7 +52,7 @@ Defined in: world/LocalGeoJsonProvider.ts:941
 
 > `readonly` **name**: `"Local GeoJSON Provider"` = `'Local GeoJSON Provider'`
 
-Defined in: world/LocalGeoJsonProvider.ts:942
+Defined in: world/LocalGeoJsonProvider.ts:943
 
 #### Implementation of
 
@@ -64,7 +64,7 @@ Defined in: world/LocalGeoJsonProvider.ts:942
 
 > **getLastParseSubTimings**(): `GeoJsonParseSubTimingsMs`
 
-Defined in: world/LocalGeoJsonProvider.ts:955
+Defined in: world/LocalGeoJsonProvider.ts:956
 
 #### Returns
 
@@ -76,7 +76,7 @@ Defined in: world/LocalGeoJsonProvider.ts:955
 
 > **loadRegion**(`query?`): `Promise`\<[`ProcessedMapData`](../../../types/MapFeature/interfaces/ProcessedMapData.md)\>
 
-Defined in: world/LocalGeoJsonProvider.ts:959
+Defined in: world/LocalGeoJsonProvider.ts:960
 
 #### Parameters
 
@@ -98,7 +98,7 @@ Defined in: world/LocalGeoJsonProvider.ts:959
 
 > **parseGeoJson**(`geojson`, `explicitRegionName?`, `explicitCenter?`, `clipRadiusMeters?`, `parseOptions?`): [`ProcessedMapData`](../../../types/MapFeature/interfaces/ProcessedMapData.md)
 
-Defined in: world/LocalGeoJsonProvider.ts:982
+Defined in: world/LocalGeoJsonProvider.ts:983
 
 Parses a GeoJSON object into ProcessedMapData with strict, unambiguous diagnostic accounting.
 

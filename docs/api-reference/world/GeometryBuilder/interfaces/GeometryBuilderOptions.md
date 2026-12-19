@@ -6,7 +6,7 @@
 
 # Interface: GeometryBuilderOptions
 
-Defined in: world/GeometryBuilder.ts:213
+Defined in: world/GeometryBuilder.ts:214
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/GeometryBuilder.ts:213
 
 > `optional` **bevelEnabled?**: `boolean`
 
-Defined in: world/GeometryBuilder.ts:216
+Defined in: world/GeometryBuilder.ts:217
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/GeometryBuilder.ts:216
 
 > `optional` **buildingHeightMultiplier?**: `number`
 
-Defined in: world/GeometryBuilder.ts:214
+Defined in: world/GeometryBuilder.ts:215
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: world/GeometryBuilder.ts:214
 
 > `optional` **clipBuildingMeshes?**: `boolean`
 
-Defined in: world/GeometryBuilder.ts:221
+Defined in: world/GeometryBuilder.ts:222
 
 Optional XZ tile bounds for regional tiling; clips continuous geometry at boundaries and assigns discrete features by half-open centroid ownership.
 
@@ -40,7 +40,7 @@ Optional XZ tile bounds for regional tiling; clips continuous geometry at bounda
 
 > `optional` **infrastructureRenderOptions?**: `Partial`\<[`InfrastructureRenderOptions`](../../infrastructure/rendering/InfrastructureRenderAdapter/interfaces/InfrastructureRenderOptions.md)\>
 
-Defined in: world/GeometryBuilder.ts:218
+Defined in: world/GeometryBuilder.ts:219
 
 ***
 
@@ -48,7 +48,7 @@ Defined in: world/GeometryBuilder.ts:218
 
 > `optional` **infrastructureRenderPreview?**: [`InfrastructureRenderPreviewResult`](../../infrastructure/rendering/InfrastructureRenderAdapter/interfaces/InfrastructureRenderPreviewResult.md)
 
-Defined in: world/GeometryBuilder.ts:219
+Defined in: world/GeometryBuilder.ts:220
 
 ***
 
@@ -56,7 +56,7 @@ Defined in: world/GeometryBuilder.ts:219
 
 > `optional` **initialCameraZoom?**: `number`
 
-Defined in: world/GeometryBuilder.ts:217
+Defined in: world/GeometryBuilder.ts:218
 
 ***
 
@@ -64,7 +64,7 @@ Defined in: world/GeometryBuilder.ts:217
 
 > `optional` **maxSceneTrees?**: `number`
 
-Defined in: world/GeometryBuilder.ts:224
+Defined in: world/GeometryBuilder.ts:225
 
 Optional procedural tree cap override (default 2200 for production single-scene builds).
 
@@ -74,7 +74,7 @@ Optional procedural tree cap override (default 2200 for production single-scene 
 
 > `optional` **precomputedGlobalPlans?**: `object`
 
-Defined in: world/GeometryBuilder.ts:226
+Defined in: world/GeometryBuilder.ts:227
 
 Optional precomputed global plans/phases shared across tiles for exact cross-border continuity.
 
@@ -160,7 +160,7 @@ Optional precomputed global plans/phases shared across tiles for exact cross-bor
 
 > `optional` **roadWidthMultiplier?**: `number`
 
-Defined in: world/GeometryBuilder.ts:215
+Defined in: world/GeometryBuilder.ts:216
 
 ***
 
@@ -168,4 +168,4 @@ Defined in: world/GeometryBuilder.ts:215
 
 > `optional` **tileClipBounds?**: `WorldBox2D`
 
-Defined in: world/GeometryBuilder.ts:222
+Defined in: world/GeometryBuilder.ts:223

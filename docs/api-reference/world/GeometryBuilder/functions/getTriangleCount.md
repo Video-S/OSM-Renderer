@@ -8,7 +8,7 @@
 
 > **getTriangleCount**(`geom`): `number`
 
-Defined in: world/GeometryBuilder.ts:886
+Defined in: world/GeometryBuilder.ts:887
 
 ## Parameters
 

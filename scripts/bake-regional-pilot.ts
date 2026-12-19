@@ -36,6 +36,7 @@ import {
 
 export interface RegionalPilotBakeCliOptions {
   bagPath?: string;
+  bagRegularize?: boolean;
   config: RegionalMosaicConfig;
   outDir: string;
   indexPath: string;
@@ -97,12 +98,14 @@ export function parseRegionalPilotBakeArgs(
   let markdownOut: string | undefined;
   let maxShards: number | undefined;
   let bagPath: string | undefined;
+  let bagRegularize = false;
   let shardIds: string[] | undefined;
 
   for (const arg of argv) {
     if (arg === '--force') { force = true; continue; }
     if (arg === '--recover-corrupt') { recoverCorrupt = true; continue; }
     if (arg === '--dry-run') { dryRun = true; continue; }
+    if (arg === '--3dbag-regularize') { bagRegularize = true; continue; }
     const pivot = arg.indexOf('=');
     if (pivot < 0 || !arg.startsWith('--')) {
       throw new Error(`Unexpected argument: ${arg} (expected --key=value)`);
@@ -140,9 +143,14 @@ export function parseRegionalPilotBakeArgs(
     }
   }
 
+  if (bagRegularize && !bagPath) {
+    throw new Error('--3dbag-regularize requires --3dbag=<screened.sqlite>');
+  }
+
   return {
     config,
-    ...(bagPath ? {bagPath} : {}),
+    ...(bagPath ? { bagPath } : {}),
+    ...(bagRegularize ? { bagRegularize: true } : {}),
     outDir,
     indexPath,
     force,
@@ -371,7 +379,12 @@ export async function bakeRegionalPilot(
   }
 
   const bag = options.bagPath
-    ? new BagProvider(options.bagPath, OVERIJSSEL_PBF_EXPECTED_SHA256, options.config.contextMarginMeters)
+    ? new BagProvider(
+        options.bagPath,
+        OVERIJSSEL_PBF_EXPECTED_SHA256,
+        options.config.contextMarginMeters,
+        { regularize: Boolean(options.bagRegularize) }
+      )
     : undefined;
   const tRunStart = performance.now();
   let peakMemory = captureProcessMemorySnapshot();

@@ -6,7 +6,7 @@
 
 # Interface: PointLandmarkResolvedContext
 
-Defined in: types/MapFeature.ts:535
+Defined in: types/MapFeature.ts:536
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:535
 
 > `optional` **associationMethod?**: `"none"` \| `"shared_osm_node"` \| `"spatial_proximity"`
 
-Defined in: types/MapFeature.ts:542
+Defined in: types/MapFeature.ts:543
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:542
 
 > **baseY**: `number`
 
-Defined in: types/MapFeature.ts:536
+Defined in: types/MapFeature.ts:537
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:536
 
 > `optional` **crossingMarkingStyle?**: `"surface"` \| `"zebra"` \| `"dashes"` \| `"dots"` \| `"lines"`
 
-Defined in: types/MapFeature.ts:554
+Defined in: types/MapFeature.ts:555
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:554
 
 > `optional` **emitAttachedBench?**: `boolean`
 
-Defined in: types/MapFeature.ts:550
+Defined in: types/MapFeature.ts:551
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:550
 
 > `optional` **emitAttachedBin?**: `boolean`
 
-Defined in: types/MapFeature.ts:551
+Defined in: types/MapFeature.ts:552
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:551
 
 > `optional` **emitAttachedShelter?**: `boolean`
 
-Defined in: types/MapFeature.ts:549
+Defined in: types/MapFeature.ts:550
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:549
 
 > `optional` **hasCrossingMarkings?**: `boolean`
 
-Defined in: types/MapFeature.ts:553
+Defined in: types/MapFeature.ts:554
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:553
 
 > `optional` **hasCrossingSignals?**: `boolean`
 
-Defined in: types/MapFeature.ts:555
+Defined in: types/MapFeature.ts:556
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:555
 
 > `optional` **hasLevelCrossingBarrier?**: `boolean`
 
-Defined in: types/MapFeature.ts:557
+Defined in: types/MapFeature.ts:558
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:557
 
 > `optional` **hostId?**: `string`
 
-Defined in: types/MapFeature.ts:541
+Defined in: types/MapFeature.ts:542
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: types/MapFeature.ts:541
 
 > `optional` **hostKind?**: `"building"` \| `"railway"` \| `"road"` \| `"platform"` \| `"barrier"` \| `"ground"`
 
-Defined in: types/MapFeature.ts:540
+Defined in: types/MapFeature.ts:541
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: types/MapFeature.ts:540
 
 > `optional` **isDwarfSignal?**: `boolean`
 
-Defined in: types/MapFeature.ts:556
+Defined in: types/MapFeature.ts:557
 
 ***
 
@@ -110,7 +110,7 @@ Defined in: types/MapFeature.ts:556
 
 > `optional` **isExplicitDoor?**: `boolean`
 
-Defined in: types/MapFeature.ts:558
+Defined in: types/MapFeature.ts:559
 
 ***
 
@@ -118,7 +118,7 @@ Defined in: types/MapFeature.ts:558
 
 > `optional` **offsetX?**: `number`
 
-Defined in: types/MapFeature.ts:538
+Defined in: types/MapFeature.ts:539
 
 ***
 
@@ -126,7 +126,7 @@ Defined in: types/MapFeature.ts:538
 
 > `optional` **offsetZ?**: `number`
 
-Defined in: types/MapFeature.ts:539
+Defined in: types/MapFeature.ts:540
 
 ***
 
@@ -134,7 +134,7 @@ Defined in: types/MapFeature.ts:539
 
 > `optional` **resolvedSpanWidth?**: `number`
 
-Defined in: types/MapFeature.ts:552
+Defined in: types/MapFeature.ts:553
 
 ***
 
@@ -142,7 +142,7 @@ Defined in: types/MapFeature.ts:552
 
 > `optional` **suppressedReason?**: `"underground"` \| `"concealed_indoor"` \| `"deduplicated_stop"` \| `"metadata_only"` \| `"excluded_non_physical"`
 
-Defined in: types/MapFeature.ts:543
+Defined in: types/MapFeature.ts:544
 
 ***
 
@@ -150,4 +150,4 @@ Defined in: types/MapFeature.ts:543
 
 > **yaw**: `number`
 
-Defined in: types/MapFeature.ts:537
+Defined in: types/MapFeature.ts:538

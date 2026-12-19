@@ -95,6 +95,55 @@ Implemented in `src/server/tiles/BagProvider.ts` (policy bumped to `3dbag-v4`, r
 - Hengelo empirical `boundary-congruence` verification on `8,996` real hosts (`hengelo-s5-4km.geojson.gz`): confirmed `0.15–0.30 m` small-building recovery with `0.00%` false-positive increase at `0.50 m` shifts and `1.00 m` extensions.
 - Python syntax check (`python3 -m py_compile` on `prepare.py`, `screen.py`, `diagnose_rejections.py`, `test_prepare.py`, `test_screen.py`): passed; stdlib smoke test of `diagnose_rejections.py` on a temporary synthetic fixture: passed. Full Python `unittest` suite (`test_download.py`, `test_prepare.py`, `test_screen.py`) was **not executed in this sandbox** because `numpy`, `pyproj`, `shapely`, `mapbox_earcut`, and `fiona` are not installed; canonical 9-shard bakes, `compare-3dbag.ts`, `diagnose_rejections.py`, and owner visual/hardware QA remain open.
 
+### 0.3 Final coverage pass: `_LATEST` point-cloud classification, disagreement audit, and diagnostic reconciliation (`prepare-v3` / `3dbag-v6`, 2026-12-19)
+
+**Owner canonical nine-shard Twente progression (`v3` → `v4` → `v5`):**
+
+The owner prepared, screened, baked, and compared the canonical nine-shard (`144`-tile) Twente dataset across `v3`, `v4`, and `v5` (`prepare-v2` / `3dbag-v5`). Note: `comparison-v5.json` and `diagnostics-v5.json` were not present in the sandbox filesystem, so only the canonical numbers reported by the owner in the assignment brief are recorded below; no unattached JSON fields are inferred.
+
+| Metric | `v3` | `v4` | `v5` (`prepare-v2` / `3dbag-v5`) |
+| --- | --- | --- | --- |
+| Imported buildings | `93,822` | `118,318` | `120,437` |
+| Building coverage (count) | `66.28%` | `83.59%` | `85.08%` |
+| Footprint area coverage | `68.13%` | `86.52%` | `87.06%` |
+| LoD 2.2 buildings | `90,671` | `114,344` | `114,579` |
+
+Additional owner-verified `v5` invariants:
+- `0` missing or extra logical buildings (`logicalMissing == 0`, `logicalExtra == 0`).
+- `0` cross-shard provider decision discrepancies (`decisionDifferences == 0`).
+- `0` unpaired seam vertices (`unpaired == 0`).
+- `63` successful whole-group substitutions, including Enschede Centraal (`way/371743831`) at LoD `2.2`.
+- Total decoded triangles increased by approximately `+3.85%` relative to the OSM-only baseline; building batches decreased from `558` to `551`; non-building triangle counts remained unchanged.
+
+**WP1 — Point-cloud selection classification (`pw-selection:_LATEST`, `prepare-v3`):**
+- *Root cause:* In `v5`, `2,298` of `2,529` remaining `quality` rejections (~`1.62` percentage points of all logical buildings) were rejected with `pw-selection:_LATEST`. Upstream 3DBAG (`docs.3dbag.nl`) defines `b3_kwaliteitsindicator = (b3_bag_bag_overlap == 0) AND (b3_val3dity_lod22 == []) AND (b3_pw_selectie_reden != _HIGHEST_YET_INSUFFICIENT_COVERAGE) AND (b3_pw_selectie_reden != _LATEST_BUT_OUTDATED)`. In 3DBAG `v20250903` / Roofer, `_LATEST` (leading underscore = non-preferred branch) is emitted when the latest point cloud has **sufficient coverage** (`b3_pw_onvoldoende == False`) and is **not outdated** (outdated point clouds emit `_LATEST_BUT_OUTDATED`; insufficient coverage emits `_HIGHEST_YET_INSUFFICIENT_COVERAGE`). Upstream `b3_kwaliteitsindicator` explicitly accepts `_LATEST` when overlap is zero and `b3_val3dity_lod22 == []`. `prepare-v1` (used in `v3`/`v4`) had no allowlist and therefore accepted valid `_LATEST` buildings at LoD `2.2`; `prepare-v2` introduced `HIGH_CONFIDENCE_PW_REASONS` with `"LATEST_WITH_SUFFICIENT_COVERAGE"` instead of `"_LATEST"`, unintentionally regressing `2,298` valid `_LATEST` buildings (which also explains why LoD `2.2` count grew only `+235` from `v4` to `v5` despite `boundary-congruence` and `tiny-bag-overlap` recoveries).
+- *Implemented fix (`scripts/3dbag/prepare.py`, `PREPARE_POLICY = "prepare-v3"`):* Added `"_LATEST"` and `"LATEST"` to `HIGH_CONFIDENCE_PW_REASONS` while **preserving the explicit allowlist** (`None`, `""`, `"NONE"`, and unrecognized values remain hard-rejected as `pw-selection:...`). All hard-reject gates (`b3_pw_onvoldoende is not False`, `b3_bag_bag_overlap > 0.05`, `*OUTDATED*`) still execute strictly before the allowlist, and `_LATEST` records still pass every subsequent `b3_val3dity`, `b3_kwaliteitsindicator` (LoD `2.2` only if `True` or guarded `tiny-bag-overlap`; otherwise guarded LoD `1.3`/`1.2` fallback), solid geometry triangulation/winding/ground, `screen.py` `plan-v2`, and `BagProvider.ts` footprint/height/neighbour/group checks.
+
+**WP2 — Remaining footprint disagreements (`7,866` in `v5`: `<0.50`: `708`, `0.50–0.78`: `4,000`, `0.78–0.85`: `1,661`, `0.85–0.90`: `1,440`, `>=0.90`: `57`):**
+- *Audit findings:* Full code audit of `measure()`, `common()`, `symmetricBoundaryHausdorff()`, and `selectShell()` in `src/server/tiles/BagProvider.ts` confirmed **no coordinate-projection, winding, clipping, or numerical defect**.
+  - The `57` rejections at `IoU >= 0.90` fail `centroidOffsetM <= 1.0 m`, which occurs on large footprints where an asymmetric wing, extension, or shifted end-wall displaces the centroid by `> 1.0 m` (e.g. a `100 m × 40 m` warehouse vs `105 m × 40 m`: `IoU = 0.952`, `centroidOffsetM = 2.5 m`, `hausdorffM = 5.0 m`). Retaining `centroidOffsetM <= 1.0 m` is an essential spatial safety guard.
+  - The `3,101` rejections in `0.78–0.90` IoU failed `boundary-congruence` (`hausdorffM <= 0.35 m`, `centroidOffsetM <= 0.35 m`, `areaRatio >= 0.80`, matching hole count). Because unaltered BAG imports in Dutch OSM agree with 3DBAG to `1–3 cm` (`IoU >= 0.97`), these `0.78–0.90` rejections reflect real geometric divergence: post-2014 additions/extensions (`63.5%` of Hengelo OSM hosts carry `source:date = 2014`), different footprint conventions (BAG roof-overhang/gallery projections vs OSM ground-wall footprints or courtyard holes), or `0.4–1.5 m` manual digitization offsets. Relaxing `hausdorffM` or `IoU` further would detach walls from OSM entrances/doors, barriers, and footpaths.
+- *Decision & changes (`BagProvider.ts`, `POLICY_BASE = "3dbag-v6"`):*
+  - **Retained all validated geometric acceptance thresholds unchanged** (no proximity matching, generalized spatial conflation, or threshold relaxation).
+  - Replaced the speculative `'extension-or-remodel'` disagreement label with the purely geometric `'partial-footprint-mismatch'` (and `'remodel-or-split-in-3dbag'` with `'partial-overlap-in-3dbag'` in read-only `unavailable` diagnostics), because footprint geometry metrics alone do not establish historical modification.
+  - Enriched `diagnose_rejections.py` disagreement output with `byIouAndDetail`, `byHausdorffBucket`, `byCentroidBucket`, `byAreaRatioBucket`, `topMidIouExamples` (`0.78–0.90`), and `topHighIouExamples` (`>=0.90`).
+
+**WP3 — Diagnostic tooling correction (`scripts/3dbag/diagnose_rejections.py`):**
+- *Root cause:* Canonical execution failed with `KeyError: 'studyUtmBounds'` because compact `RegionalMosaicIndex` (`mosaic.json`) shard entries store only `{ id, file }` without inline `studyUtmBounds`.
+- *Permanent fix:* Added `resolve_shard_pack_path()`, `resolve_sidecar_path()`, and `resolve_shard_bounds()` which open each shard SQLite pack (`candidate_dir / shard["file"]`) read-only and reconstruct exact UTM bounds from `metadata` (`tile_size_meters`, `min_tx`, `max_tx`, `min_ty`, `max_ty`) using `TileGrid.ts`'s exact integer-tile formula (`min_tx * tile_size`, `(max_tx + 1) * tile_size`, `min_ty * tile_size`, `(max_ty + 1) * tile_size`), falling back to inline `shard["studyUtmBounds"]` only when the pack file is absent. Logical counts, boundary inequalities (`< min / >= max`), and multi-component area sums reconcile identically with `scripts/compare-3dbag.ts`. Added pure-stdlib Python regression test suite `scripts/3dbag/test_diagnose.py` exercising the actual compact `mosaic.json` + shard SQLite metadata layout.
+
+**Realistic coverage ceiling & conclusion of coverage work:**
+- Recovering the `~2,298` misclassified `_LATEST` buildings in `prepare-v3` / `3dbag-v6` is expected to bring canonical nine-shard coverage to approximately **`~86.5–87%`** by building count and **`~88.5–89%`** by footprint area (exact figures to be confirmed by the owner's `v6` run), with remaining fallbacks dominated by genuine `overijssel-261114` vs `v20250903` dataset differences (`unavailable`, `no-single-id`, real `disagreement`), unavoidable source quality limits (insufficient/outdated point clouds, `>0.05 m²` overlaps), and intentional structural/safety exclusions (`open-or-elevated`, `group` safety gates, `neighbour`, `screen.py` infrastructure vetoes). This establishes the realistic geographically faithful ceiling without proximity matching or threshold relaxation.
+- Geometric regularization (`--3dbag-regularize` / `BuildingShellRegularizer.ts`) remains **unchanged and disabled by default** (`3dbag-v6-reg` only if opted in) and is formally deferred to a **future experimental research ticket** outside `TKT-055`.
+
+**Sandbox verification (`prepare-v3` / `3dbag-v6`, 2026-12-19, Linux x64, canonical `data/osm/`, `v5` JSON artifacts, and Python geospatial packages absent):**
+- `python3 -m py_compile scripts/3dbag/*.py`: pass across all 6 Python modules (`download.py`, `prepare.py`, `screen.py`, `diagnose_rejections.py`, `test_prepare.py`, `test_diagnose.py`, plus existing `test_download.py`, `test_screen.py`, `conflicts.py`, `review_rejections.py`).
+- `python3 -m unittest discover -s scripts/3dbag -p 'test_diagnose.py' -v`: **2 passed, 0 failed** (verifies compact `mosaic.json` SQLite shard-bounds reconstruction, seam-boundary ownership inequalities, multi-component area summation, and disagreement/quality/unavailable reconciliation).
+- `BagProvider.test.ts`: **17 passed, 0 failed** (includes new `3dbag-v6` policy versioning & high-IoU `centroid-only` large-building safety guard test).
+- 10-suite focused TS batch (`BagProvider`, `BuildingVolumes`, `BuildingReview`, `BuildingBatching`, `MissingBuildingRemediation`, `LocalPhysicalObjects`, `TilingM1bCodecAndRegistry`, `TilingM1bBakeAndVerify`, `TilingRegionalMosaic`, `RegionalMosaicIdentityAndZoomPolicy`): **77 passed, 0 failed, 1 skipped** (offline canonical SQLite absent).
+- `npm run docs:api`, `npm run lint`, and `npm run build`: verified clean.
+- **Not executed in sandbox (remaining owner closure gates):** Python geospatial `unittest` suite (`test_download.py`, `test_prepare.py`, `test_screen.py` in pinned Python 3.12 venv), canonical nine-shard `prepare-v3` / `screen.py` (`plan-v2`) / `3dbag-v6` bake + `compare-3dbag.ts` + `diagnose_rejections.py`, and owner visual/hardware QA sign-off for formal `TKT-055` closure.
+
 The original December 17 continuation account below is retained as historical evidence, not the current workspace state. For new validation commands use `main`, not the original historical feature revision.
 
 ## 1. Scope and revision
@@ -220,10 +269,10 @@ Check-Exit 'Download and SHA verification'
 Copy-Item "$cache/manifest.json" "$lab/source-manifest.json"
 $m = Get-Content "$lab/source-manifest.json" -Raw | ConvertFrom-Json
 if ($m.missing.Count -ne 0) { throw 'Incomplete source cache' }
-$raw = Join-Path $lab 'prepared-v2.sqlite'
-$screened = Join-Path $lab 'screened-v2-plan-v2.sqlite'
+$raw = Join-Path $lab 'prepared-v3.sqlite'
+$screened = Join-Path $lab 'screened-v3-plan-v2.sqlite'
 & $py scripts/3dbag/prepare.py $cache $idx $raw --workers 3 2>&1 | Tee-Object "$lab/prepare.txt"
-Check-Exit 'Prepare (prepare-v2)'
+Check-Exit 'Prepare (prepare-v3)'
 & $py scripts/3dbag/screen.py $raw $idx $screened 2>&1 | Tee-Object "$lab/screen.txt"
 Check-Exit 'Screen (plan-v2)'
 Get-Item $raw,$screened | Select-Object Name,Length
@@ -237,7 +286,7 @@ To verify an existing complete source manifest without redownloading valid cache
 Check-Exit 'Replay manifest and cached tile hashes'
 ```
 
-This updates the cache manifest timestamp; retain the archived original. Because `prepare-v2` updates quality recovery, BAG ref normalization, and global ambiguity scanning, re-run `prepare.py` and `screen.py` into fresh SQLite files (reusing the existing bulk CityJSON `$cache` without re-downloading tiles). Never pass an already screened database to `screen.py`. On Windows choose fewer workers if memory requires it; record the choice. Retain logs and manifest; preparation and screening currently print elapsed seconds, but peak RSS must be collected separately if needed.
+This updates the cache manifest timestamp; retain the archived original. Because `prepare-v3` updates `b3_pw_selectie_reden` (`_LATEST` / `LATEST`) classification, re-run `prepare.py` and `screen.py` into fresh SQLite files (reusing the existing bulk CityJSON `$cache` without re-downloading tiles). Never pass an already screened database to `screen.py`. On Windows choose fewer workers if memory requires it; record the choice. Retain logs and manifest; preparation and screening currently print elapsed seconds, but peak RSS must be collected separately if needed.
 
 ### C. Matched bakes, comparison and rejection diagnostics
 
@@ -248,23 +297,23 @@ if ((Test-Path $base) -or (Test-Path $bag)) { throw 'Choose fresh candidate dire
 node --import tsx scripts/bake-regional-pilot.ts @plan "--out-dir=$base" 2>&1 | Tee-Object "$lab/osm-bake.txt"
 Check-Exit 'OSM-only bake'
 node --import tsx scripts/bake-regional-pilot.ts @plan "--out-dir=$bag" "--3dbag=$screened" 2>&1 | Tee-Object "$lab/bag-bake.txt"
-Check-Exit '3DBAG v5 bake'
+Check-Exit '3DBAG v6 bake'
 node --import tsx scripts/verify-regional-mosaic.ts "--index=$base/mosaic.json"
 Check-Exit 'OSM pack verification'
 node --import tsx scripts/verify-regional-mosaic.ts "--index=$bag/mosaic.json"
 Check-Exit '3DBAG pack verification'
-node --import tsx scripts/compare-3dbag.ts $base $bag "$lab/comparison-v5.json"
+node --import tsx scripts/compare-3dbag.ts $base $bag "$lab/comparison-v6.json"
 Check-Exit 'Matched comparison'
-& $py scripts/3dbag/diagnose_rejections.py $screened $idx $bag --out "$lab/diagnostics-v5.json" 2>&1 | Tee-Object "$lab/diagnostics-v5.txt"
+& $py scripts/3dbag/diagnose_rejections.py $screened $idx $bag --out "$lab/diagnostics-v6.json" 2>&1 | Tee-Object "$lab/diagnostics-v6.txt"
 Check-Exit 'Rejection diagnostics'
-$c = Get-Content "$lab/comparison-v5.json" -Raw | ConvertFrom-Json
+$c = Get-Content "$lab/comparison-v6.json" -Raw | ConvertFrom-Json
 $c.coverageSummary | ConvertTo-Json -Depth 8
 $c | Select-Object preparePolicy,screenPolicy,logical,decisionDifferences,minOutsideDistance,absentImports,missing,extra,groupReplacements | ConvertTo-Json -Depth 6
 $c.enabled | ConvertTo-Json -Depth 8
 Write-Host "Artifacts: $lab"
 ```
 
-Inspect `coverageSummary` (both count-based and area-weighted shares, `byLod`, `byCategory`, `byDetail`, `waivedChecks`, and `ceilingBreakdown`), `diagnostics-v5.json` (`unavailable`, `disagreement`, `quality`, and `dbQualityBreakdown`), plus `missing`/`extra` IDs, `absentImports`, `enabled.unpaired`, `enabled.discrepantCrossings`, `decisionDifferences`, `nonBuildingChangedTiles`, `groupReplacements`, and the largest rejection samples. Explain all discrepancies; do not accept solely on a successful command. Compare against identical procedural baseline, not a prior accepted pack. Preserve evidence and report exact errors before doing another full bake.
+Inspect `coverageSummary` (both count-based and area-weighted shares, `byLod`, `byCategory`, `byDetail`, `waivedChecks`, and `ceilingBreakdown`), `diagnostics-v6.json` (`unavailable`, `disagreement` including `byIouAndDetail` / `byHausdorffBucket` / `byCentroidBucket` / `topMidIouExamples` / `topHighIouExamples`, `quality`, and `dbQualityBreakdown`), plus `missing`/`extra` IDs, `absentImports`, `enabled.unpaired`, `enabled.discrepantCrossings`, `decisionDifferences`, `nonBuildingChangedTiles`, `groupReplacements`, and the largest rejection samples. Verify that `diagnostics-v6.json` `totalLogical`, `totalAreaM2`, and `imported` reconcile identically with `comparison-v6.json`. Explain all discrepancies; do not accept solely on a successful command. Compare against identical procedural baseline, not a prior accepted pack. Preserve evidence and report exact errors before doing another full bake.
 
 ### D. Owner visual and optional hardware comparison
 

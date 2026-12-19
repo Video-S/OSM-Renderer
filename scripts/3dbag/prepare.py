@@ -12,7 +12,7 @@ from download import digest, BASE
 utm = Transformer.from_crs(28992, 25832, always_xy=True)
 lods = ("1.2", "1.3", "2.2")
 
-PREPARE_POLICY = "prepare-v2"
+PREPARE_POLICY = "prepare-v3"
 
 # Matches screen.py's exact 0.05 m² provider-overlap tolerance. Tiny BAG-vs-BAG slivers <= 0.05 m²
 # are allowed through prepare.py and still verified pairwise in screen.py and BagProvider.ts.
@@ -24,13 +24,23 @@ FALLBACK_MIN_HEIGHT_M = 1.5
 FALLBACK_MAX_RMSE_M = 1.5
 TINY_OVERLAP_LOD22_MAX_RMSE_M = 1.0
 
+# Recognized 3DBAG / Roofer `b3_pw_selectie_reden` values representing sufficient, non-outdated
+# point-cloud coverage. In 3DBAG v20250903+, `_LATEST` (leading underscore = non-preferred branch)
+# denotes a sufficient-coverage, non-outdated latest point cloud (outdated clouds emit
+# `_LATEST_BUT_OUTDATED`, poor coverage emits `_HIGHEST_YET_INSUFFICIENT_COVERAGE`), and upstream
+# `b3_kwaliteitsindicator` accepts `_LATEST` whenever overlap == 0 and `b3_val3dity_lod22 == []`.
+# Keeping an explicit allowlist ensures unknown/null/NONE values stay rejected; accepted reasons
+# still pass b3_pw_onvoldoende, overlap, val3dity, b3_kwaliteitsindicator, solid geometry,
+# screen.py, and BagProvider.ts checks.
 HIGH_CONFIDENCE_PW_REASONS = frozenset(
     (
         "PREFERRED_AND_LATEST",
-        "LATEST_WITH_SUFFICIENT_COVERAGE",
-        "PREFERRED_BUT_NOT_LATEST",
         "PREFERRED_NOT_LATEST",
+        "PREFERRED_BUT_NOT_LATEST",
         "LATEST_WITH_MUTATION",
+        "LATEST_WITH_SUFFICIENT_COVERAGE",
+        "_LATEST",
+        "LATEST",
     )
 )
 PARTIAL_COVERAGE_PW_REASONS = frozenset(

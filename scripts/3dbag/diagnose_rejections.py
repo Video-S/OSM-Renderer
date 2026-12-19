@@ -43,6 +43,46 @@ def iou_bucket(iou):
     return ">=0.90"
 
 
+def hausdorff_bucket(val):
+    if val is None:
+        return "unknown"
+    if val < 0.25:
+        return "<0.25m"
+    if val <= 0.35:
+        return "0.25-0.35m"
+    if val <= 0.50:
+        return "0.35-0.50m"
+    if val <= 0.75:
+        return "0.50-0.75m"
+    if val <= 1.50:
+        return "0.75-1.50m"
+    return ">=1.50m"
+
+
+def centroid_bucket(val):
+    if val is None:
+        return "unknown"
+    if val <= 0.35:
+        return "<=0.35m"
+    if val <= 0.75:
+        return "0.35-0.75m"
+    if val <= 1.00:
+        return "0.75-1.00m"
+    return ">1.00m"
+
+
+def area_ratio_bucket(val):
+    if val is None:
+        return "unknown"
+    if val < 0.50:
+        return "<0.50"
+    if val < 0.80:
+        return "0.50-0.80"
+    if val < 0.90:
+        return "0.80-0.90"
+    return ">=0.90"
+
+
 def overlap_bucket(val):
     if val is None or val == 0:
         return "0"
@@ -55,6 +95,59 @@ def overlap_bucket(val):
     if f <= 0.5:
         return "(0.05,0.5]"
     return ">0.5"
+
+
+def resolve_shard_pack_path(candidate_dir, shard):
+    """Resolve the SQLite pack file for a mosaic shard entry (`{id, file}`)."""
+    file_name = shard.get("file") or (shard["id"] + ".sqlite")
+    return candidate_dir / file_name
+
+
+def resolve_sidecar_path(candidate_dir, shard):
+    """Resolve the `*.sqlite.buildings.json` sidecar file for a mosaic shard entry."""
+    file_name = shard.get("file") or (shard["id"] + ".sqlite")
+    return candidate_dir / (file_name + ".buildings.json")
+
+
+def resolve_shard_bounds(candidate_dir, shard):
+    """Reconstruct exact shard UTM bounds matching TileGrid.ts & TilePackSqliteStore.ts.
+
+    Compact `mosaic.json` entries store `{ id, file }` without `studyUtmBounds`. Authoritative
+    bounds come from the shard SQLite pack's `metadata` table (`tile_size_meters`, `min_tx`,
+    `max_tx`, `min_ty`, `max_ty`):
+        minEasting  = min_tx * tile_size_meters
+        maxEasting  = (max_tx + 1) * tile_size_meters
+        minNorthing = min_ty * tile_size_meters
+        maxNorthing = (max_ty + 1) * tile_size_meters
+    Falls back to legacy inline `shard["studyUtmBounds"]` only if the SQLite pack is absent.
+    """
+    pack_path = resolve_shard_pack_path(candidate_dir, shard)
+    if pack_path.exists():
+        with closing(
+            sqlite3.connect(pack_path.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as pack_db:
+            meta = dict(pack_db.execute("select key, value from metadata").fetchall())
+        required = ("tile_size_meters", "min_tx", "max_tx", "min_ty", "max_ty")
+        missing = [k for k in required if k not in meta]
+        if missing:
+            raise ValueError(f"Shard pack {pack_path} metadata missing keys: {missing}")
+        tile_size = float(meta["tile_size_meters"])
+        min_tx = int(meta["min_tx"])
+        max_tx = int(meta["max_tx"])
+        min_ty = int(meta["min_ty"])
+        max_ty = int(meta["max_ty"])
+        return dict(
+            minEasting=min_tx * tile_size,
+            maxEasting=(max_tx + 1) * tile_size,
+            minNorthing=min_ty * tile_size,
+            maxNorthing=(max_ty + 1) * tile_size,
+        )
+    if "studyUtmBounds" in shard:
+        return shard["studyUtmBounds"]
+    raise FileNotFoundError(
+        f"Cannot determine UTM bounds for shard {shard.get('id')!r}: "
+        f"pack {pack_path} not found and no studyUtmBounds in mosaic.json"
+    )
 
 
 def _add_metric(bucket_map, key, area):
@@ -78,12 +171,15 @@ def _format_map(bucket_map, total_count, total_area):
     return rows
 
 
-def diagnose(bag_path, osm_path, candidate_dir, out_path=None):
+def diagnose(bag_path, osm_path, candidate_dir, out_path=None, quiet=False):
+    bag_path = pathlib.Path(bag_path)
+    osm_path = pathlib.Path(osm_path)
+    candidate_dir = pathlib.Path(candidate_dir)
     mosaic = json.loads((candidate_dir / "mosaic.json").read_text(encoding="utf-8"))
     audits = {}
     for shard in mosaic["shards"]:
-        bounds = shard["studyUtmBounds"]
-        sidecar = candidate_dir / (shard["id"] + ".sqlite.buildings.json")
+        bounds = resolve_shard_bounds(candidate_dir, shard)
+        sidecar = resolve_sidecar_path(candidate_dir, shard)
         for r in json.loads(sidecar.read_text(encoding="utf-8")):
             if (
                 r["e"] < bounds["minEasting"]
@@ -109,7 +205,13 @@ def diagnose(bag_path, osm_path, candidate_dir, out_path=None):
     unavail_by_type = defaultdict(lambda: dict(count=0, area=0.0))
     disagree_by_detail = defaultdict(lambda: dict(count=0, area=0.0))
     disagree_by_iou = defaultdict(lambda: dict(count=0, area=0.0))
+    disagree_by_iou_detail = defaultdict(lambda: dict(count=0, area=0.0))
+    disagree_by_hausdorff = defaultdict(lambda: dict(count=0, area=0.0))
+    disagree_by_centroid = defaultdict(lambda: dict(count=0, area=0.0))
+    disagree_by_area_ratio = defaultdict(lambda: dict(count=0, area=0.0))
     disagree_by_area = defaultdict(lambda: dict(count=0, area=0.0))
+    disagree_mid_iou_examples = []
+    disagree_high_iou_examples = []
     quality_by_detail = defaultdict(lambda: dict(count=0, area=0.0))
     quality_by_pw = defaultdict(lambda: dict(count=0, area=0.0))
     quality_by_overlap = defaultdict(lambda: dict(count=0, area=0.0))
@@ -169,7 +271,11 @@ def diagnose(bag_path, osm_path, candidate_dir, out_path=None):
                 else (
                     r["reason"]
                     if r.get("reason")
-                    else (f"{r['source']}:group-replaced" if r.get("groupReplaced") else f"{r['source']}:single")
+                    else (
+                        f"{r['source']}:group-replaced"
+                        if r.get("groupReplaced")
+                        else f"{r['source']}:single"
+                    )
                 )
             )
             _add_metric(cat_stats, cat, area)
@@ -185,9 +291,28 @@ def diagnose(bag_path, osm_path, candidate_dir, out_path=None):
                 _add_metric(unavail_by_type, str(tags.get("building") or "unknown"), area)
             elif reason == "disagreement":
                 m = r.get("metrics") or {}
-                _add_metric(disagree_by_detail, r.get("detail") or "unclassified", area)
-                _add_metric(disagree_by_iou, iou_bucket(m.get("iou")), area)
+                d_label = r.get("detail") or "unclassified"
+                ib = iou_bucket(m.get("iou"))
+                _add_metric(disagree_by_detail, d_label, area)
+                _add_metric(disagree_by_iou, ib, area)
+                _add_metric(disagree_by_iou_detail, f"{ib}|{d_label}", area)
+                _add_metric(disagree_by_hausdorff, hausdorff_bucket(m.get("hausdorffM")), area)
+                _add_metric(disagree_by_centroid, centroid_bucket(m.get("centroidOffsetM")), area)
+                _add_metric(disagree_by_area_ratio, area_ratio_bucket(m.get("areaRatio")), area)
                 _add_metric(disagree_by_area, area_bucket(area), area)
+                iou_val = m.get("iou")
+                if isinstance(iou_val, (int, float)):
+                    sample = dict(
+                        id=r["id"],
+                        ref=r.get("ref"),
+                        areaM2=round(area, 2),
+                        detail=d_label,
+                        metrics=m,
+                    )
+                    if 0.78 <= iou_val < 0.90:
+                        disagree_mid_iou_examples.append(sample)
+                    elif iou_val >= 0.90:
+                        disagree_high_iou_examples.append(sample)
             elif reason == "quality":
                 _add_metric(quality_by_detail, r.get("detail") or "unclassified", area)
                 rec = bag_db.execute(
@@ -207,6 +332,9 @@ def diagnose(bag_path, osm_path, candidate_dir, out_path=None):
                         f"|v12={q.get('b3_val3dity_lod12') in ('[]', [])}"
                     )
                     _add_metric(quality_by_flags, flag_key, area)
+
+    disagree_mid_iou_examples.sort(key=lambda x: (-x["areaM2"], x["id"]))
+    disagree_high_iou_examples.sort(key=lambda x: (-x["areaM2"], x["id"]))
 
     imported_count = sum(cat_stats[k]["count"] for k in ("2.2", "1.3", "1.2") if k in cat_stats)
     imported_area = sum(cat_stats[k]["area"] for k in ("2.2", "1.3", "1.2") if k in cat_stats)
@@ -236,7 +364,13 @@ def diagnose(bag_path, osm_path, candidate_dir, out_path=None):
         disagreement=dict(
             byDetail=_format_map(disagree_by_detail, total_count, total_area),
             byIouBucket=_format_map(disagree_by_iou, total_count, total_area),
+            byIouAndDetail=_format_map(disagree_by_iou_detail, total_count, total_area),
+            byHausdorffBucket=_format_map(disagree_by_hausdorff, total_count, total_area),
+            byCentroidBucket=_format_map(disagree_by_centroid, total_count, total_area),
+            byAreaRatioBucket=_format_map(disagree_by_area_ratio, total_count, total_area),
             byAreaBucket=_format_map(disagree_by_area, total_count, total_area),
+            topMidIouExamples=disagree_mid_iou_examples[:10],
+            topHighIouExamples=disagree_high_iou_examples[:10],
         ),
         quality=dict(
             byDetail=_format_map(quality_by_detail, total_count, total_area),
@@ -247,8 +381,10 @@ def diagnose(bag_path, osm_path, candidate_dir, out_path=None):
     )
     rendered = json.dumps(report, indent=2) + "\n"
     if out_path:
-        out_path.write_text(rendered, encoding="utf-8")
-    print(rendered)
+        pathlib.Path(out_path).write_text(rendered, encoding="utf-8")
+    if not quiet:
+        print(rendered)
+    return report
 
 
 if __name__ == "__main__":

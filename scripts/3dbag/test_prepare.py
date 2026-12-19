@@ -162,16 +162,93 @@ class Study(unittest.TestCase):
         self.assertEqual(res["reason"], "quality")
         self.assertEqual(res["qualityDetail"], "partial-coverage-glass-roof")
 
-        # 6. Outdated point cloud -> always hard rejected!
+        # 6. Outdated point cloud -> always hard rejected (both with and without leading underscore)!
+        for outdated_reason in ("LATEST_BUT_OUTDATED", "_LATEST_BUT_OUTDATED"):
+            obj, objects, vertices, _, _ = _make_building_fixture(
+                height=4.0,
+                attrs_override=dict(
+                    b3_pw_selectie_reden=outdated_reason, b3_kwaliteitsindicator=False
+                ),
+            )
+            res = compile_building(obj, objects, vertices)
+            self.assertEqual(res["reason"], "quality")
+            self.assertEqual(res["qualityDetail"], "outdated-pointcloud")
+
+    def test_pw_selection_reason_classification_v3(self):
+        from prepare import PREPARE_POLICY
+
+        self.assertEqual(PREPARE_POLICY, "prepare-v3")
+
+        # 1. Canonical `_LATEST` with sufficient coverage & b3_kwaliteitsindicator=True -> LoD 2.2.
         obj, objects, vertices, _, _ = _make_building_fixture(
             height=4.0,
             attrs_override=dict(
-                b3_pw_selectie_reden="LATEST_BUT_OUTDATED", b3_kwaliteitsindicator=False
+                b3_pw_selectie_reden="_LATEST",
+                b3_pw_onvoldoende=False,
+                b3_kwaliteitsindicator=True,
+                b3_bag_bag_overlap=0.0,
             ),
         )
         res = compile_building(obj, objects, vertices)
+        self.assertEqual(res["lod"], "2.2")
+        self.assertNotIn("qualityFallback", res)
+
+        # 2. `_LATEST` does NOT bypass b3_kwaliteitsindicator=False -> guarded LoD 1.3 fallback only.
+        obj, objects, vertices, _, _ = _make_building_fixture(
+            height=4.0,
+            attrs_override=dict(
+                b3_pw_selectie_reden="_LATEST",
+                b3_pw_onvoldoende=False,
+                b3_kwaliteitsindicator=False,
+                b3_bag_bag_overlap=0.0,
+                b3_rmse_lod13=0.4,
+            ),
+        )
+        res = compile_building(obj, objects, vertices)
+        self.assertEqual(res["lod"], "1.3")
+        self.assertEqual(res["qualityFallback"], "quality-indicator-lower-lod")
+        self.assertEqual(res["attempts"]["2.2"], "quality-indicator")
+
+        # 3. `_LATEST` with insufficient point cloud or >0.05 m² overlap -> still hard rejected.
+        obj, objects, vertices, _, _ = _make_building_fixture(
+            height=4.0,
+            attrs_override=dict(b3_pw_selectie_reden="_LATEST", b3_pw_onvoldoende=True),
+        )
+        res = compile_building(obj, objects, vertices)
         self.assertEqual(res["reason"], "quality")
-        self.assertEqual(res["qualityDetail"], "outdated-pointcloud")
+        self.assertEqual(res["qualityDetail"], "insufficient-pointcloud")
+
+        obj, objects, vertices, _, _ = _make_building_fixture(
+            height=4.0,
+            attrs_override=dict(b3_pw_selectie_reden="_LATEST", b3_bag_bag_overlap=0.20),
+        )
+        res = compile_building(obj, objects, vertices)
+        self.assertEqual(res["reason"], "quality")
+        self.assertEqual(res["qualityDetail"], "bag-overlap")
+
+        # 4. Canonical `_HIGHEST_YET_INSUFFICIENT_COVERAGE` -> skips LoD 2.2, recovers guarded LoD 1.3.
+        obj, objects, vertices, _, _ = _make_building_fixture(
+            height=4.0,
+            attrs_override=dict(
+                b3_pw_selectie_reden="_HIGHEST_YET_INSUFFICIENT_COVERAGE",
+                b3_kwaliteitsindicator=False,
+                b3_rmse_lod13=0.5,
+            ),
+        )
+        res = compile_building(obj, objects, vertices)
+        self.assertEqual(res["lod"], "1.3")
+        self.assertEqual(res["qualityFallback"], "partial-coverage-lower-lod")
+        self.assertEqual(res["attempts"]["2.2"], "partial-coverage")
+
+        # 5. Explicit allowlist preserved: null, NONE, and unrecognized reasons stay rejected.
+        for bad_reason in (None, "", "NONE", "UNRECOGNIZED_REASON"):
+            obj, objects, vertices, _, _ = _make_building_fixture(
+                height=4.0,
+                attrs_override=dict(b3_pw_selectie_reden=bad_reason),
+            )
+            res = compile_building(obj, objects, vertices)
+            self.assertEqual(res["reason"], "quality")
+            self.assertEqual(res["qualityDetail"], f"pw-selection:{bad_reason}")
 
     def test_ref_normalization_and_active_building_filter(self):
         self.assertEqual(normalize_bag_ref("0153100000261851"), "0153100000261851")

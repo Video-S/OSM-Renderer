@@ -353,8 +353,8 @@ test('--3dbag-regularize requires --3dbag and changes provider identity cleanly'
     pReg.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  assert.ok(pPlain.identity.startsWith('3dbag-v5-'));
-  assert.ok(pReg.identity.startsWith('3dbag-v5-reg-'));
+  assert.ok(pPlain.identity.startsWith('3dbag-v6-'));
+  assert.ok(pReg.identity.startsWith('3dbag-v6-reg-'));
   assert.notEqual(pPlain.identity, pReg.identity);
 });
 
@@ -1177,7 +1177,7 @@ test('3dbag-v5: scale-consistent boundary-congruence recovers small sheds while 
   assert.ok(byId.get('way/601').metrics.hausdorffM <= 0.21);
 
   assert.equal(byId.get('way/602').reason, 'disagreement');
-  assert.equal(byId.get('way/602').detail, 'extension-or-remodel', '3m extension must be rejected');
+  assert.equal(byId.get('way/602').detail, 'partial-footprint-mismatch', '3m protrusion must be rejected');
   assert.ok(byId.get('way/602').metrics.hausdorffM >= 2.9);
 
   assert.equal(byId.get('way/603').reason, 'disagreement');
@@ -1321,7 +1321,7 @@ test('3dbag-v5: quality fallback defense-in-depth and unavailable forensic class
   assert.equal(byId.get('way/704').metrics.candidateRef, '0153100000699901');
 
   assert.equal(byId.get('way/705').source, 'osm');
-  assert.equal(byId.get('way/705').detail, 'remodel-or-split-in-3dbag');
+  assert.equal(byId.get('way/705').detail, 'partial-overlap-in-3dbag');
 
   assert.equal(byId.get('way/706').source, 'osm');
   assert.equal(byId.get('way/706').detail, 'non-pand-bag-id');
@@ -1334,5 +1334,52 @@ test('3dbag-v5: quality fallback defense-in-depth and unavailable forensic class
 
   disposeIngestedStudyRegionPlans(ing);
 });
+
+test('3dbag-v6: policy identity versioning and high-IoU large-footprint centroid-only safety guard', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-v6-guard-'));
+  const refLarge = '0153100000700001';
+  // 100m x 40m hall (4,000 m²) vs 105m x 40m (4,200 m²) shifted at one end -> IoU = 4000/4200 ≈ 0.952
+  // (>= 0.90), yet centroid shifts by 2.5 m (> 1.0 m) and end-wall Hausdorff = 5.0 m -> MUST stay rejected!
+  const hallOsm = rectRing(0, 0, 100, 40);
+  const hallBag = rectRing(0, 0, 105, 40);
+  const bag = makeMultiBagDb(dir, [{ ref: refLarge, row: makeBoxRow(hallBag, 10, '2.2') }], {
+    name: 'guard.sqlite',
+  });
+  const bagReg = new BagProvider(path.join(dir, 'guard.sqlite'), sha, 1024, { regularize: true });
+  t.after(() => {
+    bagReg.close();
+    bag.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  assert.ok(bag.identity.startsWith('3dbag-v6-'), `expected 3dbag-v6 identity, got ${bag.identity}`);
+  assert.ok(
+    bagReg.identity.startsWith('3dbag-v6-reg-'),
+    `expected 3dbag-v6-reg identity, got ${bagReg.identity}`,
+  );
+
+  let audit: any[] = [];
+  const ing = ingestCanonicalStudyGeoJson(
+    {
+      type: 'FeatureCollection',
+      features: [polyFeature('way/801', hallOsm, { building: 'warehouse', 'ref:bag': refLarge })],
+    },
+    anchor,
+    {
+      onBuildingVolumes: (all, res) => {
+        audit = bag.apply(all, res, anchor);
+      },
+    },
+  );
+  const rec = audit.find((r) => r.id === 'way/801');
+  assert.equal(rec.source, 'osm');
+  assert.equal(rec.reason, 'disagreement');
+  assert.equal(rec.detail, 'centroid-only');
+  assert.ok(rec.metrics.iou >= 0.95);
+  assert.ok(rec.metrics.centroidOffsetM >= 2.49);
+  assert.ok(rec.metrics.hausdorffM >= 4.99);
+  disposeIngestedStudyRegionPlans(ing);
+});
+
 
 

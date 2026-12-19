@@ -13,7 +13,7 @@ type Polygon = B['footprint'];
 type Point = [number, number];
 type Box2D = { minX: number; maxX: number; minZ: number; maxZ: number };
 
-const POLICY_BASE = '3dbag-v5';
+const POLICY_BASE = '3dbag-v6';
 const OPEN_BUILDING_TYPES = new Set(['roof', 'carport', 'canopy', 'grandstand', 'shelter']);
 
 // Conservative shared-wall / RD-to-WGS84 rounding sliver thresholds.
@@ -446,6 +446,8 @@ export function selectShell(row: Row, footprint: Polygon, E: number, N: number) 
     ) {
       boundaryCongruence = true;
     } else {
+      // Purely geometric disagreement taxonomy (avoids speculating whether divergence stems from
+      // a historical extension/remodel, footprint representation difference, or digitization offset).
       const detail = !holesMatch
         ? 'hole-mismatch'
         : iou >= 0.9 && centroidOffsetM > 1
@@ -455,7 +457,7 @@ export function selectShell(row: Row, footprint: Polygon, E: number, N: number) 
               centroidOffsetM <= MODERATE_SHIFT_MAX_CENTROID_M
             ? 'moderate-edge-shift'
             : iou >= 0.5
-              ? 'extension-or-remodel'
+              ? 'partial-footprint-mismatch'
               : 'severe-mismatch';
       throw new ShellSelectionError(
         'disagreement',
@@ -854,7 +856,7 @@ export class BagProvider {
         }
         if (bestId && bestIou >= 0.2) {
           return {
-            detail: 'remodel-or-split-in-3dbag',
+            detail: 'partial-overlap-in-3dbag',
             metrics: { iou: bestIou, centroidOffsetM: bestCentroid, candidateRef: bestId },
           };
         }

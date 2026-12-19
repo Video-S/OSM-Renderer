@@ -1,8 +1,8 @@
 # TKT-053 — Local 3D Physical Objects and Access Infrastructure (Implementation Report)
 
-> **Status:** `in_progress` (sandbox implementation, automated verification, and Hengelo fixture evidence completed `2026-12-16`; canonical 9-shard Overijssel bake, full audit reconciliation, cost comparison against `data/osm/tkt052-candidate/mosaic.json`, and owner visual QA remain pending).
+> **Status:** `closed` (`2026-12-19` — owner accepted the matched 9-shard Overijssel candidate: `144/144` tiles audited, `0` unexplained physical object losses, `38/40` incomplete building groups retaining `68,764 m²`, building volumes `141,765 → 141,867`, `+0.15%` building triangles, `+1.72%` total decoded triangles, `+7.11%` compressed storage; remaining procedural missing walls and partial roof geometry at Enschede Centraal documented and accepted as a known limitation. See also [`tkt053-missing-building-investigation.md`](tkt053-missing-building-investigation.md)).
 > **Ticket:** [`tickets/TKT-053-local-3d-physical-objects-and-access-infrastructure.md`](../../tickets/TKT-053-local-3d-physical-objects-and-access-infrastructure.md)
-> **Canonical source snapshot:** `overijssel-261114-8ae28196` (not present in this Linux sandbox; owner verification commands target the canonical local SQLite index).
+> **Canonical source snapshot:** `overijssel-261114-8ae28196`.
 
 ---
 

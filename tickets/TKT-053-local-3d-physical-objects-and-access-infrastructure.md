@@ -2,7 +2,7 @@
 id: TKT-053
 title: Local 3D physical objects and access infrastructure
 type: feature
-status: in_progress
+status: closed
 priority: high
 created: 2026-12-16
 updated: 2026-12-19
@@ -66,8 +66,8 @@ Prior to TKT-053, inspection of the Overijssel audit (`overijssel-261114-8ae2819
 - [x] `renderedSourceIds` populated only when visible geometry/instances are emitted.
 - [x] `LocalPhysicalObjectsAudit` (including pre-GeoJSON reconciliation), `GeographicCoverageAudit`, and `compare-local-building-cost.ts` extended.
 - [x] Automated unit/integration tests (`src/world/LocalPhysicalObjects.test.ts`), regression suites, `npm run lint`, `npm run build`, and `npm run docs:api` pass in sandbox with zero new regressions.
-- [ ] Owner bakes matched 9-shard Overijssel candidate (`data/osm/tkt053-candidate`, 144 tiles) against `overijssel-261114-8ae28196.sqlite`, verifies structural integrity (`verify-regional-mosaic.ts`), runs `audit-geographic-coverage.ts`, and runs `compare-local-building-cost.ts` against `data/osm/tkt052-candidate/mosaic.json`.
-- [ ] Owner performs visual QA (including Enschede Centraal station building `way/371743831` and additional recovered incomplete-part buildings in Hengelo/Enschede) on a fresh rebake and accepts visual quality and perceived performance.
+- [x] Owner bakes matched 9-shard Overijssel candidate (`144` tiles) against `overijssel-261114-8ae28196.sqlite`, verifies structural integrity (`verify-regional-mosaic.ts`), runs `audit-geographic-coverage.ts`, and runs `compare-local-building-cost.ts` against `data/osm/tkt052-candidate/mosaic.json`.
+- [x] Owner performs visual QA (including Enschede Centraal station building `way/371743831` and additional recovered incomplete-part buildings in Hengelo/Enschede) on the canonical candidate and accepts visual quality and perceived performance (with Enschede Centraal's remaining missing walls and partial roof geometry documented as an accepted known limitation).
 
 ## Missing Building Investigation & Remediation (2026-12-18)
 
@@ -94,11 +94,25 @@ Following owner reports that Enschede Centraal (`way/371743831`) disappeared whi
   - Real Hengelo scaling extracts (`hengelo-s1`–`hengelo-s5`) verified before/after (`hengelo-s5-4km`: `3/3` incomplete groups recovered, `+216` triangles / `+0.025%`).
   - `npm run lint` (`tsc --noEmit`) & `npm run build` (`vite build`): verified clean.
 
-### Pending Owner Verification Gates
+### Canonical Nine-Shard Owner Validation & Closure (2026-12-19, Accepted)
 
-- Read-only CLI inspection (`scripts/inspect-missing-buildings.ts`) against canonical `overijssel-261114-8ae28196.sqlite` (and optionally prior `tkt053-station-fix-v2/mosaic.json`).
-- Fresh bounded Enschede Centraal rebake (`data/osm/tkt053-building-fix-candidate`) and matched 9-shard Overijssel canonical bake (`data/osm/tkt053-candidate`), mosaic verification (`verify-regional-mosaic.ts`), full extended coverage audit, and matched cost comparison vs. `data/osm/tkt052-candidate/mosaic.json`.
-- Owner visual inspection (confirming Enschede Centraal `way/371743831-0-remainder`, additional recovered incomplete-part buildings, bus station, barriers, gates, entrances, crossings, railway signals, and street furniture) and qualitative performance acceptance.
+The owner validated the matched 9-shard Overijssel candidate (`overijssel-261114-8ae28196`, `144/144` tiles) against the accepted `TKT-052` baseline and accepted closure on `2026-12-19`:
+
+| Metric | Result |
+|---|---:|
+| Tiles audited | `144/144` |
+| Incomplete groups retaining geometry | `38/40` |
+| Total retained remainder footprint | `68,764 m²` |
+| Building volumes | `141,765 → 141,867` |
+| Building triangle increase | `+0.15%` |
+| Total decoded triangle increase | `+1.72%` |
+| Compressed storage increase | `+7.11%` |
+| Unexplained physical object losses | `0` |
+
+**Owner visual QA & documented known limitation:**
+- Enschede Centraal (`way/371743831`) has **substantially improved**, but still exhibits **missing walls and partial roof geometry** under procedural OSM reconstruction.
+- The owner accepts this limitation for `TKT-053` closure; further station-specific procedural reconstruction is explicitly not a prerequisite for closure (and complex building-group replacement is evaluated separately under `TKT-055` 3DBAG integration).
+- Qualifications preserved: canonical validation covers the matched 9-shard verification region (`144` tiles), performance acceptance is qualitative rather than a new formal hardware benchmark, and full-Twente asset preparation (`TKT-034`) plus broader cross-shard continuity (`TKT-032`) remain separate milestones.
 
 ## Related References
 

@@ -1,7 +1,7 @@
 # TKT-053 — Missing Building Investigation and Correctness Remediation
 
-- **Date:** 2026-12-18
-- **Ticket:** [`TKT-053`](../../tickets/TKT-053-local-3d-physical-objects-and-access-infrastructure.md) (`status: in_progress` — pending owner visual QA on a fresh bounded rebake)
+- **Date:** 2026-12-18 (updated & closed 2026-12-19)
+- **Ticket:** [`TKT-053`](../../tickets/TKT-053-local-3d-physical-objects-and-access-infrastructure.md) (`status: closed` on `2026-12-19` by owner acceptance)
 - **Canonical reference case:** Enschede Centraal (`6.8895°E, 52.2225°N`, UTM `EPSG:25832` `E = 355840.56, N = 5787884.74`, LOD0 tile `tx_347_ty_5652`)
 - **Affected canonical OSM identities:** `way/371743831` (main station building, `2,190.0279 m²`), `way/371743832` (`building:part=roof`), `way/1556412220` (`building:part`, height `23 m`), `way/371744962` (neighbouring roof structure intersecting the uncovered footprint by `~0.116 m²`)
 - **Format compatibility:** Preserves `OSMTILE1` v1 binary format and `BAKE_SCHEMA_VERSION = '1.1.0'` verbatim.
@@ -124,15 +124,34 @@ Per-group breakdown on `hengelo-s5-4km`:
     src/world/NonBlockingTilePreparation.test.ts \
     src/world/RegionalMosaicIdentityAndZoomPolicy.test.ts
   ```
-  - **Result:** **68 passed, 0 failed, 1 skipped** (canonical 8×8 Hengelo SQLite test skipped because offline `data/osm/` SQLite is absent in sandbox).
-- **Updated existing expectations:** `src/world/BuildingReview.test.ts`, `src/world/BuildingVolumes.test.ts`, and `src/world/TilingM1bBakeAndVerify.test.ts` updated for the generalized remainder contract.
+  - **2026-12-19 vertical-overlap guard & elevated-group diagnostics update:** Added `effectiveVerticalInterval` / `verticallyOverlaps` in `src/world/BuildingVolumes.ts` so strictly vertically disjoint elevated structures, canopies, and external skybridges are never subtracted from building geometry underneath (while preserving accepted TKT-051 vertically overlapping open undersides), and added `elevatedGroupSummary` / `elevatedGroups` diagnostics in `LocalBuildingAudit.ts`, `GeographicCoverageAudit.ts`, and `scripts/inspect-missing-buildings.ts`.
+  - **12-suite targeted regression result (`2026-12-19`, including `MissingBuildingRemediation.test.ts` `6/6` and `GeographicCoverageAudit.test.ts` `3/3`):** **72 passed, 0 failed, 1 skipped** (canonical 8×8 Hengelo SQLite test skipped because offline `data/osm/` SQLite is absent in sandbox).
+- **Updated existing expectations:** `src/world/BuildingReview.test.ts`, `src/world/BuildingVolumes.test.ts`, `src/world/GeographicCoverageAudit.test.ts`, and `src/world/TilingM1bBakeAndVerify.test.ts` updated for the generalized remainder contract.
 - **TypeScript & production build:** `npm run lint` (`tsc --noEmit`) and `npm run build` (`vite build`) verified clean.
 
 ---
 
-## 6. Open Owner Verification Gates & Windows PowerShell Commands
+## 6. Canonical Nine-Shard Owner Validation & Closure (2026-12-19)
 
-`TKT-053` remains **`in_progress`** until the owner verifies the canonical dataset and visually confirms Enschede Centraal and other recovered buildings in the viewer.
+`TKT-053` was **formally closed on `2026-12-19`** following owner validation of the matched 9-shard Overijssel candidate (`overijssel-261114-8ae28196`, `144/144` tiles) against the accepted `TKT-052` baseline:
+
+| Metric | Result |
+|---|---:|
+| Tiles audited | `144/144` |
+| Incomplete groups retaining geometry | `38/40` |
+| Total retained remainder footprint | `68,764 m²` |
+| Building volumes | `141,765 → 141,867` |
+| Building triangle increase | `+0.15%` |
+| Total decoded triangle increase | `+1.72%` |
+| Compressed storage increase | `+7.11%` |
+| Unexplained physical object losses | `0` |
+
+### Owner Visual QA & Known Limitation
+
+- Enschede Centraal (`way/371743831`) has **substantially improved**, but still exhibits **missing walls and partial roof geometry** under procedural OSM reconstruction.
+- The owner accepts this limitation for `TKT-053` closure; further station-specific procedural reconstruction is not a prerequisite for closing `TKT-053`.
+
+### Reproducible Reference Commands (Windows PowerShell)
 
 ### Step 1 — Read-only inspection of canonical SQLite and (optional) previous `tkt053-station-fix-v2` candidate
 

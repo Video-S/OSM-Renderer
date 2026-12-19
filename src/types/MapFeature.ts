@@ -340,6 +340,8 @@ export interface InspectableFeatureInfo {
 
 export interface BuildingFeature {
   importedShell?: import('../world/BuildingShell').BuildingShell;
+  /** Authoritative resolved physical geometry (3DBAG or procedural OSM) for downstream bounds, slicing, and entrance attachment. */
+  physicalGeometry?: import('../world/BuildingShell').ResolvedBuildingPhysics;
   roofPlan?: ReturnType<typeof import('../world/BuildingVolumes').dimensions>['roofPlan'];
   parentId?: string;
   association?: 'relation' | 'contained' | 'orphan' | 'ambiguous';
@@ -557,6 +559,17 @@ export interface PointLandmarkResolvedContext {
   isDwarfSignal?: boolean;
   hasLevelCrossingBarrier?: boolean;
   isExplicitDoor?: boolean;
+  /** Entrance attachment outcome against the resolved building physical wall (TKT-056 WP6). */
+  attachmentStatus?:
+    | 'attached_physical_wall'
+    | 'attached_osm_wall'
+    | 'unresolved_distance'
+    | 'ambiguous_host'
+    | 'unassociated';
+  /** Horizontal shift in meters applied when snapping an entrance to a resolved physical wall. */
+  attachmentShiftM?: number;
+  /** Physical geometry provider of the attached host building. */
+  attachedProvider?: '3dbag' | 'osm';
 }
 
 export interface PointLandmarkFeature {

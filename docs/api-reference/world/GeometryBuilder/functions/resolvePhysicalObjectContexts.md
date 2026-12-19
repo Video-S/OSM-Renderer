@@ -8,7 +8,7 @@
 
 > **resolvePhysicalObjectContexts**(`input`): [`PhysicalObjectResolutionResult`](../interfaces/PhysicalObjectResolutionResult.md)
 
-Defined in: world/PhysicalObjectContextResolver.ts:336
+Defined in: world/PhysicalObjectContextResolver.ts:401
 
 Resolves contextual placement, orientation, host elevation, shelter/stop deduplication,
 building entrance wall attachment, and gate-in-barrier opening cutouts globally for all

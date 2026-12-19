@@ -8,7 +8,7 @@
 
 > **clipPolygonWithTopologyAwareFallback**(`rings`, `minX`, `minZ`, `maxX`, `maxZ`): \[`number`, `number`\][][][]
 
-Defined in: world/LocalGeoJsonProvider.ts:727
+Defined in: world/LocalGeoJsonProvider.ts:728
 
 Topology-aware fallback for polygon-to-box clipping.
 Decomposes concave and holed polygons into convex planar triangles via THREE.ShapeUtils.triangulateShape,

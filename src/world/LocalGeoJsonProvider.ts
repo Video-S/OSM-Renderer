@@ -1,4 +1,5 @@
 import { dimensions, resolveBuildings, isPart } from './BuildingVolumes';
+import { createResolvedBuildingPhysics } from './BuildingShell';
 import * as THREE from 'three';
 import polygonClipping from 'polygon-clipping';
 import {
@@ -928,6 +929,15 @@ export interface GeoJsonParseOptions {
   coordinateTransformer?: CoordinateTransformer;
   disableRegionClipping?: boolean;
   onBuildingVolumes?: (all: BuildingFeature[], resolved: BuildingFeature[]) => void;
+  /**
+   * Authoritative physical building resolver invoked BEFORE procedural OSM building assembly
+   * (ADR-0023 / TKT-056). Receives raw parsed OSM buildings and a `runProcedural` callback so
+   * procedural assembly runs strictly on fallback buildings not resolved by an external provider.
+   */
+  resolveBuildingPhysics?: (
+    all: BuildingFeature[],
+    runProcedural: (subset: BuildingFeature[]) => BuildingFeature[],
+  ) => BuildingFeature[];
   onBuildingGroup?: Parameters<typeof resolveBuildings>[1];
   onRejectedBuildingRing?: (id:string,ring:[number,number][])=>void;
 }
@@ -2800,8 +2810,30 @@ export class LocalGeoJsonProvider implements MapDataProvider {
       }
     };
 
-    const resolved = resolveBuildings(buildings, parseOptions?.onBuildingGroup);
-    parseOptions?.onBuildingVolumes?.(buildings, resolved);
+    let resolved: BuildingFeature[];
+    if (parseOptions?.resolveBuildingPhysics) {
+      resolved = parseOptions.resolveBuildingPhysics(buildings, (subset) =>
+        resolveBuildings(subset, parseOptions?.onBuildingGroup),
+      );
+    } else {
+      resolved = resolveBuildings(buildings, parseOptions?.onBuildingGroup);
+      parseOptions?.onBuildingVolumes?.(buildings, resolved);
+    }
+    for (const b of resolved) {
+      if (!b.physicalGeometry) {
+        const physFootprint = b.importedShell?.outline ?? b.footprint;
+        b.physicalGeometry = createResolvedBuildingPhysics({
+          provider: b.importedShell ? '3dbag' : 'osm',
+          providerLod: b.importedShell?.lod,
+          footprint: physFootprint,
+          minHeight: b.importedShell ? 0 : (b.minHeight || 0),
+          height: b.importedShell?.height ?? b.height,
+          boundsXZ: b.importedShell?.boundsXZ,
+          sourceFeatureId: b.sourceFeatureId || b.id,
+          constituentSourceIds: b.importedShell?.replacedPartIds,
+        });
+      }
+    }
     buildings = resolved;
     if (shouldClipToRegion) {
       buildings = buildings.flatMap(b => {
@@ -2816,9 +2848,10 @@ export class LocalGeoJsonProvider implements MapDataProvider {
       for (const ring of b.footprint) {
         for (const pt of ring) updateBounds(pt[0], pt[1]);
       }
-      if (b.importedShell?.boundsXZ) {
-        updateBounds(b.importedShell.boundsXZ.minX, b.importedShell.boundsXZ.minZ);
-        updateBounds(b.importedShell.boundsXZ.maxX, b.importedShell.boundsXZ.maxZ);
+      const physBounds = b.physicalGeometry?.boundsXZ ?? b.importedShell?.boundsXZ;
+      if (physBounds) {
+        updateBounds(physBounds.minX, physBounds.minZ);
+        updateBounds(physBounds.maxX, physBounds.maxZ);
       }
     }
     for (const r of chainedRoads) {

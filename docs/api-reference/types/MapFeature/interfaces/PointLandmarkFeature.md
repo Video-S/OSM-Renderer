@@ -6,7 +6,7 @@
 
 # Interface: PointLandmarkFeature
 
-Defined in: types/MapFeature.ts:562
+Defined in: types/MapFeature.ts:575
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:562
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:590
+Defined in: types/MapFeature.ts:603
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:590
 
 > **height**: `number`
 
-Defined in: types/MapFeature.ts:571
+Defined in: types/MapFeature.ts:584
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:571
 
 > `optional` **heightSource?**: `"default"` \| `"mapped"`
 
-Defined in: types/MapFeature.ts:573
+Defined in: types/MapFeature.ts:586
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:573
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:563
+Defined in: types/MapFeature.ts:576
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:563
 
 > `optional` **isBridge?**: `boolean`
 
-Defined in: types/MapFeature.ts:576
+Defined in: types/MapFeature.ts:589
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:576
 
 > `optional` **isTunnel?**: `boolean`
 
-Defined in: types/MapFeature.ts:577
+Defined in: types/MapFeature.ts:590
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:577
 
 > **landmarkType**: [`LandmarkType`](../type-aliases/LandmarkType.md)
 
-Defined in: types/MapFeature.ts:570
+Defined in: types/MapFeature.ts:583
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:570
 
 > `optional` **layer?**: `number`
 
-Defined in: types/MapFeature.ts:575
+Defined in: types/MapFeature.ts:588
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:575
 
 > `optional` **leafType?**: `"broadleaved"` \| `"needleleaved"` \| `"mixed"` \| `"leafless"`
 
-Defined in: types/MapFeature.ts:589
+Defined in: types/MapFeature.ts:602
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:589
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:568
+Defined in: types/MapFeature.ts:581
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: types/MapFeature.ts:568
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:592
+Defined in: types/MapFeature.ts:605
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: types/MapFeature.ts:592
 
 > `optional` **physicalDomain?**: `"public_transport"` \| `"access_control"` \| `"building_entrance"` \| `"traffic_control"` \| `"street_furniture"` \| `"structural_landmark"`
 
-Defined in: types/MapFeature.ts:579
+Defined in: types/MapFeature.ts:592
 
 ***
 
@@ -110,7 +110,7 @@ Defined in: types/MapFeature.ts:579
 
 > `optional` **placementClassification?**: [`InfrastructurePlacementClassification`](InfrastructurePlacementClassification.md)
 
-Defined in: types/MapFeature.ts:578
+Defined in: types/MapFeature.ts:591
 
 ***
 
@@ -118,7 +118,7 @@ Defined in: types/MapFeature.ts:578
 
 > **position**: \[`number`, `number`\]
 
-Defined in: types/MapFeature.ts:569
+Defined in: types/MapFeature.ts:582
 
 ***
 
@@ -126,7 +126,7 @@ Defined in: types/MapFeature.ts:569
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:591
+Defined in: types/MapFeature.ts:604
 
 ***
 
@@ -134,7 +134,7 @@ Defined in: types/MapFeature.ts:591
 
 > `optional` **rawOsmNodeId?**: `string`
 
-Defined in: types/MapFeature.ts:566
+Defined in: types/MapFeature.ts:579
 
 Verified raw OSM node ID string (e.g. '45898349') when derived from an OSM node
 
@@ -144,7 +144,7 @@ Verified raw OSM node ID string (e.g. '45898349') when derived from an OSM node
 
 > `optional` **representationMode?**: `"metadata_only"` \| `"excluded_non_physical"` \| `"physical_mesh"`
 
-Defined in: types/MapFeature.ts:586
+Defined in: types/MapFeature.ts:599
 
 ***
 
@@ -152,7 +152,7 @@ Defined in: types/MapFeature.ts:586
 
 > `optional` **representationReason?**: `string`
 
-Defined in: types/MapFeature.ts:587
+Defined in: types/MapFeature.ts:600
 
 ***
 
@@ -160,7 +160,7 @@ Defined in: types/MapFeature.ts:587
 
 > `optional` **resolvedContext?**: [`PointLandmarkResolvedContext`](PointLandmarkResolvedContext.md)
 
-Defined in: types/MapFeature.ts:588
+Defined in: types/MapFeature.ts:601
 
 ***
 
@@ -168,7 +168,7 @@ Defined in: types/MapFeature.ts:588
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:564
+Defined in: types/MapFeature.ts:577
 
 ***
 
@@ -176,7 +176,7 @@ Defined in: types/MapFeature.ts:564
 
 > **type**: `"landmark"`
 
-Defined in: types/MapFeature.ts:567
+Defined in: types/MapFeature.ts:580
 
 ***
 
@@ -184,7 +184,7 @@ Defined in: types/MapFeature.ts:567
 
 > `optional` **width?**: `number`
 
-Defined in: types/MapFeature.ts:572
+Defined in: types/MapFeature.ts:585
 
 ***
 
@@ -192,4 +192,4 @@ Defined in: types/MapFeature.ts:572
 
 > `optional` **widthSource?**: `"default"` \| `"mapped"`
 
-Defined in: types/MapFeature.ts:574
+Defined in: types/MapFeature.ts:587

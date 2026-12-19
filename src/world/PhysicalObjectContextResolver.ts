@@ -29,6 +29,14 @@ export interface PhysicalObjectResolutionDiagnostics {
   spatialProximityAssociations: number;
   barrierOpeningsCut: number;
   entrancesAssociatedToBuildings: number;
+  /** Entrances whose host building uses 3DBAG physical geometry and snapped cleanly onto a 3DBAG wall. */
+  entrancesAttachedTo3dbagWalls?: number;
+  /** Entrances shifted by >5 cm to attach cleanly onto a resolved 3DBAG physical wall. */
+  entrancesShiftedToPhysicalWall?: number;
+  /** Entrances associated to a 3DBAG host whose resolved physical wall exceeded max snap distance (>4.0 m). */
+  entrancesUnresolvedPhysicalWall?: number;
+  /** Entrances left unattached because two nearby building walls were spatially ambiguous. */
+  entrancesAmbiguous?: number;
 }
 
 export interface PhysicalObjectResolutionResult {
@@ -176,6 +184,63 @@ function resolveOutwardNormalForEdge(
   if (!in1 && in2) return [n1x, n1z];
   if (in1 && !in2) return [-n1x, -n1z];
   return [n1x, n1z];
+}
+
+const MAX_ENTRANCE_PHYSICAL_SNAP_M = 4.0;
+
+/**
+ * Projects `(px, pz)` onto the closest exterior or courtyard wall edge of a building's resolved
+ * physical footprint (`rings[0]` = outer wall, `rings[1..]` = courtyard hole walls), returning
+ * the projected point, distance, and unit normal pointing OUT of the building solid.
+ */
+function projectPointOntoBuildingWall(
+  px: number,
+  pz: number,
+  rings: readonly (readonly [number, number][])[],
+): {
+  dist: number;
+  distSq: number;
+  projX: number;
+  projZ: number;
+  normal: [number, number];
+  ringIdx: number;
+} | null {
+  let best: {
+    dist: number;
+    distSq: number;
+    projX: number;
+    projZ: number;
+    normal: [number, number];
+    ringIdx: number;
+  } | null = null;
+  for (let rIdx = 0; rIdx < rings.length; rIdx++) {
+    const ring = rings[rIdx];
+    if (!ring || ring.length < 3) continue;
+    const closed: [number, number][] =
+      ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
+        ? (ring as [number, number][])
+        : [...ring, ring[0]];
+    const closest = closestPointOnPolyline(px, pz, closed);
+    if (!closest) continue;
+    if (!best || closest.distSq < best.distSq) {
+      const a = closed[closest.segIdx];
+      const b = closed[closest.segIdx + 1];
+      let normal = resolveOutwardNormalForEdge(ring, a[0], a[1], b[0], b[1]);
+      // For courtyard hole rings (rIdx > 0), "out of the building solid" points INTO the hole.
+      if (rIdx > 0) {
+        normal = [-normal[0], -normal[1]];
+      }
+      best = {
+        dist: Math.sqrt(closest.distSq),
+        distSq: closest.distSq,
+        projX: closest.projX,
+        projZ: closest.projZ,
+        normal,
+        ringIdx: rIdx,
+      };
+    }
+  }
+  return best;
 }
 
 /**
@@ -357,6 +422,10 @@ export function resolvePhysicalObjectContexts(input: {
     spatialProximityAssociations: 0,
     barrierOpeningsCut: 0,
     entrancesAssociatedToBuildings: 0,
+    entrancesAttachedTo3dbagWalls: 0,
+    entrancesShiftedToPhysicalWall: 0,
+    entrancesUnresolvedPhysicalWall: 0,
+    entrancesAmbiguous: 0,
   };
 
   if (input.landmarks.length === 0) {
@@ -447,9 +516,16 @@ export function resolvePhysicalObjectContexts(input: {
   const buildingGrid = new Map<string, BuildingFeature[]>();
   const shelterBuildingGrid = new Map<string, BuildingFeature[]>();
   for (const bldg of input.buildings) {
-    const outer = bldg.footprint?.[0];
+    const physRings = bldg.physicalGeometry?.footprint ?? bldg.importedShell?.outline ?? bldg.footprint;
+    const outer = physRings?.[0] ?? bldg.footprint?.[0];
     if (!outer || outer.length < 3) continue;
-    indexPolylineInGrid(buildingGrid, outer, bldg);
+    // Index resolved physical outer ring + courtyard holes so spatial lookups reach shifted 3DBAG walls.
+    for (const ring of physRings ?? []) {
+      if (ring && ring.length >= 3) indexPolylineInGrid(buildingGrid, ring, bldg);
+    }
+    if (bldg.footprint?.[0] && bldg.footprint[0] !== outer && bldg.footprint[0].length >= 3) {
+      indexPolylineInGrid(buildingGrid, bldg.footprint[0], bldg);
+    }
     const isShelterLike =
       bldg.amenity === 'shelter' ||
       bldg.buildingType === 'roof' ||
@@ -468,6 +544,19 @@ export function resolvePhysicalObjectContexts(input: {
             buildingsByOsmNode.set(nid, arr);
           }
           arr.push({ building: bldg, vertexIdx: i });
+        }
+      }
+    }
+    if (bldg.importedShell?.replacedPartOsmNodeIds) {
+      for (const nid of bldg.importedShell.replacedPartOsmNodeIds) {
+        if (!nid) continue;
+        let arr = buildingsByOsmNode.get(nid);
+        if (!arr) {
+          arr = [];
+          buildingsByOsmNode.set(nid, arr);
+        }
+        if (!arr.some((e) => e.building === bldg)) {
+          arr.push({ building: bldg, vertexIdx: -1 });
         }
       }
     }
@@ -652,82 +741,92 @@ export function resolvePhysicalObjectContexts(input: {
       let matchedBldg: BuildingFeature | null = null;
       let matchedNormal: [number, number] | null = null;
       let associationMethod: 'shared_osm_node' | 'spatial_proximity' | 'none' = 'none';
+      let wasAmbiguous = false;
 
-      // A1. Shared OSM node ID lookup
+      // A1. Shared OSM node ID lookup (preserves OSM semantic identity including absorbed parts)
       if (lm.rawOsmNodeId) {
         const hits = buildingsByOsmNode.get(lm.rawOsmNodeId);
         if (hits && hits.length > 0) {
-          // Prefer a building:part if elevation/level matches, otherwise the primary building
           const hit = hits[0];
           matchedBldg = hit.building;
           const outer = hit.building.footprint[0];
-          const vIdx = Math.min(hit.vertexIdx, outer.length - 1);
-          const nextIdx = (vIdx + 1) % outer.length;
-          const prevIdx = (vIdx - 1 + outer.length) % outer.length;
-          const nNext = resolveOutwardNormalForEdge(
-            outer,
-            outer[vIdx][0],
-            outer[vIdx][1],
-            outer[nextIdx][0],
-            outer[nextIdx][1]
-          );
-          const nPrev = resolveOutwardNormalForEdge(
-            outer,
-            outer[prevIdx][0],
-            outer[prevIdx][1],
-            outer[vIdx][0],
-            outer[vIdx][1]
-          );
-          const avgX = nNext[0] + nPrev[0];
-          const avgZ = nNext[1] + nPrev[1];
-          const avgLen = Math.hypot(avgX, avgZ);
-          matchedNormal = avgLen > 0.2 ? [avgX / avgLen, avgZ / avgLen] : nNext;
+          if (hit.vertexIdx >= 0 && outer && outer.length >= 3) {
+            const vIdx = Math.min(hit.vertexIdx, outer.length - 1);
+            const nextIdx = (vIdx + 1) % outer.length;
+            const prevIdx = (vIdx - 1 + outer.length) % outer.length;
+            const nNext = resolveOutwardNormalForEdge(
+              outer,
+              outer[vIdx][0],
+              outer[vIdx][1],
+              outer[nextIdx][0],
+              outer[nextIdx][1]
+            );
+            const nPrev = resolveOutwardNormalForEdge(
+              outer,
+              outer[prevIdx][0],
+              outer[prevIdx][1],
+              outer[vIdx][0],
+              outer[vIdx][1]
+            );
+            const avgX = nNext[0] + nPrev[0];
+            const avgZ = nNext[1] + nPrev[1];
+            const avgLen = Math.hypot(avgX, avgZ);
+            matchedNormal = avgLen > 0.2 ? [avgX / avgLen, avgZ / avgLen] : nNext;
+          } else {
+            const fallbackProj = projectPointOntoBuildingWall(px, pz, hit.building.footprint);
+            matchedNormal = fallbackProj?.normal ?? null;
+          }
           associationMethod = 'shared_osm_node';
           diagnostics.sharedNodeAssociations += 1;
         }
       }
 
-      // A2. Tight unambiguous spatial-edge fallback (<= 0.65m)
+      // A2. Tight unambiguous spatial-edge fallback (<= 0.65m against resolved physical walls or OSM walls)
       if (!matchedBldg) {
-        const nearBldgs = queryGrid(buildingGrid, px, pz, 1.5);
+        const nearBldgs = queryGrid(buildingGrid, px, pz, 2.0);
         let bestDistSq = 0.65 * 0.65;
         let secondDistSq = Infinity;
         let bestCand: { bldg: BuildingFeature; normal: [number, number] } | null = null;
 
         for (const bldg of nearBldgs) {
-          const outer = bldg.footprint[0];
-          if (!outer || outer.length < 3) continue;
-          const closed: [number, number][] =
-            outer[0][0] === outer[outer.length - 1][0] && outer[0][1] === outer[outer.length - 1][1]
-              ? outer
-              : [...outer, outer[0]];
-          const closest = closestPointOnPolyline(px, pz, closed);
+          const physRings =
+            bldg.physicalGeometry?.footprint ?? bldg.importedShell?.outline ?? bldg.footprint;
+          const physProj = physRings ? projectPointOntoBuildingWall(px, pz, physRings) : null;
+          const osmProj =
+            physRings !== bldg.footprint
+              ? projectPointOntoBuildingWall(px, pz, bldg.footprint)
+              : null;
+          const closest =
+            physProj && osmProj
+              ? physProj.distSq <= osmProj.distSq
+                ? physProj
+                : osmProj
+              : (physProj ?? osmProj);
           if (!closest) continue;
           if (closest.distSq < bestDistSq) {
             secondDistSq = bestDistSq;
             bestDistSq = closest.distSq;
-            const a = closed[closest.segIdx];
-            const b = closed[closest.segIdx + 1];
-            bestCand = {
-              bldg,
-              normal: resolveOutwardNormalForEdge(outer, a[0], a[1], b[0], b[1]),
-            };
+            bestCand = { bldg, normal: closest.normal };
           } else if (closest.distSq < secondDistSq) {
             secondDistSq = closest.distSq;
           }
         }
 
-        // Only attach if unambiguous (or clearly closer than a second building)
-        if (bestCand && (Math.sqrt(secondDistSq) - Math.sqrt(bestDistSq) > 0.12 || secondDistSq === Infinity)) {
-          matchedBldg = bestCand.bldg;
-          matchedNormal = bestCand.normal;
-          associationMethod = 'spatial_proximity';
-          diagnostics.spatialProximityAssociations += 1;
+        if (bestCand) {
+          if (Math.sqrt(secondDistSq) - Math.sqrt(bestDistSq) > 0.12 || secondDistSq === Infinity) {
+            matchedBldg = bestCand.bldg;
+            matchedNormal = bestCand.normal;
+            associationMethod = 'spatial_proximity';
+            diagnostics.spatialProximityAssociations += 1;
+          } else {
+            wasAmbiguous = true;
+            diagnostics.entrancesAmbiguous = (diagnostics.entrancesAmbiguous ?? 0) + 1;
+          }
         }
       }
 
       // Also check if this entrance node sits on a barrier (barrier=entrance or entrance on wall/fence)
-      if (!matchedBldg && lm.rawOsmNodeId) {
+      if (!matchedBldg && !wasAmbiguous && lm.rawOsmNodeId) {
         const barHits = barriersByOsmNode.get(lm.rawOsmNodeId);
         if (barHits && barHits.length > 0) {
           const bh = barHits[0];
@@ -754,24 +853,73 @@ export function resolvePhysicalObjectContexts(input: {
       let yaw = defaultYaw;
       let offsetX = 0;
       let offsetZ = 0;
+      let attachmentStatus: PointLandmarkResolvedContext['attachmentStatus'] = wasAmbiguous
+        ? 'ambiguous_host'
+        : 'unassociated';
+      let attachmentShiftM: number | undefined;
+      let attachedProvider: '3dbag' | 'osm' | undefined;
 
-      if (matchedBldg && matchedNormal) {
+      if (matchedBldg) {
         diagnostics.entrancesAssociatedToBuildings += 1;
-        const hostMinY = matchedBldg.minHeight > 0 ? matchedBldg.minHeight : ELEVATION_POLICY.PARKS;
+        const physProvider: '3dbag' | 'osm' =
+          matchedBldg.physicalGeometry?.provider ?? (matchedBldg.importedShell ? '3dbag' : 'osm');
+        attachedProvider = physProvider;
+
+        const resolvedMinH = matchedBldg.physicalGeometry?.minHeight ?? matchedBldg.minHeight;
+        const resolvedHeight =
+          matchedBldg.physicalGeometry?.height ??
+          matchedBldg.importedShell?.height ??
+          matchedBldg.height;
+        const hostMinY = resolvedMinH > 0 ? resolvedMinH : ELEVATION_POLICY.PARKS;
         const mappedMinH = parseOsmLengthMeters(lm.osmTags?.min_height);
         const rawLevel = lm.osmTags?.level !== undefined ? Number(String(lm.osmTags.level).split(';')[0]) : NaN;
         if (mappedMinH !== null) {
           baseY = Math.max(hostMinY, mappedMinH);
         } else if (Number.isFinite(rawLevel) && rawLevel > 0) {
           const levelY = rawLevel * 3.0;
-          baseY = Math.min(Math.max(hostMinY, levelY), Math.max(hostMinY, matchedBldg.height - 1.8));
+          baseY = Math.min(Math.max(hostMinY, levelY), Math.max(hostMinY, resolvedHeight - 1.8));
         } else {
           baseY = hostMinY;
         }
-        // Yaw aligns door normal (+Z in local door mesh space) along outward wall normal
-        yaw = Math.atan2(matchedNormal[0], matchedNormal[1]);
-        offsetX = matchedNormal[0] * 0.06;
-        offsetZ = matchedNormal[1] * 0.06;
+
+        if (physProvider === '3dbag') {
+          const physRings =
+            matchedBldg.physicalGeometry?.footprint ??
+            matchedBldg.importedShell?.outline ??
+            matchedBldg.footprint;
+          const proj = projectPointOntoBuildingWall(px, pz, physRings);
+          if (proj && proj.dist <= MAX_ENTRANCE_PHYSICAL_SNAP_M) {
+            yaw = Math.atan2(proj.normal[0], proj.normal[1]);
+            offsetX = proj.projX - px + proj.normal[0] * 0.06;
+            offsetZ = proj.projZ - pz + proj.normal[1] * 0.06;
+            attachmentStatus = 'attached_physical_wall';
+            attachmentShiftM = Number(proj.dist.toFixed(3));
+            diagnostics.entrancesAttachedTo3dbagWalls =
+              (diagnostics.entrancesAttachedTo3dbagWalls ?? 0) + 1;
+            if (proj.dist > 0.05) {
+              diagnostics.entrancesShiftedToPhysicalWall =
+                (diagnostics.entrancesShiftedToPhysicalWall ?? 0) + 1;
+            }
+          } else {
+            // Resolved physical wall is too far away (>4.0 m); record honestly instead of teleporting.
+            if (matchedNormal) {
+              yaw = Math.atan2(matchedNormal[0], matchedNormal[1]);
+              offsetX = matchedNormal[0] * 0.06;
+              offsetZ = matchedNormal[1] * 0.06;
+            }
+            attachmentStatus = 'unresolved_distance';
+            attachmentShiftM = proj ? Number(proj.dist.toFixed(3)) : undefined;
+            diagnostics.entrancesUnresolvedPhysicalWall =
+              (diagnostics.entrancesUnresolvedPhysicalWall ?? 0) + 1;
+          }
+        } else if (matchedNormal) {
+          // Procedural OSM host: preserve exact existing OSM wall attachment behavior.
+          yaw = Math.atan2(matchedNormal[0], matchedNormal[1]);
+          offsetX = matchedNormal[0] * 0.06;
+          offsetZ = matchedNormal[1] * 0.06;
+          attachmentStatus = 'attached_osm_wall';
+          attachmentShiftM = 0;
+        }
       }
 
       diagnostics.physicalMeshesPlanned += 1;
@@ -785,6 +933,9 @@ export function resolvePhysicalObjectContexts(input: {
         associationMethod,
         resolvedSpanWidth: lm.width ?? 1.15,
         isExplicitDoor: ptSpec?.isExplicitDoor,
+        attachmentStatus,
+        ...(attachmentShiftM !== undefined ? { attachmentShiftM } : {}),
+        ...(attachedProvider ? { attachedProvider } : {}),
       });
       continue;
     }

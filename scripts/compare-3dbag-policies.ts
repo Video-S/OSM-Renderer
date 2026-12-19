@@ -1,7 +1,8 @@
-/** Direct matched policy comparison (e.g. conservative 3dbag-v6 vs experimental --3dbag-priority). */
+/** Direct matched policy comparison (e.g. v6 vs v6-priority, v6 vs v7-auth, or v6-priority vs v7-auth). */
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
 import * as T from 'three';
 import { TilePackSqliteStore } from '../src/server/tiles/TilePackSqliteStore';
 import { inflateTilePayload } from '../src/server/tiles/TileCompression';
@@ -20,6 +21,7 @@ import {
 } from '../src/world/tiling/RegionalMosaicPlan';
 import { utm32NToGeo } from '../src/world/tiling/RegionalProjection';
 import type { BagAuditEntry } from '../src/server/tiles/BagProvider';
+import type { PhysicalObjectResolutionDiagnostics } from '../src/world/PhysicalObjectContextResolver';
 
 type Counts = Record<string, number>;
 const read = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -31,6 +33,10 @@ function round2(n: number): number {
 
 function round3(n: number): number {
   return Number(n.toFixed(3));
+}
+
+function pctDelta(a: number, b: number): number {
+  return a > 0 ? round3(((b - a) * 100) / a) : 0;
 }
 
 function stats(c: Counts) {
@@ -59,11 +65,144 @@ function isImported(r: BagAuditEntry | undefined): boolean {
   return Boolean(r && r.source !== 'osm');
 }
 
+function physicalAreaOf(r: BagAuditEntry): number {
+  if (typeof r.physicalArea === 'number' && Number.isFinite(r.physicalArea)) {
+    return r.physicalArea;
+  }
+  if (isImported(r) && typeof r.metrics?.bagAreaM2 === 'number' && Number.isFinite(r.metrics.bagAreaM2)) {
+    return r.metrics.bagAreaM2;
+  }
+  return r.area;
+}
+
+export interface DecodedMosaicSummary {
+  totals: Counts;
+  slots: number;
+  buildingSlots: number;
+  distribution: ReturnType<typeof stats>;
+  crossing: number;
+  importedCrossings: number;
+  groupReplacedComponents: number;
+  regularizedComponents: number;
+  seamVertices: number;
+  maxNearestMetres: number;
+  discrepantCrossings: string[];
+  decisionDifferences: number;
+  minOutsideDistance: number | null;
+  unpaired: number;
+  examples: string[];
+}
+
+/**
+ * Computes exact geometry, batching, storage, and seam deltas from two decoded mosaic summaries.
+ * Exported for unit/regression verification of metric-key mappings (TKT-056 WP7).
+ */
+export function buildGeometryDeltaSummary(
+  leftDecoded: Pick<
+    DecodedMosaicSummary,
+    'totals' | 'decisionDifferences' | 'unpaired' | 'maxNearestMetres' | 'discrepantCrossings'
+  >,
+  rightDecoded: Pick<
+    DecodedMosaicSummary,
+    'totals' | 'decisionDifferences' | 'unpaired' | 'maxNearestMetres' | 'discrepantCrossings'
+  >,
+  logicalMissingCount: number,
+  logicalExtraCount: number,
+) {
+  const leftBuildingTris = leftDecoded.totals['triangles.buildings'] ?? 0;
+  const rightBuildingTris = rightDecoded.totals['triangles.buildings'] ?? 0;
+  const leftTotalTris = leftDecoded.totals.decoded ?? 0;
+  const rightTotalTris = rightDecoded.totals.decoded ?? 0;
+  const leftBuildingVerts = leftDecoded.totals['vertices.buildings'] ?? 0;
+  const rightBuildingVerts = rightDecoded.totals['vertices.buildings'] ?? 0;
+  const leftTotalVerts = leftDecoded.totals.decodedVertices ?? 0;
+  const rightTotalVerts = rightDecoded.totals.decodedVertices ?? 0;
+  const leftBatches = leftDecoded.totals.buildingBatches ?? 0;
+  const rightBatches = rightDecoded.totals.buildingBatches ?? 0;
+  const leftDraws = leftDecoded.totals.buildingDraws ?? 0;
+  const rightDraws = rightDecoded.totals.buildingDraws ?? 0;
+
+  return {
+    buildingTriangles: {
+      v6: leftBuildingTris,
+      priority: rightBuildingTris,
+      delta: rightBuildingTris - leftBuildingTris,
+      deltaPct: pctDelta(leftBuildingTris, rightBuildingTris),
+    },
+    totalDecodedTriangles: {
+      v6: leftTotalTris,
+      priority: rightTotalTris,
+      delta: rightTotalTris - leftTotalTris,
+      deltaPct: pctDelta(leftTotalTris, rightTotalTris),
+    },
+    buildingVertices: {
+      v6: leftBuildingVerts,
+      priority: rightBuildingVerts,
+      delta: rightBuildingVerts - leftBuildingVerts,
+      deltaPct: pctDelta(leftBuildingVerts, rightBuildingVerts),
+    },
+    totalDecodedVertices: {
+      v6: leftTotalVerts,
+      priority: rightTotalVerts,
+      delta: rightTotalVerts - leftTotalVerts,
+      deltaPct: pctDelta(leftTotalVerts, rightTotalVerts),
+    },
+    buildingBatches: {
+      v6: leftBatches,
+      priority: rightBatches,
+      delta: rightBatches - leftBatches,
+    },
+    buildingDraws: {
+      v6: leftDraws,
+      priority: rightDraws,
+      delta: rightDraws - leftDraws,
+    },
+    compressedBytes: {
+      v6: leftDecoded.totals.compressedBytes ?? 0,
+      priority: rightDecoded.totals.compressedBytes ?? 0,
+      delta: (rightDecoded.totals.compressedBytes ?? 0) - (leftDecoded.totals.compressedBytes ?? 0),
+      deltaPct: pctDelta(
+        leftDecoded.totals.compressedBytes ?? 0,
+        rightDecoded.totals.compressedBytes ?? 0,
+      ),
+    },
+    rawBytes: {
+      v6: leftDecoded.totals.rawBytes ?? 0,
+      priority: rightDecoded.totals.rawBytes ?? 0,
+      delta: (rightDecoded.totals.rawBytes ?? 0) - (leftDecoded.totals.rawBytes ?? 0),
+      deltaPct: pctDelta(leftDecoded.totals.rawBytes ?? 0, rightDecoded.totals.rawBytes ?? 0),
+    },
+    buildingIsolatedDeflate: {
+      v6: leftDecoded.totals.buildingIsolatedDeflate ?? 0,
+      priority: rightDecoded.totals.buildingIsolatedDeflate ?? 0,
+      delta:
+        (rightDecoded.totals.buildingIsolatedDeflate ?? 0) -
+        (leftDecoded.totals.buildingIsolatedDeflate ?? 0),
+      deltaPct: pctDelta(
+        leftDecoded.totals.buildingIsolatedDeflate ?? 0,
+        rightDecoded.totals.buildingIsolatedDeflate ?? 0,
+      ),
+    },
+    nonBuildingChangedTiles: rightDecoded.totals.nonBuildingChangedTiles ?? 0,
+    nonBuildingNonFoliageChangedTiles: rightDecoded.totals.nonBuildingNonFoliageChangedTiles ?? 0,
+    logicalMissing: logicalMissingCount,
+    logicalExtra: logicalExtraCount,
+    v6DecisionDifferences: leftDecoded.decisionDifferences,
+    priorityDecisionDifferences: rightDecoded.decisionDifferences,
+    v6UnpairedSeams: leftDecoded.unpaired,
+    priorityUnpairedSeams: rightDecoded.unpaired,
+    priorityMaxSeamNearestMetres: rightDecoded.maxNearestMetres,
+    priorityDiscrepantCrossings: rightDecoded.discrepantCrossings,
+  };
+}
+
 interface SidecarLoadResult {
   audits: Map<string, BagAuditEntry>;
+  independentPartAudits: Map<string, BagAuditEntry>;
   decisions: Map<string, string>;
   disagreements: Set<string>;
   margins: Record<string, number>;
+  physicalObjectDiagnostics: PhysicalObjectResolutionDiagnostics | null;
 }
 
 function loadSidecars(dir: string, plan: ReturnType<typeof createRegionalMosaicPlan>): SidecarLoadResult {
@@ -71,6 +210,8 @@ function loadSidecars(dir: string, plan: ReturnType<typeof createRegionalMosaicP
   const decisions = new Map<string, string>();
   const disagreements = new Set<string>();
   const audits = new Map<string, BagAuditEntry>();
+  const independentPartAudits = new Map<string, BagAuditEntry>();
+  let physicalObjectDiagnostics: PhysicalObjectResolutionDiagnostics | null = null;
 
   for (const shard of plan.shards) {
     const bounds = shard.grid.studyUtmBounds;
@@ -95,15 +236,39 @@ function loadSidecars(dir: string, plan: ReturnType<typeof createRegionalMosaicP
       ) {
         continue;
       }
-      const existing = audits.get(r.id);
+      const targetMap = r.isIndependentPart ? independentPartAudits : audits;
+      const existing = targetMap.get(r.id);
       if (existing) {
         existing.area += r.area;
+        existing.physicalArea = physicalAreaOf(existing) + physicalAreaOf(r);
       } else {
-        audits.set(r.id, { ...r });
+        targetMap.set(r.id, { ...r, physicalArea: physicalAreaOf(r) });
+      }
+    }
+
+    const physObjPath = path.join(dir, shard.id + '.sqlite.physical-objects.json');
+    if (fs.existsSync(physObjPath)) {
+      const diag = read(physObjPath) as PhysicalObjectResolutionDiagnostics;
+      if (!physicalObjectDiagnostics) {
+        physicalObjectDiagnostics = { ...diag };
+      } else {
+        for (const [k, v] of Object.entries(diag)) {
+          if (typeof v === 'number') {
+            const target = physicalObjectDiagnostics as unknown as Record<string, number>;
+            target[k] = (target[k] ?? 0) + v;
+          }
+        }
       }
     }
   }
-  return { audits, decisions, disagreements, margins };
+  return {
+    audits,
+    independentPartAudits,
+    decisions,
+    disagreements,
+    margins,
+    physicalObjectDiagnostics,
+  };
 }
 
 interface SeenComponentRecord {
@@ -124,6 +289,7 @@ function decodeMosaic(
   sidecar: SidecarLoadResult,
   plan: ReturnType<typeof createRegionalMosaicPlan>,
   referenceNonBuilding?: number[],
+  referenceNonBuildingNonFoliage?: number[],
 ) {
   const totals: Counts = {};
   const perBuilding: Counts = {};
@@ -134,6 +300,7 @@ function decodeMosaic(
   const crossing = new Set<string>();
   const owner = new Map<string, string>();
   const nonBuildingPerTile: number[] = [];
+  const nonBuildingNonFoliagePerTile: number[] = [];
   const root = new T.Group();
   const materialRegistry = new ThemeMaterialRegistry();
   const add = (k: string, v: number) => {
@@ -187,10 +354,19 @@ function decodeMosaic(
         d.instancedBatches.length + d.meshes.reduce((n, g) => n + (g.groups.length || 1), 0),
       );
       for (const [k, v] of Object.entries(cost)) add(k, v);
+      const nonBuildingNonFoliage =
+        (cost.nonBuilding ?? 0) - (cost['triangles.foliage'] ?? 0);
       if (referenceNonBuilding) {
         if (referenceNonBuilding[index] !== cost.nonBuilding) add('nonBuildingChangedTiles', 1);
       } else {
         nonBuildingPerTile.push(cost.nonBuilding);
+      }
+      if (referenceNonBuildingNonFoliage) {
+        if (referenceNonBuildingNonFoliage[index] !== nonBuildingNonFoliage) {
+          add('nonBuildingNonFoliageChangedTiles', 1);
+        }
+      } else {
+        nonBuildingNonFoliagePerTile.push(nonBuildingNonFoliage);
       }
       index++;
 
@@ -321,6 +497,7 @@ function decodeMosaic(
     seen,
     logicalSeen,
     nonBuildingPerTile,
+    nonBuildingNonFoliagePerTile,
     crossing: crossing.size,
     importedCrossings: [...crossing].filter((k) => seen.get(k)?.lod !== 'osm').length,
     groupReplacedComponents: [...seen.values()].filter((r) => r.groupReplaced).length,
@@ -337,24 +514,36 @@ function decodeMosaic(
   };
 }
 
-function summarizeAudits(audits: Map<string, BagAuditEntry>) {
+export function summarizeAudits(audits: Map<string, BagAuditEntry>) {
   const totalLogical = audits.size;
   let totalAreaM2 = 0;
-  const byCategory: Record<string, { count: number; area: number }> = {};
-  const byDetail: Record<string, { count: number; area: number }> = {};
+  let totalPhysicalAreaM2 = 0;
+  const byCategory: Record<string, { count: number; area: number; physicalArea: number }> = {};
+  const byDetail: Record<string, { count: number; area: number; physicalArea: number }> = {};
   const waived: Record<string, { count: number; area: number }> = {};
+  let groupReplacedCount = 0;
+  let groupReplacedPartsTotal = 0;
 
   for (const r of audits.values()) {
+    const pArea = physicalAreaOf(r);
     totalAreaM2 += r.area;
+    totalPhysicalAreaM2 += pArea;
     const c = categoryOf(r);
-    const crow = (byCategory[c] ??= { count: 0, area: 0 });
+    const crow = (byCategory[c] ??= { count: 0, area: 0, physicalArea: 0 });
     crow.count++;
     crow.area += r.area;
+    crow.physicalArea += pArea;
 
     const d = detailOf(r);
-    const drow = (byDetail[d] ??= { count: 0, area: 0 });
+    const drow = (byDetail[d] ??= { count: 0, area: 0, physicalArea: 0 });
     drow.count++;
     drow.area += r.area;
+    drow.physicalArea += pArea;
+
+    if (r.groupReplaced) {
+      groupReplacedCount++;
+      groupReplacedPartsTotal += r.replacedPartCount ?? 0;
+    }
 
     if (Array.isArray(r.waivedChecks)) {
       for (const w of r.waivedChecks) {
@@ -365,30 +554,42 @@ function summarizeAudits(audits: Map<string, BagAuditEntry>) {
     }
   }
 
-  const share = (count: number, area: number) => ({
+  const share = (count: number, area: number, physicalArea: number) => ({
     count,
     pctCount: totalLogical > 0 ? round3((100 * count) / totalLogical) : 0,
     areaM2: round2(area),
     pctArea: totalAreaM2 > 0 ? round3((100 * area) / totalAreaM2) : 0,
+    physicalAreaM2: round2(physicalArea),
+    pctPhysicalArea:
+      totalPhysicalAreaM2 > 0 ? round3((100 * physicalArea) / totalPhysicalAreaM2) : 0,
   });
 
   const lodKeys = ['2.2', '1.3', '1.2'] as const;
   const byLod: Record<string, ReturnType<typeof share>> = {};
   let importedCount = 0;
   let importedArea = 0;
+  let importedPhysicalArea = 0;
   for (const lk of lodKeys) {
-    const row = byCategory[lk] ?? { count: 0, area: 0 };
+    const row = byCategory[lk] ?? { count: 0, area: 0, physicalArea: 0 };
     importedCount += row.count;
     importedArea += row.area;
-    byLod[lk] = share(row.count, row.area);
+    importedPhysicalArea += row.physicalArea;
+    byLod[lk] = share(row.count, row.area, row.physicalArea);
   }
 
   return {
     totalLogical,
     totalAreaM2: round2(totalAreaM2),
-    imported: share(importedCount, importedArea),
+    totalPhysicalAreaM2: round2(totalPhysicalAreaM2),
+    imported: share(importedCount, importedArea, importedPhysicalArea),
     byLod,
-    fallback: share(totalLogical - importedCount, totalAreaM2 - importedArea),
+    fallback: share(
+      totalLogical - importedCount,
+      totalAreaM2 - importedArea,
+      totalPhysicalAreaM2 - importedPhysicalArea,
+    ),
+    groupReplacedCount,
+    groupReplacedPartsTotal,
     byCategory,
     byDetail,
     waived,
@@ -435,6 +636,7 @@ function formatSample(id: string, left: BagAuditEntry, right: BagAuditEntry) {
     id,
     ref: right.ref || left.ref,
     areaM2: round2(right.area),
+    physicalAreaM2: round2(physicalAreaOf(right)),
     lon: Number(lon.toFixed(6)),
     lat: Number(lat.toFixed(6)),
     e: round2(right.e),
@@ -458,488 +660,497 @@ function formatSample(id: string, left: BagAuditEntry, right: BagAuditEntry) {
   };
 }
 
-const cliArgs = process.argv.slice(2);
-const allowCustomSnapshot = cliArgs.includes('--allow-custom-snapshot');
-const positional = cliArgs.filter((a) => a !== '--allow-custom-snapshot');
-const [v6Dir, priorityDir, output] = positional;
-if (!v6Dir || !priorityDir || !output) {
-  console.error(
-    'Usage: node --import tsx scripts/compare-3dbag-policies.ts <v6-dir> <priority-dir> <output.json> [--allow-custom-snapshot]',
+export function runPolicyComparison(
+  v6Dir: string,
+  priorityDir: string,
+  output: string,
+  allowCustomSnapshot = false,
+) {
+  const leftIndex: RegionalMosaicIndex = read(path.join(v6Dir, 'mosaic.json'));
+  const rightIndex: RegionalMosaicIndex = read(path.join(priorityDir, 'mosaic.json'));
+  assert.deepEqual(leftIndex.config, rightIndex.config);
+  assert.equal(leftIndex.snapshotId, rightIndex.snapshotId);
+  assert.equal(leftIndex.sourceSha256, rightIndex.sourceSha256);
+  assert(leftIndex.buildingProvider && rightIndex.buildingProvider);
+  assert.notEqual(
+    leftIndex.buildingProvider.identity,
+    rightIndex.buildingProvider.identity,
+    'Expected two distinct 3DBAG provider identities (e.g. v6 vs v6-priority or v6-priority vs v7-auth)',
   );
-  process.exit(1);
-}
 
-const leftIndex: RegionalMosaicIndex = read(path.join(v6Dir, 'mosaic.json'));
-const rightIndex: RegionalMosaicIndex = read(path.join(priorityDir, 'mosaic.json'));
-assert.deepEqual(leftIndex.config, rightIndex.config);
-assert.equal(leftIndex.snapshotId, rightIndex.snapshotId);
-assert.equal(leftIndex.sourceSha256, rightIndex.sourceSha256);
-assert(leftIndex.buildingProvider && rightIndex.buildingProvider);
-assert.notEqual(
-  leftIndex.buildingProvider.identity,
-  rightIndex.buildingProvider.identity,
-  'Expected two distinct 3DBAG provider identities (e.g. conservative v6 vs experimental priority)',
-);
+  const plan = createRegionalMosaicPlan(leftIndex.config);
+  const leftSidecar = loadSidecars(v6Dir, plan);
+  const rightSidecar = loadSidecars(priorityDir, plan);
 
-const plan = createRegionalMosaicPlan(leftIndex.config);
-const leftSidecar = loadSidecars(v6Dir, plan);
-const rightSidecar = loadSidecars(priorityDir, plan);
+  assert.equal(
+    leftSidecar.audits.size,
+    rightSidecar.audits.size,
+    `Logical building count mismatch: baseline=${leftSidecar.audits.size} candidate=${rightSidecar.audits.size}`,
+  );
 
-assert.equal(
-  leftSidecar.audits.size,
-  rightSidecar.audits.size,
-  `Logical building count mismatch: v6=${leftSidecar.audits.size} priority=${rightSidecar.audits.size}`,
-);
+  const v6Summary = summarizeAudits(leftSidecar.audits);
+  const prioritySummary = summarizeAudits(rightSidecar.audits);
+  const totalLogical = prioritySummary.totalLogical;
+  const totalAreaM2 = prioritySummary.totalAreaM2;
 
-const v6Summary = summarizeAudits(leftSidecar.audits);
-const prioritySummary = summarizeAudits(rightSidecar.audits);
-const totalLogical = rightSummaryTotal(prioritySummary.totalLogical);
-const totalAreaM2 = prioritySummary.totalAreaM2;
+  const shareOfRegion = (count: number, area: number) => ({
+    count,
+    pctCount: totalLogical > 0 ? round3((100 * count) / totalLogical) : 0,
+    areaM2: round2(area),
+    pctArea: totalAreaM2 > 0 ? round3((100 * area) / totalAreaM2) : 0,
+  });
 
-function rightSummaryTotal(n: number): number {
-  return n;
-}
+  const retainedPairs: Array<{ id: string; left: BagAuditEntry; right: BagAuditEntry }> = [];
+  const recoveredPairs: Array<{ id: string; left: BagAuditEntry; right: BagAuditEntry }> = [];
+  const regressedPairs: Array<{ id: string; left: BagAuditEntry; right: BagAuditEntry }> = [];
+  const lodChangedPairs: Array<{ id: string; left: BagAuditEntry; right: BagAuditEntry }> = [];
+  const newlyRevealedConflictPairs: Array<{ id: string; left: BagAuditEntry; right: BagAuditEntry }> = [];
+  const implausibleRejectionPairs: Array<{ id: string; left: BagAuditEntry; right: BagAuditEntry }> = [];
 
-const shareOfRegion = (count: number, area: number) => ({
-  count,
-  pctCount: totalLogical > 0 ? round3((100 * count) / totalLogical) : 0,
-  areaM2: round2(area),
-  pctArea: totalAreaM2 > 0 ? round3((100 * area) / totalAreaM2) : 0,
-});
+  const recoveredByLod: Record<
+    string,
+    { count: number; area: number; newlyOccupied: number; unoccupiedOsm: number }
+  > = {};
+  const recoveredByPriorCategory: Record<string, { count: number; area: number }> = {};
+  const recoveredByPriorDetail: Record<string, { count: number; area: number }> = {};
+  const regressedByPriorLod: Record<string, { count: number; area: number }> = {};
+  const regressedByNewDetail: Record<string, { count: number; area: number }> = {};
+  const conflictTransitions: Record<string, { count: number; area: number }> = {};
 
-const recoveredPairs: Array<{ id: string; left: BagAuditEntry; right: BagAuditEntry }> = [];
-const regressedPairs: Array<{ id: string; left: BagAuditEntry; right: BagAuditEntry }> = [];
-const lodChangedPairs: Array<{ id: string; left: BagAuditEntry; right: BagAuditEntry }> = [];
-const newlyRevealedConflictPairs: Array<{ id: string; left: BagAuditEntry; right: BagAuditEntry }> = [];
-const implausibleRejectionPairs: Array<{ id: string; left: BagAuditEntry; right: BagAuditEntry }> = [];
+  for (const [id, right] of rightSidecar.audits) {
+    const left = leftSidecar.audits.get(id);
+    assert(left, `Logical building ${id} present in candidate sidecars but missing in baseline sidecars`);
+    const leftImp = isImported(left);
+    const rightImp = isImported(right);
 
-const recoveredByLod: Record<
-  string,
-  { count: number; area: number; newlyOccupied: number; unoccupiedOsm: number }
-> = {};
-const recoveredByPriorCategory: Record<string, { count: number; area: number }> = {};
-const recoveredByPriorDetail: Record<string, { count: number; area: number }> = {};
-const regressedByPriorLod: Record<string, { count: number; area: number }> = {};
-const regressedByNewDetail: Record<string, { count: number; area: number }> = {};
-const conflictTransitions: Record<string, { count: number; area: number }> = {};
+    if (leftImp && rightImp) {
+      retainedPairs.push({ id, left, right });
+      if (left.source !== right.source) {
+        lodChangedPairs.push({ id, left, right });
+      }
+    } else if (!leftImp && rightImp) {
+      recoveredPairs.push({ id, left, right });
+      const lrow = (recoveredByLod[right.source] ??= {
+        count: 0,
+        area: 0,
+        newlyOccupied: 0,
+        unoccupiedOsm: 0,
+      });
+      lrow.count++;
+      lrow.area += right.area;
+      lrow.newlyOccupied += right.metrics?.newlyOccupiedAreaM2 ?? 0;
+      lrow.unoccupiedOsm += right.metrics?.unoccupiedOsmAreaM2 ?? 0;
 
-for (const [id, right] of rightSidecar.audits) {
-  const left = leftSidecar.audits.get(id);
-  assert(left, `Logical building ${id} present in priority sidecars but missing in v6 sidecars`);
-  const leftImp = isImported(left);
-  const rightImp = isImported(right);
+      const pcat = categoryOf(left);
+      const pcrow = (recoveredByPriorCategory[pcat] ??= { count: 0, area: 0 });
+      pcrow.count++;
+      pcrow.area += right.area;
 
-  if (!leftImp && rightImp) {
-    recoveredPairs.push({ id, left, right });
-    const lrow = (recoveredByLod[right.source] ??= {
-      count: 0,
-      area: 0,
-      newlyOccupied: 0,
-      unoccupiedOsm: 0,
-    });
-    lrow.count++;
-    lrow.area += right.area;
-    lrow.newlyOccupied += right.metrics?.newlyOccupiedAreaM2 ?? 0;
-    lrow.unoccupiedOsm += right.metrics?.unoccupiedOsmAreaM2 ?? 0;
+      const pdet = detailOf(left);
+      const pdrow = (recoveredByPriorDetail[pdet] ??= { count: 0, area: 0 });
+      pdrow.count++;
+      pdrow.area += right.area;
+    } else if (leftImp && !rightImp) {
+      regressedPairs.push({ id, left, right });
+      const plrow = (regressedByPriorLod[left.source] ??= { count: 0, area: 0 });
+      plrow.count++;
+      plrow.area += right.area;
 
-    const pcat = categoryOf(left);
-    const pcrow = (recoveredByPriorCategory[pcat] ??= { count: 0, area: 0 });
-    pcrow.count++;
-    pcrow.area += right.area;
-
-    const pdet = detailOf(left);
-    const pdrow = (recoveredByPriorDetail[pdet] ??= { count: 0, area: 0 });
-    pdrow.count++;
-    pdrow.area += right.area;
-  } else if (leftImp && !rightImp) {
-    regressedPairs.push({ id, left, right });
-    const plrow = (regressedByPriorLod[left.source] ??= { count: 0, area: 0 });
-    plrow.count++;
-    plrow.area += right.area;
-
-    const ndet = detailOf(right);
-    const ndrow = (regressedByNewDetail[ndet] ??= { count: 0, area: 0 });
-    ndrow.count++;
-    ndrow.area += right.area;
-  } else if (leftImp && rightImp && left.source !== right.source) {
-    lodChangedPairs.push({ id, left, right });
-  } else if (!leftImp && !rightImp) {
-    const ldet = detailOf(left);
-    const rdet = detailOf(right);
-    if (ldet !== rdet) {
-      const tkey = `${ldet} -> ${rdet}`;
-      const trow = (conflictTransitions[tkey] ??= { count: 0, area: 0 });
-      trow.count++;
-      trow.area += right.area;
+      const ndet = detailOf(right);
+      const ndrow = (regressedByNewDetail[ndet] ??= { count: 0, area: 0 });
+      ndrow.count++;
+      ndrow.area += right.area;
+    } else {
+      const ldet = detailOf(left);
+      const rdet = detailOf(right);
+      if (ldet !== rdet) {
+        const tkey = `${ldet} -> ${rdet}`;
+        const trow = (conflictTransitions[tkey] ??= { count: 0, area: 0 });
+        trow.count++;
+        trow.area += right.area;
+        if (
+          right.reason === 'neighbour' ||
+          right.reason === 'outside-envelope' ||
+          right.reason === 'group' ||
+          right.reason.startsWith('crossing-')
+        ) {
+          newlyRevealedConflictPairs.push({ id, left, right });
+        }
+      }
       if (
-        right.reason === 'neighbour' ||
-        right.reason === 'outside-envelope' ||
-        right.reason === 'group'
+        right.reason === 'disagreement' &&
+        (right.detail?.startsWith('implausible-') || right.detail === 'disjoint-ref-bag')
       ) {
-        newlyRevealedConflictPairs.push({ id, left, right });
+        implausibleRejectionPairs.push({ id, left, right });
       }
     }
-    if (right.reason === 'disagreement' && right.detail?.startsWith('implausible-')) {
-      implausibleRejectionPairs.push({ id, left, right });
-    }
   }
+
+  const allCategories = new Set([
+    ...Object.keys(v6Summary.byCategory),
+    ...Object.keys(prioritySummary.byCategory),
+  ]);
+  const rejectionChangesByCategory = [...allCategories]
+    .map((category) => {
+      const v6 = v6Summary.byCategory[category] ?? { count: 0, area: 0, physicalArea: 0 };
+      const pr = prioritySummary.byCategory[category] ?? { count: 0, area: 0, physicalArea: 0 };
+      return {
+        category,
+        v6Count: v6.count,
+        priorityCount: pr.count,
+        deltaCount: pr.count - v6.count,
+        v6AreaM2: round2(v6.area),
+        priorityAreaM2: round2(pr.area),
+        deltaAreaM2: round2(pr.area - v6.area),
+      };
+    })
+    .sort((a, b) => Math.abs(b.deltaCount) - Math.abs(a.deltaCount) || a.category.localeCompare(b.category));
+
+  const allDetails = new Set([
+    ...Object.keys(v6Summary.byDetail),
+    ...Object.keys(prioritySummary.byDetail),
+  ]);
+  const rejectionChangesByDetail = [...allDetails]
+    .map((detail) => {
+      const v6 = v6Summary.byDetail[detail] ?? { count: 0, area: 0, physicalArea: 0 };
+      const pr = prioritySummary.byDetail[detail] ?? { count: 0, area: 0, physicalArea: 0 };
+      return {
+        detail,
+        v6Count: v6.count,
+        priorityCount: pr.count,
+        deltaCount: pr.count - v6.count,
+        v6AreaM2: round2(v6.area),
+        priorityAreaM2: round2(pr.area),
+        deltaAreaM2: round2(pr.area - v6.area),
+      };
+    })
+    .sort((a, b) => Math.abs(b.deltaCount) - Math.abs(a.deltaCount) || a.detail.localeCompare(b.detail));
+
+  const v6ImportedAudits = [...leftSidecar.audits.values()].filter(isImported);
+  const priorityImportedAudits = [...rightSidecar.audits.values()].filter(isImported);
+  const priorityWaivedAudits = priorityImportedAudits.filter(
+    (r) =>
+      r.waivedChecks?.includes('3dbag-priority') ||
+      r.waivedChecks?.includes('3dbag-authoritative'),
+  );
+
+  const v6FootprintChanges = summarizeFootprintAreaChange(v6ImportedAudits);
+  const priorityFootprintChanges = summarizeFootprintAreaChange(priorityImportedAudits);
+  const recoveredFootprintChanges = summarizeFootprintAreaChange(recoveredPairs.map((p) => p.right));
+  const priorityWaivedFootprintChanges = summarizeFootprintAreaChange(priorityWaivedAudits);
+  const regressedPriorFootprintChanges = summarizeFootprintAreaChange(
+    regressedPairs.map((p) => p.left),
+  );
+
+  const {
+    seen: _seenLeft,
+    logicalSeen: logicalLeft,
+    nonBuildingPerTile: leftNonBuilding,
+    nonBuildingNonFoliagePerTile: leftNonBuildingNonFoliage,
+    ...v6Decoded
+  } = decodeMosaic(
+    v6Dir,
+    leftIndex.buildingProvider.identity,
+    leftIndex.snapshotId,
+    leftIndex.sourceSha256,
+    allowCustomSnapshot,
+    leftSidecar,
+    plan,
+  );
+  const {
+    seen: _seenRight,
+    logicalSeen: logicalRight,
+    nonBuildingPerTile: _rightNonBuilding,
+    nonBuildingNonFoliagePerTile: _rightNonBuildingNonFoliage,
+    ...priorityDecoded
+  } = decodeMosaic(
+    priorityDir,
+    rightIndex.buildingProvider.identity,
+    rightIndex.snapshotId,
+    rightIndex.sourceSha256,
+    allowCustomSnapshot,
+    rightSidecar,
+    plan,
+    leftNonBuilding,
+    leftNonBuildingNonFoliage,
+  );
+
+  const logicalMissing = [...logicalLeft].filter((k) => !logicalRight.has(k));
+  const logicalExtra = [...logicalRight].filter((k) => !logicalLeft.has(k));
+
+  const geometryDelta = buildGeometryDeltaSummary(
+    v6Decoded,
+    priorityDecoded,
+    logicalMissing.length,
+    logicalExtra.length,
+  );
+
+  const rightIndependentParts = [...rightSidecar.independentPartAudits.values()];
+  const rightIndependentPartsImported = rightIndependentParts.filter(isImported);
+
+  const result = {
+    v6Provider: {
+      identity: leftIndex.buildingProvider.identity,
+      selectionPolicy: (leftIndex.buildingProvider as any).selectionPolicy ?? 'conservative',
+      preparePolicy: (leftIndex.buildingProvider as any).info?.preparePolicy ?? 'unknown',
+      screenPolicy: (leftIndex.buildingProvider as any).info?.screen?.policy ?? 'unknown',
+    },
+    priorityProvider: {
+      identity: rightIndex.buildingProvider.identity,
+      selectionPolicy: (rightIndex.buildingProvider as any).selectionPolicy ?? 'priority',
+      preparePolicy: (rightIndex.buildingProvider as any).info?.preparePolicy ?? 'unknown',
+      screenPolicy: (rightIndex.buildingProvider as any).info?.screen?.policy ?? 'unknown',
+    },
+    coverageComparison: {
+      totalLogical,
+      totalAreaM2,
+      v6TotalPhysicalAreaM2: v6Summary.totalPhysicalAreaM2,
+      priorityTotalPhysicalAreaM2: prioritySummary.totalPhysicalAreaM2,
+      v6: {
+        imported: v6Summary.imported,
+        byLod: v6Summary.byLod,
+        fallback: v6Summary.fallback,
+        groupReplacedCount: v6Summary.groupReplacedCount,
+        groupReplacedPartsTotal: v6Summary.groupReplacedPartsTotal,
+      },
+      priority: {
+        imported: prioritySummary.imported,
+        byLod: prioritySummary.byLod,
+        fallback: prioritySummary.fallback,
+        groupReplacedCount: prioritySummary.groupReplacedCount,
+        groupReplacedPartsTotal: prioritySummary.groupReplacedPartsTotal,
+      },
+      delta: {
+        importedCount: prioritySummary.imported.count - v6Summary.imported.count,
+        importedPctCountPp: round3(
+          prioritySummary.imported.pctCount - v6Summary.imported.pctCount,
+        ),
+        importedAreaM2: round2(prioritySummary.imported.areaM2 - v6Summary.imported.areaM2),
+        importedPctAreaPp: round3(prioritySummary.imported.pctArea - v6Summary.imported.pctArea),
+        importedPhysicalAreaM2: round2(
+          prioritySummary.imported.physicalAreaM2 - v6Summary.imported.physicalAreaM2,
+        ),
+        importedPctPhysicalAreaPp: round3(
+          prioritySummary.imported.pctPhysicalArea - v6Summary.imported.pctPhysicalArea,
+        ),
+        groupReplacedDelta: prioritySummary.groupReplacedCount - v6Summary.groupReplacedCount,
+        byLod: Object.fromEntries(
+          (['2.2', '1.3', '1.2'] as const).map((lk) => [
+            lk,
+            {
+              count: prioritySummary.byLod[lk].count - v6Summary.byLod[lk].count,
+              areaM2: round2(prioritySummary.byLod[lk].areaM2 - v6Summary.byLod[lk].areaM2),
+            },
+          ]),
+        ),
+      },
+    },
+    retained: shareOfRegion(
+      retainedPairs.length,
+      retainedPairs.reduce((s, p) => s + p.right.area, 0),
+    ),
+    recovered: {
+      total: shareOfRegion(
+        recoveredPairs.length,
+        recoveredPairs.reduce((s, p) => s + p.right.area, 0),
+      ),
+      byLod: Object.fromEntries(
+        (['2.2', '1.3', '1.2'] as const).map((lk) => {
+          const row = recoveredByLod[lk] ?? {
+            count: 0,
+            area: 0,
+            newlyOccupied: 0,
+            unoccupiedOsm: 0,
+          };
+          return [
+            lk,
+            {
+              ...shareOfRegion(row.count, row.area),
+              pctOfRecovered:
+                recoveredPairs.length > 0 ? round3((100 * row.count) / recoveredPairs.length) : 0,
+              newlyOccupiedAreaM2: round2(row.newlyOccupied),
+              unoccupiedOsmAreaM2: round2(row.unoccupiedOsm),
+            },
+          ];
+        }),
+      ),
+      byPriorV6Category: Object.entries(recoveredByPriorCategory)
+        .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+        .map(([category, v]) => ({ category, ...shareOfRegion(v.count, v.area) })),
+      byPriorV6Detail: Object.entries(recoveredByPriorDetail)
+        .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+        .map(([detail, v]) => ({ detail, ...shareOfRegion(v.count, v.area) })),
+    },
+    regressed: {
+      total: shareOfRegion(
+        regressedPairs.length,
+        regressedPairs.reduce((s, p) => s + p.right.area, 0),
+      ),
+      byPriorV6Lod: Object.entries(regressedByPriorLod)
+        .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+        .map(([lod, v]) => ({ lod, ...shareOfRegion(v.count, v.area) })),
+      byNewPriorityDetail: Object.entries(regressedByNewDetail)
+        .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+        .map(([detail, v]) => ({ detail, ...shareOfRegion(v.count, v.area) })),
+      entries: [...regressedPairs]
+        .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
+        .slice(0, 50)
+        .map((p) => formatSample(p.id, p.left, p.right)),
+    },
+    independentParts: {
+      evaluated: rightIndependentParts.length,
+      imported: rightIndependentPartsImported.length,
+      importedAreaM2: round2(
+        rightIndependentPartsImported.reduce((s, r) => s + physicalAreaOf(r), 0),
+      ),
+    },
+    entranceAttachment: {
+      v6: leftSidecar.physicalObjectDiagnostics,
+      priority: rightSidecar.physicalObjectDiagnostics,
+    },
+    lodChanges: {
+      count: lodChangedPairs.length,
+      entries: lodChangedPairs.slice(0, 25).map((p) => formatSample(p.id, p.left, p.right)),
+    },
+    footprintAreaChanges: {
+      v6Imported: v6FootprintChanges,
+      priorityImported: priorityFootprintChanges,
+      recoveredOnly: recoveredFootprintChanges,
+      priorityWaivedOnly: priorityWaivedFootprintChanges,
+      regressedPrior: regressedPriorFootprintChanges,
+      deltaAllImported: v6FootprintChanges.metricsComplete
+        ? {
+            newlyOccupiedAreaM2: round2(
+              priorityFootprintChanges.newlyOccupiedAreaM2 - v6FootprintChanges.newlyOccupiedAreaM2,
+            ),
+            unoccupiedOsmAreaM2: round2(
+              priorityFootprintChanges.unoccupiedOsmAreaM2 - v6FootprintChanges.unoccupiedOsmAreaM2,
+            ),
+            netAreaDeltaM2: round2(
+              priorityFootprintChanges.netAreaDeltaM2 - v6FootprintChanges.netAreaDeltaM2,
+            ),
+          }
+        : null,
+    },
+    rejectionChanges: {
+      byCategory: rejectionChangesByCategory,
+      byDetail: rejectionChangesByDetail,
+      conflictTransitions: Object.entries(conflictTransitions)
+        .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+        .map(([transition, v]) => ({ transition, ...shareOfRegion(v.count, v.area) })),
+      newlyRevealedConflicts: shareOfRegion(
+        newlyRevealedConflictPairs.length,
+        newlyRevealedConflictPairs.reduce((s, p) => s + p.right.area, 0),
+      ),
+      implausibleRejections: shareOfRegion(
+        implausibleRejectionPairs.length,
+        implausibleRejectionPairs.reduce((s, p) => s + p.right.area, 0),
+      ),
+    },
+    geometryAndSeamComparison: {
+      delta: geometryDelta,
+      logicalMissing,
+      logicalExtra,
+      v6: v6Decoded,
+      priority: priorityDecoded,
+    },
+    inspectionSamples: {
+      largestRecovered: [...recoveredPairs]
+        .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
+        .slice(0, 15)
+        .map((p) => formatSample(p.id, p.left, p.right)),
+      largestNewlyOccupiedArea: [...recoveredPairs]
+        .sort(
+          (a, b) =>
+            (b.right.metrics?.newlyOccupiedAreaM2 ?? 0) -
+              (a.right.metrics?.newlyOccupiedAreaM2 ?? 0) || a.id.localeCompare(b.id),
+        )
+        .slice(0, 15)
+        .map((p) => formatSample(p.id, p.left, p.right)),
+      largestUnoccupiedOsmArea: [...recoveredPairs]
+        .sort(
+          (a, b) =>
+            (b.right.metrics?.unoccupiedOsmAreaM2 ?? 0) -
+              (a.right.metrics?.unoccupiedOsmAreaM2 ?? 0) || a.id.localeCompare(b.id),
+        )
+        .slice(0, 15)
+        .map((p) => formatSample(p.id, p.left, p.right)),
+      largestHoleMismatchRecovered: [...recoveredPairs]
+        .filter((p) => p.left.detail === 'hole-mismatch')
+        .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
+        .slice(0, 15)
+        .map((p) => formatSample(p.id, p.left, p.right)),
+      largestRegressed: [...regressedPairs]
+        .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
+        .slice(0, 15)
+        .map((p) => formatSample(p.id, p.left, p.right)),
+      largestNewlyRevealedConflicts: [...newlyRevealedConflictPairs]
+        .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
+        .slice(0, 15)
+        .map((p) => formatSample(p.id, p.left, p.right)),
+      largestImplausibleRejections: [...implausibleRejectionPairs]
+        .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
+        .slice(0, 15)
+        .map((p) => formatSample(p.id, p.left, p.right)),
+    },
+  };
+
+  fs.writeFileSync(output, JSON.stringify(result, null, 2) + '\n');
+  return result;
 }
 
-const allCategories = new Set([
-  ...Object.keys(v6Summary.byCategory),
-  ...Object.keys(prioritySummary.byCategory),
-]);
-const rejectionChangesByCategory = [...allCategories]
-  .map((category) => {
-    const v6 = v6Summary.byCategory[category] ?? { count: 0, area: 0 };
-    const pr = prioritySummary.byCategory[category] ?? { count: 0, area: 0 };
-    return {
-      category,
-      v6Count: v6.count,
-      priorityCount: pr.count,
-      deltaCount: pr.count - v6.count,
-      v6AreaM2: round2(v6.area),
-      priorityAreaM2: round2(pr.area),
-      deltaAreaM2: round2(pr.area - v6.area),
-    };
-  })
-  .sort((a, b) => Math.abs(b.deltaCount) - Math.abs(a.deltaCount) || a.category.localeCompare(b.category));
+const isEntrypoint =
+  Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
-const allDetails = new Set([
-  ...Object.keys(v6Summary.byDetail),
-  ...Object.keys(prioritySummary.byDetail),
-]);
-const rejectionChangesByDetail = [...allDetails]
-  .map((detail) => {
-    const v6 = v6Summary.byDetail[detail] ?? { count: 0, area: 0 };
-    const pr = prioritySummary.byDetail[detail] ?? { count: 0, area: 0 };
-    return {
-      detail,
-      v6Count: v6.count,
-      priorityCount: pr.count,
-      deltaCount: pr.count - v6.count,
-      v6AreaM2: round2(v6.area),
-      priorityAreaM2: round2(pr.area),
-      deltaAreaM2: round2(pr.area - v6.area),
-    };
-  })
-  .sort((a, b) => Math.abs(b.deltaCount) - Math.abs(a.deltaCount) || a.detail.localeCompare(b.detail));
-
-const v6ImportedAudits = [...leftSidecar.audits.values()].filter(isImported);
-const priorityImportedAudits = [...rightSidecar.audits.values()].filter(isImported);
-const priorityWaivedAudits = priorityImportedAudits.filter((r) =>
-  r.waivedChecks?.includes('3dbag-priority'),
-);
-
-const v6FootprintChanges = summarizeFootprintAreaChange(v6ImportedAudits);
-const priorityFootprintChanges = summarizeFootprintAreaChange(priorityImportedAudits);
-const recoveredFootprintChanges = summarizeFootprintAreaChange(recoveredPairs.map((p) => p.right));
-const priorityWaivedFootprintChanges = summarizeFootprintAreaChange(priorityWaivedAudits);
-const regressedPriorFootprintChanges = summarizeFootprintAreaChange(
-  regressedPairs.map((p) => p.left),
-);
-
-const {
-  seen: _seenLeft,
-  logicalSeen: logicalLeft,
-  nonBuildingPerTile: leftNonBuilding,
-  ...v6Decoded
-} = decodeMosaic(
-  v6Dir,
-  leftIndex.buildingProvider.identity,
-  leftIndex.snapshotId,
-  leftIndex.sourceSha256,
-  allowCustomSnapshot,
-  leftSidecar,
-  plan,
-);
-const {
-  seen: _seenRight,
-  logicalSeen: logicalRight,
-  nonBuildingPerTile: _rightNonBuilding,
-  ...priorityDecoded
-} = decodeMosaic(
-  priorityDir,
-  rightIndex.buildingProvider.identity,
-  rightIndex.snapshotId,
-  rightIndex.sourceSha256,
-  allowCustomSnapshot,
-  rightSidecar,
-  plan,
-  leftNonBuilding,
-);
-
-const logicalMissing = [...logicalLeft].filter((k) => !logicalRight.has(k));
-const logicalExtra = [...logicalRight].filter((k) => !logicalLeft.has(k));
-
-const pctDelta = (a: number, b: number) => (a > 0 ? round3(((b - a) * 100) / a) : 0);
-
-const geometryDelta = {
-  buildingTriangles: {
-    v6: v6Decoded.totals.building ?? 0,
-    priority: priorityDecoded.totals.building ?? 0,
-    delta: (priorityDecoded.totals.building ?? 0) - (v6Decoded.totals.building ?? 0),
-    deltaPct: pctDelta(v6Decoded.totals.building ?? 0, priorityDecoded.totals.building ?? 0),
-  },
-  totalDecodedTriangles: {
-    v6: v6Decoded.totals.totalTriangles ?? 0,
-    priority: priorityDecoded.totals.totalTriangles ?? 0,
-    delta: (priorityDecoded.totals.totalTriangles ?? 0) - (v6Decoded.totals.totalTriangles ?? 0),
-    deltaPct: pctDelta(
-      v6Decoded.totals.totalTriangles ?? 0,
-      priorityDecoded.totals.totalTriangles ?? 0,
-    ),
-  },
-  buildingBatches: {
-    v6: v6Decoded.totals.buildingDraws ?? 0,
-    priority: priorityDecoded.totals.buildingDraws ?? 0,
-    delta: (priorityDecoded.totals.buildingDraws ?? 0) - (v6Decoded.totals.buildingDraws ?? 0),
-  },
-  compressedBytes: {
-    v6: v6Decoded.totals.compressedBytes ?? 0,
-    priority: priorityDecoded.totals.compressedBytes ?? 0,
-    delta: (priorityDecoded.totals.compressedBytes ?? 0) - (v6Decoded.totals.compressedBytes ?? 0),
-    deltaPct: pctDelta(
-      v6Decoded.totals.compressedBytes ?? 0,
-      priorityDecoded.totals.compressedBytes ?? 0,
-    ),
-  },
-  rawBytes: {
-    v6: v6Decoded.totals.rawBytes ?? 0,
-    priority: priorityDecoded.totals.rawBytes ?? 0,
-    delta: (priorityDecoded.totals.rawBytes ?? 0) - (v6Decoded.totals.rawBytes ?? 0),
-    deltaPct: pctDelta(v6Decoded.totals.rawBytes ?? 0, priorityDecoded.totals.rawBytes ?? 0),
-  },
-  buildingIsolatedDeflate: {
-    v6: v6Decoded.totals.buildingIsolatedDeflate ?? 0,
-    priority: priorityDecoded.totals.buildingIsolatedDeflate ?? 0,
-    delta:
-      (priorityDecoded.totals.buildingIsolatedDeflate ?? 0) -
-      (v6Decoded.totals.buildingIsolatedDeflate ?? 0),
-    deltaPct: pctDelta(
-      v6Decoded.totals.buildingIsolatedDeflate ?? 0,
-      priorityDecoded.totals.buildingIsolatedDeflate ?? 0,
-    ),
-  },
-  nonBuildingChangedTiles: priorityDecoded.totals.nonBuildingChangedTiles ?? 0,
-  logicalMissing: logicalMissing.length,
-  logicalExtra: logicalExtra.length,
-  v6DecisionDifferences: v6Decoded.decisionDifferences,
-  priorityDecisionDifferences: priorityDecoded.decisionDifferences,
-  v6UnpairedSeams: v6Decoded.unpaired,
-  priorityUnpairedSeams: priorityDecoded.unpaired,
-  priorityMaxSeamNearestMetres: priorityDecoded.maxNearestMetres,
-  priorityDiscrepantCrossings: priorityDecoded.discrepantCrossings,
-};
-
-const result = {
-  v6Provider: {
-    identity: leftIndex.buildingProvider.identity,
-    selectionPolicy: (leftIndex.buildingProvider as any).selectionPolicy ?? 'conservative',
-    preparePolicy: (leftIndex.buildingProvider as any).info?.preparePolicy ?? 'unknown',
-    screenPolicy: (leftIndex.buildingProvider as any).info?.screen?.policy ?? 'unknown',
-  },
-  priorityProvider: {
-    identity: rightIndex.buildingProvider.identity,
-    selectionPolicy: (rightIndex.buildingProvider as any).selectionPolicy ?? 'priority',
-    preparePolicy: (rightIndex.buildingProvider as any).info?.preparePolicy ?? 'unknown',
-    screenPolicy: (rightIndex.buildingProvider as any).info?.screen?.policy ?? 'unknown',
-  },
-  coverageComparison: {
-    totalLogical,
-    totalAreaM2,
-    v6: {
-      imported: v6Summary.imported,
-      byLod: v6Summary.byLod,
-      fallback: v6Summary.fallback,
+if (isEntrypoint) {
+  const cliArgs = process.argv.slice(2);
+  const allowCustomSnapshot = cliArgs.includes('--allow-custom-snapshot');
+  const positional = cliArgs.filter((a) => a !== '--allow-custom-snapshot');
+  const [v6Dir, priorityDir, output] = positional;
+  if (!v6Dir || !priorityDir || !output) {
+    console.error(
+      'Usage: node --import tsx scripts/compare-3dbag-policies.ts <baseline-dir> <candidate-dir> <output.json> [--allow-custom-snapshot]',
+    );
+    process.exit(1);
+  }
+  const result = runPolicyComparison(v6Dir, priorityDir, output, allowCustomSnapshot);
+  const g = result.geometryAndSeamComparison.delta;
+  console.log({
+    v6Identity: result.v6Provider.identity,
+    priorityIdentity: result.priorityProvider.identity,
+    totalLogical: result.coverageComparison.totalLogical,
+    v6Imported: result.coverageComparison.v6.imported,
+    priorityImported: result.coverageComparison.priority.imported,
+    retainedCount: result.retained.count,
+    recoveredTotal: result.recovered.total,
+    recoveredByLod: {
+      '2.2': result.recovered.byLod['2.2'].count,
+      '1.3': result.recovered.byLod['1.3'].count,
+      '1.2': result.recovered.byLod['1.2'].count,
     },
-    priority: {
-      imported: prioritySummary.imported,
-      byLod: prioritySummary.byLod,
-      fallback: prioritySummary.fallback,
+    regressedCount: result.regressed.total.count,
+    groupReplaced: {
+      v6: result.coverageComparison.v6.groupReplacedCount,
+      priority: result.coverageComparison.priority.groupReplacedCount,
+      delta: result.coverageComparison.delta.groupReplacedDelta,
     },
-    delta: {
-      importedCount: prioritySummary.imported.count - v6Summary.imported.count,
-      importedPctCountPp: round3(
-        prioritySummary.imported.pctCount - v6Summary.imported.pctCount,
-      ),
-      importedAreaM2: round2(prioritySummary.imported.areaM2 - v6Summary.imported.areaM2),
-      importedPctAreaPp: round3(prioritySummary.imported.pctArea - v6Summary.imported.pctArea),
-      byLod: Object.fromEntries(
-        (['2.2', '1.3', '1.2'] as const).map((lk) => [
-          lk,
-          {
-            count: prioritySummary.byLod[lk].count - v6Summary.byLod[lk].count,
-            areaM2: round2(prioritySummary.byLod[lk].areaM2 - v6Summary.byLod[lk].areaM2),
-          },
-        ]),
-      ),
+    independentPartsImported: result.independentParts.imported,
+    recoveredFootprintAreaChanges: {
+      newlyOccupiedAreaM2: result.footprintAreaChanges.recoveredOnly.newlyOccupiedAreaM2,
+      unoccupiedOsmAreaM2: result.footprintAreaChanges.recoveredOnly.unoccupiedOsmAreaM2,
+      netAreaDeltaM2: result.footprintAreaChanges.recoveredOnly.netAreaDeltaM2,
     },
-  },
-  recovered: {
-    total: shareOfRegion(
-      recoveredPairs.length,
-      recoveredPairs.reduce((s, p) => s + p.right.area, 0),
-    ),
-    byLod: Object.fromEntries(
-      (['2.2', '1.3', '1.2'] as const).map((lk) => {
-        const row = recoveredByLod[lk] ?? {
-          count: 0,
-          area: 0,
-          newlyOccupied: 0,
-          unoccupiedOsm: 0,
-        };
-        return [
-          lk,
-          {
-            ...shareOfRegion(row.count, row.area),
-            pctOfRecovered:
-              recoveredPairs.length > 0 ? round3((100 * row.count) / recoveredPairs.length) : 0,
-            newlyOccupiedAreaM2: round2(row.newlyOccupied),
-            unoccupiedOsmAreaM2: round2(row.unoccupiedOsm),
-          },
-        ];
-      }),
-    ),
-    byPriorV6Category: Object.entries(recoveredByPriorCategory)
-      .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
-      .map(([category, v]) => ({ category, ...shareOfRegion(v.count, v.area) })),
-    byPriorV6Detail: Object.entries(recoveredByPriorDetail)
-      .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
-      .map(([detail, v]) => ({ detail, ...shareOfRegion(v.count, v.area) })),
-  },
-  regressed: {
-    total: shareOfRegion(
-      regressedPairs.length,
-      regressedPairs.reduce((s, p) => s + p.right.area, 0),
-    ),
-    byPriorV6Lod: Object.entries(regressedByPriorLod)
-      .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
-      .map(([lod, v]) => ({ lod, ...shareOfRegion(v.count, v.area) })),
-    byNewPriorityDetail: Object.entries(regressedByNewDetail)
-      .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
-      .map(([detail, v]) => ({ detail, ...shareOfRegion(v.count, v.area) })),
-    entries: [...regressedPairs]
-      .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
-      .slice(0, 50)
-      .map((p) => formatSample(p.id, p.left, p.right)),
-  },
-  lodChanges: {
-    count: lodChangedPairs.length,
-    entries: lodChangedPairs.slice(0, 25).map((p) => formatSample(p.id, p.left, p.right)),
-  },
-  footprintAreaChanges: {
-    v6Imported: v6FootprintChanges,
-    priorityImported: priorityFootprintChanges,
-    recoveredOnly: recoveredFootprintChanges,
-    priorityWaivedOnly: priorityWaivedFootprintChanges,
-    regressedPrior: regressedPriorFootprintChanges,
-    deltaAllImported: v6FootprintChanges.metricsComplete
-      ? {
-          newlyOccupiedAreaM2: round2(
-            priorityFootprintChanges.newlyOccupiedAreaM2 - v6FootprintChanges.newlyOccupiedAreaM2,
-          ),
-          unoccupiedOsmAreaM2: round2(
-            priorityFootprintChanges.unoccupiedOsmAreaM2 - v6FootprintChanges.unoccupiedOsmAreaM2,
-          ),
-          netAreaDeltaM2: round2(
-            priorityFootprintChanges.netAreaDeltaM2 - v6FootprintChanges.netAreaDeltaM2,
-          ),
-        }
-      : null,
-  },
-  rejectionChanges: {
-    byCategory: rejectionChangesByCategory,
-    byDetail: rejectionChangesByDetail,
-    conflictTransitions: Object.entries(conflictTransitions)
-      .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
-      .map(([transition, v]) => ({ transition, ...shareOfRegion(v.count, v.area) })),
-    newlyRevealedConflicts: shareOfRegion(
-      newlyRevealedConflictPairs.length,
-      newlyRevealedConflictPairs.reduce((s, p) => s + p.right.area, 0),
-    ),
-    implausibleRejections: shareOfRegion(
-      implausibleRejectionPairs.length,
-      implausibleRejectionPairs.reduce((s, p) => s + p.right.area, 0),
-    ),
-  },
-  geometryAndSeamComparison: {
-    delta: geometryDelta,
-    logicalMissing,
-    logicalExtra,
-    v6: v6Decoded,
-    priority: priorityDecoded,
-  },
-  inspectionSamples: {
-    largestRecovered: [...recoveredPairs]
-      .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
-      .slice(0, 15)
-      .map((p) => formatSample(p.id, p.left, p.right)),
-    largestNewlyOccupiedArea: [...recoveredPairs]
-      .sort(
-        (a, b) =>
-          (b.right.metrics?.newlyOccupiedAreaM2 ?? 0) -
-            (a.right.metrics?.newlyOccupiedAreaM2 ?? 0) || a.id.localeCompare(b.id),
-      )
-      .slice(0, 15)
-      .map((p) => formatSample(p.id, p.left, p.right)),
-    largestUnoccupiedOsmArea: [...recoveredPairs]
-      .sort(
-        (a, b) =>
-          (b.right.metrics?.unoccupiedOsmAreaM2 ?? 0) -
-            (a.right.metrics?.unoccupiedOsmAreaM2 ?? 0) || a.id.localeCompare(b.id),
-      )
-      .slice(0, 15)
-      .map((p) => formatSample(p.id, p.left, p.right)),
-    largestHoleMismatchRecovered: [...recoveredPairs]
-      .filter((p) => p.left.detail === 'hole-mismatch')
-      .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
-      .slice(0, 15)
-      .map((p) => formatSample(p.id, p.left, p.right)),
-    largestRegressed: [...regressedPairs]
-      .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
-      .slice(0, 15)
-      .map((p) => formatSample(p.id, p.left, p.right)),
-    largestNewlyRevealedConflicts: [...newlyRevealedConflictPairs]
-      .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
-      .slice(0, 15)
-      .map((p) => formatSample(p.id, p.left, p.right)),
-    largestImplausibleRejections: [...implausibleRejectionPairs]
-      .sort((a, b) => b.right.area - a.right.area || a.id.localeCompare(b.id))
-      .slice(0, 15)
-      .map((p) => formatSample(p.id, p.left, p.right)),
-  },
-};
-
-fs.writeFileSync(output, JSON.stringify(result, null, 2) + '\n');
-console.log({
-  v6Identity: result.v6Provider.identity,
-  priorityIdentity: result.priorityProvider.identity,
-  totalLogical,
-  v6Imported: v6Summary.imported,
-  priorityImported: prioritySummary.imported,
-  recoveredTotal: result.recovered.total,
-  recoveredByLod: {
-    '2.2': result.recovered.byLod['2.2'].count,
-    '1.3': result.recovered.byLod['1.3'].count,
-    '1.2': result.recovered.byLod['1.2'].count,
-  },
-  regressedCount: regressedPairs.length,
-  recoveredFootprintAreaChanges: {
-    newlyOccupiedAreaM2: recoveredFootprintChanges.newlyOccupiedAreaM2,
-    unoccupiedOsmAreaM2: recoveredFootprintChanges.unoccupiedOsmAreaM2,
-    netAreaDeltaM2: recoveredFootprintChanges.netAreaDeltaM2,
-  },
-  newlyRevealedConflicts: result.rejectionChanges.newlyRevealedConflicts.count,
-  implausibleRejections: result.rejectionChanges.implausibleRejections.count,
-  geometryDelta: {
-    buildingTrianglesDeltaPct: geometryDelta.buildingTriangles.deltaPct,
-    totalTrianglesDeltaPct: geometryDelta.totalDecodedTriangles.deltaPct,
-    buildingBatchesDelta: geometryDelta.buildingBatches.delta,
-    nonBuildingChangedTiles: geometryDelta.nonBuildingChangedTiles,
-    priorityDecisionDifferences: geometryDelta.priorityDecisionDifferences,
-    priorityUnpairedSeams: geometryDelta.priorityUnpairedSeams,
-    logicalMissing: geometryDelta.logicalMissing,
-    logicalExtra: geometryDelta.logicalExtra,
-  },
-});
+    geometryDelta: {
+      buildingTriangles: g.buildingTriangles,
+      totalDecodedTriangles: g.totalDecodedTriangles,
+      buildingBatches: g.buildingBatches,
+      buildingDraws: g.buildingDraws,
+      nonBuildingChangedTiles: g.nonBuildingChangedTiles,
+      nonBuildingNonFoliageChangedTiles: g.nonBuildingNonFoliageChangedTiles,
+      priorityDecisionDifferences: g.priorityDecisionDifferences,
+      priorityUnpairedSeams: g.priorityUnpairedSeams,
+      logicalMissing: g.logicalMissing,
+      logicalExtra: g.logicalExtra,
+    },
+  });
+}

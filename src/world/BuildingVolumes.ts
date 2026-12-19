@@ -233,6 +233,93 @@ export type GroupReview = {
   uncovered: number | null;
   retained: number;
 };
+export interface BuildingRelationshipAnalysis {
+  hosts: B[];
+  parts: B[];
+  /** Associated member parts keyed by parent host BuildingFeature instance. */
+  membersByHost: Map<B, B[]>;
+  /** Associated member parts keyed by logical parent sourceFeatureId. */
+  membersByParentId: Map<string, B[]>;
+  /** Association classification per building:part without mutating input features. */
+  partAssociation: Map<B, { association: 'relation' | 'contained' | 'orphan' | 'ambiguous'; parentId?: string; hosts: B[] }>;
+  orphanParts: B[];
+  ambiguousParts: B[];
+}
+
+/**
+ * Pure, non-destructive logical host-to-part relationship analysis (TKT-056 WP2/WP3).
+ *
+ * Establishes which `building:part`s belong to which logical building hosts (via explicit
+ * `type=building` relations or >=99.9% footprint containment) WITHOUT running procedural
+ * polygon subtraction, mutating tags, or generating remainder solids.
+ */
+export function analyzeBuildingRelationships(all: B[]): BuildingRelationshipAnalysis {
+  const parts = all.filter((b) => isPart(b.osmTags ?? {}));
+  const hosts = all.filter((b) => !isPart(b.osmTags ?? {}));
+  const membersByHost = new Map<B, B[]>();
+  const membersByParentId = new Map<string, B[]>();
+  const partAssociation = new Map<
+    B,
+    { association: 'relation' | 'contained' | 'orphan' | 'ambiguous'; parentId?: string; hosts: B[] }
+  >();
+  const orphanParts: B[] = [];
+  const ambiguousParts: B[] = [];
+
+  if (!parts.length) {
+    return { hosts, parts, membersByHost, membersByParentId, partAssociation, orphanParts, ambiguousParts };
+  }
+
+  const parentEntries = hosts.map((b) => ({ b, ...bboxOf(b.footprint[0]) }));
+  for (const p of parts) {
+    const rel = p.osmTags?._partRelations;
+    const ids = String(rel || '').split(',');
+    const [x, z] = p.footprint[0][0];
+    const candidates = parentEntries.filter((o) => {
+      if (rel) {
+        return String(o.b.osmTags?._outlineRelations || '')
+          .split(',')
+          .some((id) => ids.includes(id));
+      }
+      if (o.x > x || o.z > z || o.X < x || o.Z < z) return false;
+      try {
+        return (
+          pc.intersection(o.b.footprint, p.footprint).reduce((a, r) => a + area(r), 0) >=
+          0.999 * area(p.footprint)
+        );
+      } catch {
+        return false;
+      }
+    });
+    const identities = new Set(candidates.map((o) => o.b.sourceFeatureId));
+    if (identities.size !== 1) {
+      const association = identities.size ? 'ambiguous' : 'orphan';
+      partAssociation.set(p, { association, hosts: [] });
+      if (association === 'ambiguous') ambiguousParts.push(p);
+      else orphanParts.push(p);
+      continue;
+    }
+    const parentId = candidates[0].b.sourceFeatureId;
+    const hostList = candidates.map((c) => c.b);
+    partAssociation.set(p, {
+      association: rel ? 'relation' : 'contained',
+      parentId,
+      hosts: hostList,
+    });
+    if (parentId) {
+      const arr = membersByParentId.get(parentId) ?? [];
+      arr.push(p);
+      membersByParentId.set(parentId, arr);
+    }
+    for (const h of hostList) {
+      const group = membersByHost.get(h) ?? [];
+      group.push(p);
+      membersByHost.set(h, group);
+    }
+  }
+
+  return { hosts, parts, membersByHost, membersByParentId, partAssociation, orphanParts, ambiguousParts };
+}
+
 export function resolveBuildings(all: B[], review?: (group: GroupReview) => void) {
   const parts = all.filter((b) => isPart(b.osmTags ?? {}));
   if (!parts.length) return all;

@@ -8,7 +8,7 @@
 
 > **computeRingArea2D**(`ring`): `number`
 
-Defined in: world/LocalGeoJsonProvider.ts:343
+Defined in: world/LocalGeoJsonProvider.ts:344
 
 ## Parameters
 

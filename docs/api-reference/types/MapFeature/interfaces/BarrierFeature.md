@@ -6,7 +6,7 @@
 
 # Interface: BarrierFeature
 
-Defined in: types/MapFeature.ts:480
+Defined in: types/MapFeature.ts:482
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:480
 
 > **barrierType**: [`BarrierType`](../type-aliases/BarrierType.md)
 
-Defined in: types/MapFeature.ts:490
+Defined in: types/MapFeature.ts:492
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:490
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:531
+Defined in: types/MapFeature.ts:533
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:531
 
 > `optional` **geometryMode?**: `"open_linear"` \| `"closed_perimeter"` \| `"polygonal_footprint"` \| `"linear_bollard_row"` \| `"linear_gate"`
 
-Defined in: types/MapFeature.ts:491
+Defined in: types/MapFeature.ts:493
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:491
 
 > **height**: `number`
 
-Defined in: types/MapFeature.ts:523
+Defined in: types/MapFeature.ts:525
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:523
 
 > `optional` **heightSource?**: `"default"` \| `"mapped"`
 
-Defined in: types/MapFeature.ts:525
+Defined in: types/MapFeature.ts:527
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:525
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:481
+Defined in: types/MapFeature.ts:483
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:481
 
 > `optional` **isBridge?**: `boolean`
 
-Defined in: types/MapFeature.ts:527
+Defined in: types/MapFeature.ts:529
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:527
 
 > `optional` **isTunnel?**: `boolean`
 
-Defined in: types/MapFeature.ts:528
+Defined in: types/MapFeature.ts:530
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:528
 
 > `optional` **layer?**: `number`
 
-Defined in: types/MapFeature.ts:526
+Defined in: types/MapFeature.ts:528
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:526
 
 > `optional` **materialBucket?**: `"hedge"` \| `"wall"` \| `"fence"` \| `"city_wall"` \| `"retaining_wall"` \| `"guard_rail"` \| `"kerb"` \| `"ditch"` \| `"cliff"` \| `"wood_fence"`
 
-Defined in: types/MapFeature.ts:511
+Defined in: types/MapFeature.ts:513
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: types/MapFeature.ts:511
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:484
+Defined in: types/MapFeature.ts:486
 
 ***
 
@@ -102,7 +102,7 @@ Defined in: types/MapFeature.ts:484
 
 > `optional` **nodeIds?**: (`string` \| `number`)[]
 
-Defined in: types/MapFeature.ts:488
+Defined in: types/MapFeature.ts:490
 
 ***
 
@@ -110,7 +110,7 @@ Defined in: types/MapFeature.ts:488
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:533
+Defined in: types/MapFeature.ts:535
 
 ***
 
@@ -118,7 +118,7 @@ Defined in: types/MapFeature.ts:533
 
 > `optional` **placementClassification?**: [`InfrastructurePlacementClassification`](InfrastructurePlacementClassification.md)
 
-Defined in: types/MapFeature.ts:529
+Defined in: types/MapFeature.ts:531
 
 ***
 
@@ -126,7 +126,7 @@ Defined in: types/MapFeature.ts:529
 
 > **points**: \[`number`, `number`\][]
 
-Defined in: types/MapFeature.ts:485
+Defined in: types/MapFeature.ts:487
 
 ***
 
@@ -134,7 +134,7 @@ Defined in: types/MapFeature.ts:485
 
 > `optional` **polygon?**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:487
+Defined in: types/MapFeature.ts:489
 
 Polygonal footprint (outer ring + optional holes) when geometryMode === 'polygonal_footprint'
 
@@ -144,7 +144,7 @@ Polygonal footprint (outer ring + optional holes) when geometryMode === 'polygon
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:532
+Defined in: types/MapFeature.ts:534
 
 ***
 
@@ -152,7 +152,7 @@ Defined in: types/MapFeature.ts:532
 
 > `optional` **profileKind?**: `"hedge"` \| `"retaining_wall"` \| `"guard_rail"` \| `"handrail"` \| `"chain"` \| `"kerb"` \| `"ditch"` \| `"jersey_barrier"` \| `"tree_row"` \| `"linear_gate"` \| `"solid_wall"` \| `"fence_open"` \| `"bollard_row"`
 
-Defined in: types/MapFeature.ts:497
+Defined in: types/MapFeature.ts:499
 
 ***
 
@@ -160,7 +160,7 @@ Defined in: types/MapFeature.ts:497
 
 > `optional` **rawOsmNodeIds?**: `string`[]
 
-Defined in: types/MapFeature.ts:489
+Defined in: types/MapFeature.ts:491
 
 ***
 
@@ -168,7 +168,7 @@ Defined in: types/MapFeature.ts:489
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:482
+Defined in: types/MapFeature.ts:484
 
 ***
 
@@ -176,7 +176,7 @@ Defined in: types/MapFeature.ts:482
 
 > `optional` **structuralContext?**: [`BarrierStructuralContext`](BarrierStructuralContext.md)
 
-Defined in: types/MapFeature.ts:530
+Defined in: types/MapFeature.ts:532
 
 ***
 
@@ -184,7 +184,7 @@ Defined in: types/MapFeature.ts:530
 
 > **type**: `"barrier"`
 
-Defined in: types/MapFeature.ts:483
+Defined in: types/MapFeature.ts:485
 
 ***
 
@@ -192,7 +192,7 @@ Defined in: types/MapFeature.ts:483
 
 > **width**: `number`
 
-Defined in: types/MapFeature.ts:522
+Defined in: types/MapFeature.ts:524
 
 ***
 
@@ -200,4 +200,4 @@ Defined in: types/MapFeature.ts:522
 
 > `optional` **widthSource?**: `"default"` \| `"mapped"`
 
-Defined in: types/MapFeature.ts:524
+Defined in: types/MapFeature.ts:526

@@ -6,7 +6,7 @@
 
 # Interface: GeoJsonParseOptions
 
-Defined in: world/LocalGeoJsonProvider.ts:927
+Defined in: world/LocalGeoJsonProvider.ts:928
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/LocalGeoJsonProvider.ts:927
 
 > `optional` **coordinateTransformer?**: [`CoordinateTransformer`](../../WorldCoordinates/interfaces/CoordinateTransformer.md)
 
-Defined in: world/LocalGeoJsonProvider.ts:928
+Defined in: world/LocalGeoJsonProvider.ts:929
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/LocalGeoJsonProvider.ts:928
 
 > `optional` **disableRegionClipping?**: `boolean`
 
-Defined in: world/LocalGeoJsonProvider.ts:929
+Defined in: world/LocalGeoJsonProvider.ts:930
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: world/LocalGeoJsonProvider.ts:929
 
 > `optional` **onBuildingGroup?**: (`group`) => `void`
 
-Defined in: world/LocalGeoJsonProvider.ts:931
+Defined in: world/LocalGeoJsonProvider.ts:941
 
 #### Parameters
 
@@ -48,7 +48,7 @@ Defined in: world/LocalGeoJsonProvider.ts:931
 
 > `optional` **onBuildingVolumes?**: (`all`, `resolved`) => `void`
 
-Defined in: world/LocalGeoJsonProvider.ts:930
+Defined in: world/LocalGeoJsonProvider.ts:931
 
 #### Parameters
 
@@ -70,7 +70,7 @@ Defined in: world/LocalGeoJsonProvider.ts:930
 
 > `optional` **onRejectedBuildingRing?**: (`id`, `ring`) => `void`
 
-Defined in: world/LocalGeoJsonProvider.ts:932
+Defined in: world/LocalGeoJsonProvider.ts:942
 
 #### Parameters
 
@@ -85,3 +85,29 @@ Defined in: world/LocalGeoJsonProvider.ts:932
 #### Returns
 
 `void`
+
+***
+
+### resolveBuildingPhysics?
+
+> `optional` **resolveBuildingPhysics?**: (`all`, `runProcedural`) => [`BuildingFeature`](../../../types/MapFeature/interfaces/BuildingFeature.md)[]
+
+Defined in: world/LocalGeoJsonProvider.ts:937
+
+Authoritative physical building resolver invoked BEFORE procedural OSM building assembly
+(ADR-0023 / TKT-056). Receives raw parsed OSM buildings and a `runProcedural` callback so
+procedural assembly runs strictly on fallback buildings not resolved by an external provider.
+
+#### Parameters
+
+##### all
+
+[`BuildingFeature`](../../../types/MapFeature/interfaces/BuildingFeature.md)[]
+
+##### runProcedural
+
+(`subset`) => [`BuildingFeature`](../../../types/MapFeature/interfaces/BuildingFeature.md)[]
+
+#### Returns
+
+[`BuildingFeature`](../../../types/MapFeature/interfaces/BuildingFeature.md)[]

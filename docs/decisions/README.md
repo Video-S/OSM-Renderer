@@ -105,6 +105,8 @@ These ADRs span historic Goalpost 1 decisions and current regional architecture.
 
 - [ADR-0022 Optional offline 3DBAG shells](ADR-0022-optional-offline-3dbag-shells.md) — feature branch implementation, pending production validation and owner acceptance.
 
+- [ADR-0023 Authoritative physical building geometry resolution](ADR-0023-authoritative-physical-building-geometry.md) — implemented (`2026-12-19`) behind `--3dbag-authoritative` (`3dbag-v7-auth`); canonical Twente verification and owner visual acceptance pending (`TKT-056` `in_progress`).
+
 ## Decision record status convention
 
 An ADR may be accepted for one implemented scope while a broader application remains experimental. Keep historical decisions and dates intact. For a new execution path, cross-reference earlier decisions rather than incorrectly marking them globally superseded.

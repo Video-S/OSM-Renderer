@@ -6,7 +6,7 @@
 
 # Interface: LanduseFeature
 
-Defined in: types/MapFeature.ts:465
+Defined in: types/MapFeature.ts:467
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:465
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:475
+Defined in: types/MapFeature.ts:477
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:475
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:466
+Defined in: types/MapFeature.ts:468
 
 ***
 
@@ -30,7 +30,7 @@ Defined in: types/MapFeature.ts:466
 
 > **landuseType**: [`LanduseType`](../type-aliases/LanduseType.md)
 
-Defined in: types/MapFeature.ts:471
+Defined in: types/MapFeature.ts:473
 
 ***
 
@@ -38,7 +38,7 @@ Defined in: types/MapFeature.ts:471
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:469
+Defined in: types/MapFeature.ts:471
 
 ***
 
@@ -46,7 +46,7 @@ Defined in: types/MapFeature.ts:469
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:477
+Defined in: types/MapFeature.ts:479
 
 ***
 
@@ -54,7 +54,7 @@ Defined in: types/MapFeature.ts:477
 
 > `optional` **physicalSurface?**: `string`
 
-Defined in: types/MapFeature.ts:473
+Defined in: types/MapFeature.ts:475
 
 ***
 
@@ -62,7 +62,7 @@ Defined in: types/MapFeature.ts:473
 
 > **polygon**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:470
+Defined in: types/MapFeature.ts:472
 
 ***
 
@@ -70,7 +70,7 @@ Defined in: types/MapFeature.ts:470
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:476
+Defined in: types/MapFeature.ts:478
 
 ***
 
@@ -78,7 +78,7 @@ Defined in: types/MapFeature.ts:476
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:467
+Defined in: types/MapFeature.ts:469
 
 ***
 
@@ -86,7 +86,7 @@ Defined in: types/MapFeature.ts:467
 
 > `optional` **subtype?**: `string`
 
-Defined in: types/MapFeature.ts:472
+Defined in: types/MapFeature.ts:474
 
 ***
 
@@ -94,7 +94,7 @@ Defined in: types/MapFeature.ts:472
 
 > `optional` **surfaceRole?**: `"physical_ground_cover"` \| `"functional_area"` \| `"paved_civic"`
 
-Defined in: types/MapFeature.ts:474
+Defined in: types/MapFeature.ts:476
 
 ***
 
@@ -102,4 +102,4 @@ Defined in: types/MapFeature.ts:474
 
 > **type**: `"landuse"`
 
-Defined in: types/MapFeature.ts:468
+Defined in: types/MapFeature.ts:470

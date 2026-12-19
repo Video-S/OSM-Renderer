@@ -571,11 +571,32 @@ export function bakeHengeloTilesFromStore(options: BakeHengeloFromStoreOptions =
       queryRes.timings.osmtogeojsonMs +
       queryRes.timings.nodeIdEnrichMs;
     ingested = ingestCanonicalStudyGeoJson(queryRes.geojson, grid, {
-      onBuildingVolumes: options.bag ? (all, resolved) => {
-        const audit = options.bag!.apply(all, resolved, grid);
-        fs.writeFileSync(outPath + '.buildings.json', JSON.stringify(audit));
-      } : undefined,
+      resolveBuildingPhysics:
+        options.bag?.selectionPolicy === 'authoritative'
+          ? (all, runProcedural) => {
+              const { resolved, audit } = options.bag!.resolveAuthoritative(
+                all,
+                grid,
+                runProcedural,
+              );
+              fs.writeFileSync(outPath + '.buildings.json', JSON.stringify(audit));
+              return resolved;
+            }
+          : undefined,
+      onBuildingVolumes:
+        options.bag && options.bag.selectionPolicy !== 'authoritative'
+          ? (all, resolved) => {
+              const audit = options.bag!.apply(all, resolved, grid);
+              fs.writeFileSync(outPath + '.buildings.json', JSON.stringify(audit));
+            }
+          : undefined,
     });
+    if (options.bag && ingested.precomputedGlobalPlans.physicalObjectPlan?.diagnostics) {
+      fs.writeFileSync(
+        outPath + '.physical-objects.json',
+        JSON.stringify(ingested.precomputedGlobalPlans.physicalObjectPlan.diagnostics),
+      );
+    }
 
     const report = bakeStudyRegionTilesToSqlite({
       ingested,

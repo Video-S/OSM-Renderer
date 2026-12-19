@@ -4258,9 +4258,17 @@ export class GeometryBuilder {
         continue;
       }
 
+      const ownerX =
+        lmCtx?.attachedProvider === '3dbag' && lmCtx.attachmentStatus === 'attached_physical_wall'
+          ? lm.position[0] + (lmCtx.offsetX ?? 0)
+          : lm.position[0];
+      const ownerZ =
+        lmCtx?.attachedProvider === '3dbag' && lmCtx.attachmentStatus === 'attached_physical_wall'
+          ? lm.position[1] + (lmCtx.offsetZ ?? 0)
+          : lm.position[1];
       if (
         tileClipBounds &&
-        !pointInHalfOpenBox(lm.position[0], lm.position[1], tileClipBounds)
+        !pointInHalfOpenBox(ownerX, ownerZ, tileClipBounds)
       ) {
         continue;
       }

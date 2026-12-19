@@ -6,7 +6,7 @@
 
 # Interface: PhysicalObjectResolutionResult
 
-Defined in: world/PhysicalObjectContextResolver.ts:34
+Defined in: world/PhysicalObjectContextResolver.ts:42
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: world/PhysicalObjectContextResolver.ts:34
 
 > **contextsByLandmarkId**: `Map`\<`string`, [`PointLandmarkResolvedContext`](../../../types/MapFeature/interfaces/PointLandmarkResolvedContext.md)\>
 
-Defined in: world/PhysicalObjectContextResolver.ts:35
+Defined in: world/PhysicalObjectContextResolver.ts:43
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: world/PhysicalObjectContextResolver.ts:35
 
 > **cutBarrierPolylinesById**: `Map`\<`string`, \[`number`, `number`\][][]\>
 
-Defined in: world/PhysicalObjectContextResolver.ts:37
+Defined in: world/PhysicalObjectContextResolver.ts:45
 
 For barriers that had physical gate/access openings cut, maps barrier.id -> split polyline segments
 
@@ -32,4 +32,4 @@ For barriers that had physical gate/access openings cut, maps barrier.id -> spli
 
 > **diagnostics**: [`PhysicalObjectResolutionDiagnostics`](PhysicalObjectResolutionDiagnostics.md)
 
-Defined in: world/PhysicalObjectContextResolver.ts:38
+Defined in: world/PhysicalObjectContextResolver.ts:46

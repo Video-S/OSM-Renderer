@@ -49,6 +49,7 @@ const topByCategory: Record<string, any[]> = {};
 
 const biggest: Record<string, unknown> = {};
 const audits = new Map<string, any>();
+const independentPartAudits = new Map<string, any>();
 for (const shard of plan.shards) {
   const bounds = shard.grid.studyUtmBounds;
   for (const r of read(path.join(candidate, shard.id + '.sqlite.buildings.json'))) {
@@ -70,9 +71,16 @@ for (const shard of plan.shards) {
       r.n >= bounds.maxNorthing
     )
       continue;
-    const entry = audits.get(r.id);
-    if (entry) entry.area += r.area;
-    else audits.set(r.id, r);
+    const target = r.isIndependentPart ? independentPartAudits : audits;
+    const entry = target.get(r.id);
+    if (entry) {
+      entry.area += r.area;
+      if (typeof r.physicalArea === 'number') {
+        entry.physicalArea = (entry.physicalArea ?? entry.area) + r.physicalArea;
+      }
+    } else {
+      target.set(r.id, r);
+    }
   }
 }
 for (const r of audits.values()) {
@@ -475,6 +483,20 @@ const coverageSummary = {
   ceilingBreakdown,
 };
 
+const independentPartSummary = {
+  count: independentPartAudits.size,
+  imported: [...independentPartAudits.values()].filter((r) => r.source !== 'osm').length,
+  fallback: [...independentPartAudits.values()].filter((r) => r.source === 'osm').length,
+  osmAreaM2: Number(
+    [...independentPartAudits.values()].reduce((s, r) => s + Number(r.area || 0), 0).toFixed(2),
+  ),
+  physicalAreaM2: Number(
+    [...independentPartAudits.values()]
+      .reduce((s, r) => s + Number(r.physicalArea ?? r.area ?? 0), 0)
+      .toFixed(2),
+  ),
+};
+
 const result = {
   identity: right.buildingProvider.identity,
   selectionPolicy: (right.buildingProvider as any).selectionPolicy ?? 'conservative',
@@ -483,6 +505,7 @@ const result = {
   coverage,
   coverageByDetail,
   coverageSummary,
+  independentParts: independentPartSummary,
   waivedSummary,
   biggest,
   topByCategory,
@@ -509,7 +532,9 @@ console.log({
   identity: result.identity,
   selectionPolicy: result.selectionPolicy,
   preparePolicy: result.preparePolicy,
+  screenPolicy: result.screenPolicy,
   logical: audits.size,
+  independentParts: independentPartSummary.count,
   imported: coverageSummary.imported,
   byLod: coverageSummary.byLod,
   footprintAreaChanges: coverageSummary.footprintAreaChanges,

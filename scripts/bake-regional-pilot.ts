@@ -37,6 +37,7 @@ import {
 export interface RegionalPilotBakeCliOptions {
   bagPath?: string;
   bagPriority?: boolean;
+  bagAuthoritative?: boolean;
   bagRegularize?: boolean;
   config: RegionalMosaicConfig;
   outDir: string;
@@ -100,6 +101,7 @@ export function parseRegionalPilotBakeArgs(
   let maxShards: number | undefined;
   let bagPath: string | undefined;
   let bagPriority = false;
+  let bagAuthoritative = false;
   let bagRegularize = false;
   let shardIds: string[] | undefined;
 
@@ -108,6 +110,7 @@ export function parseRegionalPilotBakeArgs(
     if (arg === '--recover-corrupt') { recoverCorrupt = true; continue; }
     if (arg === '--dry-run') { dryRun = true; continue; }
     if (arg === '--3dbag-priority') { bagPriority = true; continue; }
+    if (arg === '--3dbag-authoritative') { bagAuthoritative = true; continue; }
     if (arg === '--3dbag-regularize') { bagRegularize = true; continue; }
     const pivot = arg.indexOf('=');
     if (pivot < 0 || !arg.startsWith('--')) {
@@ -149,6 +152,12 @@ export function parseRegionalPilotBakeArgs(
   if (bagPriority && !bagPath) {
     throw new Error('--3dbag-priority requires --3dbag=<screened.sqlite>');
   }
+  if (bagAuthoritative && !bagPath) {
+    throw new Error('--3dbag-authoritative requires --3dbag=<screened-plan-v3.sqlite>');
+  }
+  if (bagPriority && bagAuthoritative) {
+    throw new Error('--3dbag-priority and --3dbag-authoritative are mutually exclusive');
+  }
   if (bagRegularize && !bagPath) {
     throw new Error('--3dbag-regularize requires --3dbag=<screened.sqlite>');
   }
@@ -157,6 +166,7 @@ export function parseRegionalPilotBakeArgs(
     config,
     ...(bagPath ? { bagPath } : {}),
     ...(bagPriority ? { bagPriority: true } : {}),
+    ...(bagAuthoritative ? { bagAuthoritative: true } : {}),
     ...(bagRegularize ? { bagRegularize: true } : {}),
     outDir,
     indexPath,
@@ -391,7 +401,11 @@ export async function bakeRegionalPilot(
         OVERIJSSEL_PBF_EXPECTED_SHA256,
         options.config.contextMarginMeters,
         {
-          selectionPolicy: options.bagPriority ? 'priority' : 'conservative',
+          selectionPolicy: options.bagAuthoritative
+            ? 'authoritative'
+            : options.bagPriority
+              ? 'priority'
+              : 'conservative',
           regularize: Boolean(options.bagRegularize),
         }
       )

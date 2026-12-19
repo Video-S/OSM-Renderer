@@ -305,6 +305,10 @@ export function ingestCanonicalStudyGeoJson(
   grid: StudyGridSpec,
   options?: {
     onBuildingVolumes?: (all: BuildingFeature[], resolved: BuildingFeature[]) => void;
+    resolveBuildingPhysics?: (
+      all: BuildingFeature[],
+      runProcedural: (subset: BuildingFeature[]) => BuildingFeature[],
+    ) => BuildingFeature[];
     infrastructureRenderOptions?: Partial<InfrastructureRenderOptions>;
     /** Optional read-only source-targeted shared road builder trace. */
     roadGeometryTrace?: RoadGeometryTraceTarget;
@@ -316,6 +320,7 @@ export function ingestCanonicalStudyGeoJson(
     coordinateTransformer: grid.projection,
     disableRegionClipping: true,
     onBuildingVolumes: options?.onBuildingVolumes,
+    resolveBuildingPhysics: options?.resolveBuildingPhysics,
   });
 
   const infraOpts = normalizeInfrastructureRenderOptions({
@@ -698,7 +703,7 @@ export function sliceStudyInputsForTile(
 
   const buildings: BuildingFeature[] = data.buildings.filter((b) => {
     const bb = computeRingBBox(b.footprint);
-    const sb = b.importedShell?.boundsXZ;
+    const sb = b.physicalGeometry?.boundsXZ ?? b.importedShell?.boundsXZ;
     if (!bb && !sb) return false;
     const merged =
       bb && sb
@@ -747,11 +752,23 @@ export function sliceStudyInputsForTile(
 
   const landmarks: PointLandmarkFeature[] = data.landmarks.filter((lm) => {
     const [x, z] = lm.position;
-    return (
+    const inOrig =
       x >= collar.minX - 4 &&
       x <= collar.maxX + 4 &&
       z >= collar.minZ - 4 &&
-      z <= collar.maxZ + 4
+      z <= collar.maxZ + 4;
+    if (inOrig) return true;
+    const ctx =
+      ingested.precomputedGlobalPlans.physicalObjectPlan?.contextsByLandmarkId.get(lm.id) ??
+      lm.resolvedContext;
+    if (!ctx || (!ctx.offsetX && !ctx.offsetZ)) return false;
+    const sx = x + (ctx.offsetX ?? 0);
+    const sz = z + (ctx.offsetZ ?? 0);
+    return (
+      sx >= collar.minX - 4 &&
+      sx <= collar.maxX + 4 &&
+      sz >= collar.minZ - 4 &&
+      sz <= collar.maxZ + 4
     );
   });
 

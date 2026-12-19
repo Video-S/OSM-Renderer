@@ -158,7 +158,7 @@ npx tsx scripts/bake-regional-pilot.ts `
   --force
 
 npx tsx scripts/verify-regional-mosaic.ts `
-  --mosaic=data/osm/tkt053-building-fix-candidate/mosaic.json
+  --index=data/osm/tkt053-building-fix-candidate/mosaic.json
 ```
 
 ### Step 3 — Read-only inspection of the fresh candidate and visual QA in the viewer

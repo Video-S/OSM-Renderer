@@ -6,6 +6,7 @@ from contextlib import ExitStack, closing
 import shapely as sh
 from pyproj import Transformer
 from download import digest
+from prepare import normalize_bag_ref
 
 # Linear track types represented by the production railway catalogue.
 # Turntables are not linear infrastructure; platforms and other railway POIs
@@ -101,7 +102,8 @@ def screen(source, index, out):
         ):
             t = json.loads(tags)
             if "ref:bag" in t and "building" in t:
-                ways[t["ref:bag"]] = refs
+                raw_ref = t["ref:bag"]
+                ways[normalize_bag_ref(raw_ref) or raw_ref] = refs
             if (
                 ("highway" in t or "barrier" in t or t.get("railway") in LINEAR_RAILWAYS)
                 and t.get("area") != "yes"

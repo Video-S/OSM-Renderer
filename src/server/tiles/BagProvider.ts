@@ -13,7 +13,7 @@ type Polygon = B['footprint'];
 type Point = [number, number];
 type Box2D = { minX: number; maxX: number; minZ: number; maxZ: number };
 
-const POLICY_BASE = '3dbag-v4';
+const POLICY_BASE = '3dbag-v5';
 const OPEN_BUILDING_TYPES = new Set(['roof', 'carport', 'canopy', 'grandstand', 'shelter']);
 
 // Conservative shared-wall / RD-to-WGS84 rounding sliver thresholds.
@@ -29,9 +29,23 @@ const SLIVER_MAX_AREA_RATIO = 0.015;
 const PREEXISTING_PART_TOUCH_MAX_AREA_M2 = 0.5;
 const PREEXISTING_PART_TOUCH_MAX_RATIO = 0.01;
 
-// Whole-group substitution safety thresholds.
+// Scale-consistent boundary-congruence thresholds for small/narrow footprints where fixed IoU >= 0.90
+// penalizes sub-35 cm municipal resurvey/registration offsets while strictly rejecting extensions,
+// remodels, shifts, and courtyard hole mismatches.
+const CONGRUENCE_MIN_IOU = 0.78;
+const CONGRUENCE_MAX_CENTROID_M = 0.35;
+const CONGRUENCE_MAX_HAUSDORFF_M = 0.35;
+const CONGRUENCE_MIN_AREA_RATIO = 0.80;
+
+// Diagnostic classification bounds for remaining disagreement rejections.
+const MODERATE_SHIFT_MAX_HAUSDORFF_M = 0.75;
+const MODERATE_SHIFT_MAX_CENTROID_M = 0.75;
+
+// Whole-group substitution and quality-fallback height safety thresholds.
 const GROUP_MEMBER_MIN_CONTAINMENT = 0.95;
 const GROUP_MAPPED_HEIGHT_MIN_RATIO = 0.65;
+const QUALITY_FALLBACK_MIN_HEIGHT_RATIO = 0.65;
+const QUALITY_FALLBACK_MAX_HEIGHT_RATIO = 1.75;
 
 const VERTICAL_EPS = 1e-3;
 const CELL_SIZE = 40;
@@ -51,6 +65,14 @@ export interface BagNeighbourConflictInfo {
   boundaryDistM?: number;
 }
 
+export interface BagAuditMetrics {
+  iou?: number;
+  centroidOffsetM?: number;
+  hausdorffM?: number;
+  areaRatio?: number;
+  candidateRef?: string;
+}
+
 export interface BagAuditEntry {
   id: string;
   component: string;
@@ -66,29 +88,88 @@ export interface BagAuditEntry {
   replacedPartCount?: number;
   waivedChecks?: string[];
   regularized?: boolean;
-  metrics?: {
-    iou?: number;
-    centroidOffsetM?: number;
-  };
+  metrics?: BagAuditMetrics;
   conflict?: BagNeighbourConflictInfo;
 }
 
 type Row = {
   outline: Polygon;
   reason?: string;
+  qualityDetail?: string;
+  qualityFallback?: string;
   attempts: Record<string, string>;
   mesh?: Record<string, number[]>;
   height: number;
   lod: BuildingShell['lod'];
-  quality: { b3_h_maaiveld: number };
+  quality: {
+    b3_h_maaiveld: number;
+    b3_pw_onvoldoende?: boolean | null;
+    b3_bag_bag_overlap?: number | null;
+    b3_pw_selectie_reden?: string | null;
+    b3_kwaliteitsindicator?: boolean | null;
+    b3_is_glas_dak?: boolean | null;
+    b3_val3dity_lod22?: unknown;
+    b3_val3dity_lod13?: unknown;
+    b3_val3dity_lod12?: unknown;
+    [k: string]: unknown;
+  };
 };
 
 class ShellSelectionError extends Error {
-  readonly metrics?: { iou?: number; centroidOffsetM?: number };
-  constructor(message: string, metrics?: { iou?: number; centroidOffsetM?: number }) {
+  readonly metrics?: BagAuditMetrics;
+  readonly detail?: string;
+  constructor(message: string, metrics?: BagAuditMetrics, detail?: string) {
     super(message);
     this.metrics = metrics;
+    this.detail = detail;
   }
+}
+
+export function normalizeBagRef(raw: unknown): {
+  ref: string;
+  valid: boolean;
+  normalized: boolean;
+  invalidDetail?: string;
+} {
+  if (raw === undefined || raw === null) {
+    return { ref: '', valid: false, normalized: false, invalidDetail: 'missing-ref-bag' };
+  }
+  const trimmed = String(raw).trim();
+  if (!trimmed) {
+    return { ref: '', valid: false, normalized: false, invalidDetail: 'missing-ref-bag' };
+  }
+  if (/[;,]/.test(trimmed)) {
+    return { ref: trimmed, valid: false, normalized: false, invalidDetail: 'multi-ref-bag' };
+  }
+  let s = trimmed;
+  let normalized = s !== String(raw);
+  if (s.startsWith('NL.IMBAG.Pand.')) {
+    s = s.slice('NL.IMBAG.Pand.'.length);
+    normalized = true;
+  }
+  if (/^[0-9]{16}$/.test(s)) {
+    return { ref: s, valid: true, normalized };
+  }
+  // Dutch municipality codes < 1000 (including all of Overijssel) start with '0'; editors
+  // occasionally strip the leading zero from a 16-digit Pand ID (positions 5-6 == '10').
+  if (/^[1-9][0-9]{2}10[0-9]{10}$/.test(s)) {
+    return { ref: '0' + s, valid: true, normalized: true };
+  }
+  return { ref: trimmed, valid: false, normalized: false, invalidDetail: 'malformed-ref-bag' };
+}
+
+function classifyQualityDetail(quality?: Row['quality'], explicitDetail?: string): string {
+  if (explicitDetail) return explicitDetail;
+  if (!quality) return 'unknown';
+  if (quality.b3_pw_onvoldoende !== false) return 'insufficient-pointcloud';
+  const ov = quality.b3_bag_bag_overlap;
+  if (typeof ov === 'number' && Number.isFinite(ov) && ov > 0.05) return 'bag-overlap';
+  if (typeof ov === 'number' && Number.isFinite(ov) && ov > 0) return 'tiny-bag-overlap-legacy';
+  const pw = String(quality.b3_pw_selectie_reden ?? '');
+  if (pw.toUpperCase().includes('OUTDATED')) return 'outdated-pointcloud';
+  if (pw.includes('HIGHEST_YET_INSUFFICIENT_COVERAGE')) return 'partial-coverage-legacy';
+  if (quality.b3_kwaliteitsindicator !== true) return 'quality-indicator-legacy';
+  return pw ? `pw-selection:${pw}` : 'unknown';
 }
 
 function sha(file: string) {
@@ -200,7 +281,7 @@ function segmentsIntersect(
   const o2 = orient2D(ax, az, bx, bz, dx, dz);
   const o3 = orient2D(cx, cz, dx, dz, ax, az);
   const o4 = orient2D(cx, cz, dx, dz, bx, bz);
-  return (o1 * o2 <= 0 && o3 * o4 <= 0);
+  return o1 * o2 <= 0 && o3 * o4 <= 0;
 }
 
 function segmentToSegmentDistSq(
@@ -234,6 +315,32 @@ function distPointToPolygonBoundary(pt: Point, poly: Polygon): number {
     }
   }
   return Math.sqrt(minSq);
+}
+
+function directedBoundaryHausdorff(from: Polygon, to: Polygon, sampleStepM = 1.0): number {
+  let maxDist = 0;
+  for (const ring of from) {
+    for (let i = 0; i < ring.length; i++) {
+      const [ax, az] = ring[i];
+      const [bx, bz] = ring[(i + 1) % ring.length];
+      const len = Math.hypot(bx - ax, bz - az);
+      const steps = len > sampleStepM ? Math.ceil(len / sampleStepM) : 1;
+      for (let s = 0; s < steps; s++) {
+        const t = s / steps;
+        const d = distPointToPolygonBoundary([ax + (bx - ax) * t, az + (bz - az) * t], to);
+        if (d > maxDist) maxDist = d;
+      }
+    }
+  }
+  return maxDist;
+}
+
+/**
+ * Symmetric Hausdorff distance between two polygon boundaries (including outer rings and holes),
+ * sampled at all vertices and <=1 m edge intervals.
+ */
+export function symmetricBoundaryHausdorff(a: Polygon, b: Polygon): number {
+  return Math.max(directedBoundaryHausdorff(a, b), directedBoundaryHausdorff(b, a));
 }
 
 function minBoundaryDistance(a: Polygon, b: Polygon, stopUnder = 1e-6): number {
@@ -321,8 +428,41 @@ export function selectShell(row: Row, footprint: Polygon, E: number, N: number) 
   const union = a.area + b.area - intersection;
   const iou = union > 0 ? intersection / union : 0;
   const centroidOffsetM = Math.hypot(a.x - b.x, a.z - b.z);
+  const maxArea = Math.max(a.area, b.area);
+  const areaRatio = maxArea > 0 ? Math.min(a.area, b.area) / maxArea : 0;
+
+  let boundaryCongruence = false;
+  let hausdorffM: number | undefined;
+
   if (!(iou >= 0.9 && centroidOffsetM <= 1)) {
-    throw new ShellSelectionError('disagreement', { iou, centroidOffsetM });
+    hausdorffM = symmetricBoundaryHausdorff(footprint, outline);
+    const holesMatch = footprint.length === outline.length;
+    if (
+      holesMatch &&
+      iou >= CONGRUENCE_MIN_IOU &&
+      centroidOffsetM <= CONGRUENCE_MAX_CENTROID_M &&
+      hausdorffM <= CONGRUENCE_MAX_HAUSDORFF_M &&
+      areaRatio >= CONGRUENCE_MIN_AREA_RATIO
+    ) {
+      boundaryCongruence = true;
+    } else {
+      const detail = !holesMatch
+        ? 'hole-mismatch'
+        : iou >= 0.9 && centroidOffsetM > 1
+          ? 'centroid-only'
+          : iou >= CONGRUENCE_MIN_IOU &&
+              hausdorffM <= MODERATE_SHIFT_MAX_HAUSDORFF_M &&
+              centroidOffsetM <= MODERATE_SHIFT_MAX_CENTROID_M
+            ? 'moderate-edge-shift'
+            : iou >= 0.5
+              ? 'extension-or-remodel'
+              : 'severe-mismatch';
+      throw new ShellSelectionError(
+        'disagreement',
+        { iou, centroidOffsetM, hausdorffM, areaRatio },
+        detail,
+      );
+    }
   }
   // Keep the entire replacement inside the OSM query collar, including roof overhangs.
   const xs = footprint[0].map((p) => p[0]),
@@ -351,7 +491,7 @@ export function selectShell(row: Row, footprint: Polygon, E: number, N: number) 
     wall: local(row.mesh.WallSurface),
     ground: local(row.mesh.GroundSurface),
   };
-  return { shell, outline, iou, centroidOffsetM };
+  return { shell, outline, iou, centroidOffsetM, hausdorffM, areaRatio, boundaryCongruence };
 }
 
 function cellKeysForBox(box: Box2D, pad = 3): string[] {
@@ -377,13 +517,14 @@ interface CandidateState {
   outlineArea: number;
   shell: BuildingShell;
   attempts: Record<string, string>;
-  metrics: { iou: number; centroidOffsetM: number };
+  metrics: BagAuditMetrics;
   replacedVolumes: Set<B>;
   replacedPartIds: string[];
   active: boolean;
   rejectReason?: string;
   rejectDetail?: string;
   conflict?: BagNeighbourConflictInfo;
+  initialWaivers: string[];
   waivedChecks: Set<string>;
 }
 
@@ -396,7 +537,7 @@ interface NonCandidateState {
   reason: string;
   detail?: string;
   attempts: Record<string, string>;
-  metrics?: { iou?: number; centroidOffsetM?: number };
+  metrics?: BagAuditMetrics;
 }
 
 interface ConflictEval {
@@ -404,6 +545,12 @@ interface ConflictEval {
   detail?: string;
   waived?: string;
   info?: BagNeighbourConflictInfo;
+}
+
+interface ShardExtentEntry {
+  id: string;
+  box: Box2D;
+  status: string;
 }
 
 function evaluateNeighbourPair(
@@ -534,6 +681,7 @@ function evaluateNeighbourPair(
 export class BagProvider {
   private db: DatabaseSync;
   private readonly context: number;
+  private readonly hasExtentColumns: boolean;
   readonly regularize: boolean;
   readonly identity: string;
   readonly provenance;
@@ -555,6 +703,13 @@ export class BagProvider {
         context < 128
       )
         throw Error('Expected plan-v2 screened 3DBAG index, matching snapshot and context >=128m');
+      const cols = new Set(
+        (this.db.prepare('pragma table_info(buildings)').all() as Array<{ name: string }>).map(
+          (r) => r.name,
+        ),
+      );
+      this.hasExtentColumns =
+        cols.has('x') && cols.has('Xmax') && cols.has('z') && cols.has('Zmax');
       const policy = this.regularize ? `${POLICY_BASE}-reg` : POLICY_BASE;
       this.identity = policy + '-' + sha(file) + '-' + context;
       this.provenance = {
@@ -585,22 +740,153 @@ export class BagProvider {
     const duplicate = this.db.prepare('select 1 from ambiguous where id=?');
     const active = new Set(resolved);
 
+    // Lazy shard-local spatial grid of 3DBAG building extents for O(1) forensic classification of
+    // `unavailable` buildings (read-only diagnostic; never imports or proximity-matches).
+    let shardExtentBins: Map<string, ShardExtentEntry[]> | null = null;
+    const outlineCache = new Map<string, { outline: Polygon; measured: ReturnType<typeof measure> } | null>();
+    const loadShardExtentBins = (): Map<string, ShardExtentEntry[]> | null => {
+      if (!this.hasExtentColumns) return null;
+      if (shardExtentBins) return shardExtentBins;
+      shardExtentBins = new Map();
+      const pad = 20;
+      const rows = this.db
+        .prepare(
+          'select id,x,Xmax,z,Zmax,status from buildings where Xmax>=? and x<=? and Zmax>=? and z<=?',
+        )
+        .all(
+          minEasting - pad,
+          maxEasting + pad,
+          -maxNorthing - pad,
+          -minNorthing + pad,
+        ) as Array<{ id: string; x: number; Xmax: number; z: number; Zmax: number; status: string }>;
+      for (const r of rows) {
+        const box: Box2D = {
+          minX: r.x - E,
+          maxX: r.Xmax - E,
+          minZ: r.z + N,
+          maxZ: r.Zmax + N,
+        };
+        const entry: ShardExtentEntry = { id: r.id, box, status: r.status };
+        for (const k of cellKeysForBox(box, 2)) {
+          let list = shardExtentBins.get(k);
+          if (!list) {
+            list = [];
+            shardExtentBins.set(k, list);
+          }
+          list.push(entry);
+        }
+      }
+      return shardExtentBins;
+    };
+
+    const getCachedOutline = (bagId: string) => {
+      if (outlineCache.has(bagId)) return outlineCache.get(bagId)!;
+      const rec = q.get(bagId);
+      if (!rec?.payload) {
+        outlineCache.set(bagId, null);
+        return null;
+      }
+      try {
+        const parsed = JSON.parse(inflateSync(rec.payload as Uint8Array).toString()) as {
+          outline?: Polygon;
+        };
+        if (!parsed.outline?.length) {
+          outlineCache.set(bagId, null);
+          return null;
+        }
+        const outline: Polygon = parsed.outline.map((ring) => ring.map(([x, z]) => [x - E, z + N]));
+        const val = { outline, measured: measure(outline) };
+        outlineCache.set(bagId, val);
+        return val;
+      } catch {
+        outlineCache.set(bagId, null);
+        return null;
+      }
+    };
+
+    const classifyUnavailable = (
+      host: B,
+      ref: string,
+      hostBox: Box2D,
+      m: ReturnType<typeof measure>,
+    ): { detail: string; metrics?: BagAuditMetrics } => {
+      if (ref.slice(4, 6) !== '10') {
+        return { detail: 'non-pand-bag-id' };
+      }
+      const ce = E + m.x;
+      const cn = N - m.z;
+      if (ce < west || ce > east || cn < south || cn > north) {
+        return { detail: 'outside-manifest-bounds' };
+      }
+      const bins = loadShardExtentBins();
+      if (bins) {
+        const seenIds = new Set<string>();
+        let bestIou = 0;
+        let bestCentroid = Infinity;
+        let bestId: string | undefined;
+        for (const k of cellKeysForBox(hostBox, 2)) {
+          const list = bins.get(k);
+          if (!list) continue;
+          for (const entry of list) {
+            if (seenIds.has(entry.id) || !boxesOverlap2D(hostBox, entry.box, 0.5)) continue;
+            seenIds.add(entry.id);
+            const other = getCachedOutline(entry.id);
+            if (!other || other.measured.area <= 0) continue;
+            try {
+              const inter = common(host.footprint, other.outline);
+              const union = m.area + other.measured.area - inter;
+              const iou = union > 0 ? inter / union : 0;
+              if (iou > bestIou) {
+                bestIou = iou;
+                bestCentroid = Math.hypot(m.x - other.measured.x, m.z - other.measured.z);
+                bestId = entry.id;
+              }
+            } catch {
+              /* ignore overlay failure in read-only diagnostic */
+            }
+          }
+        }
+        if (bestId && bestIou >= 0.9 && bestCentroid <= 1.0) {
+          return {
+            detail: 'spatial-reid-match',
+            metrics: { iou: bestIou, centroidOffsetM: bestCentroid, candidateRef: bestId },
+          };
+        }
+        if (bestId && bestIou >= 0.2) {
+          return {
+            detail: 'remodel-or-split-in-3dbag',
+            metrics: { iou: bestIou, centroidOffsetM: bestCentroid, candidateRef: bestId },
+          };
+        }
+      }
+      const tags = host.osmTags ?? {};
+      const srcDate = String(tags['source:date'] ?? '');
+      const startDate = String(tags.start_date ?? '');
+      if (srcDate >= '2025-09' || startDate >= '2025') {
+        return { detail: 'post-release-osm' };
+      }
+      return { detail: 'absent-in-3dbag' };
+    };
+
     // 1. Index ownership metadata across all raw buildings and resolved volumes.
     const claims = new Map<string, number>();
     const components = new Map<string, number>();
     const parents = new Set<string>();
     const hostsByOutlineRel = new Map<string, Set<string>>();
     const hostByLogicalId = new Map<string, B>();
+    const hostRefByLogicalId = new Map<string, string>();
 
+    // First pass: capture host logical IDs and normalized ref:bag so member parts sharing their
+    // own parent host's ref:bag do not self-collide as `ambiguous`.
     for (const b of all) {
       const tags = b.osmTags ?? {};
-      const ref = String(tags['ref:bag'] ?? '');
-      if (ref) claims.set(ref, (claims.get(ref) ?? 0) + 1);
       const id = b.sourceFeatureId ?? b.id;
       components.set(id, (components.get(id) ?? 0) + 1);
       if (b.parentId) parents.add(b.parentId);
       if (!isPart(tags) && !b.parentId) {
         if (!hostByLogicalId.has(id)) hostByLogicalId.set(id, b);
+        const norm = normalizeBagRef(tags['ref:bag']);
+        if (norm.valid && !hostRefByLogicalId.has(id)) hostRefByLogicalId.set(id, norm.ref);
         if (tags._outlineRelations) {
           for (const relId of String(tags._outlineRelations).split(',').filter(Boolean)) {
             let set = hostsByOutlineRel.get(relId);
@@ -612,6 +898,16 @@ export class BagProvider {
           }
         }
       }
+    }
+
+    for (const b of all) {
+      const tags = b.osmTags ?? {};
+      const norm = normalizeBagRef(tags['ref:bag']);
+      if (!norm.valid) continue;
+      if (isPart(tags) && b.parentId && hostRefByLogicalId.get(b.parentId) === norm.ref) {
+        continue;
+      }
+      claims.set(norm.ref, (claims.get(norm.ref) ?? 0) + 1);
     }
 
     const membersByParentId = new Map<string, B[]>();
@@ -667,7 +963,6 @@ export class BagProvider {
     // components up to a safe collar inside both the OSM context margin and screen.py's +-128 m window
     // so adjacent shards make 100% identical active-footprint fixed-point decisions.
     const studySeeds: B[] = [];
-    const studySeedSet = new Set<B>();
     const hostBoxMap = new Map<B, Box2D>();
 
     for (const b of all) {
@@ -677,7 +972,6 @@ export class BagProvider {
       hostBoxMap.set(b, box);
       if (boxesOverlap2D(box, grid.studyLocalBounds, 2)) {
         studySeeds.push(b);
-        studySeedSet.add(b);
       }
     }
 
@@ -726,7 +1020,8 @@ export class BagProvider {
 
     for (const b of evaluatedHosts) {
       const tags = b.osmTags ?? {};
-      const ref = String(tags['ref:bag'] ?? '');
+      const normRef = normalizeBagRef(tags['ref:bag']);
+      const ref = normRef.ref;
       const id = b.sourceFeatureId ?? b.id;
       const m = measure(b.footprint);
       const hostBox = hostBoxMap.get(b)!;
@@ -734,7 +1029,8 @@ export class BagProvider {
       let reason = '';
       let detail: string | undefined;
       let attempts: Record<string, string> = {};
-      let metrics: { iou?: number; centroidOffsetM?: number } | undefined;
+      let metrics: BagAuditMetrics | undefined;
+      const initialWaivers: string[] = [];
 
       const isSingleActive =
         active.has(b) &&
@@ -788,18 +1084,22 @@ export class BagProvider {
             tags.tunnel === 'building_passage')
         ) {
           reason = 'open-or-elevated';
-        } else if (!reason && !/^[0-9]{16}$/.test(ref)) {
+        } else if (!reason && !normRef.valid) {
           reason = 'no-single-id';
+          detail = normRef.invalidDetail;
         } else if (!reason && isGroupedHost) {
           // Verify member parts never carry a conflicting BAG ID or represent elevated/passage undersides.
           let memberDistinctRef = false;
           let memberElevatedOrPassage = false;
           for (const part of groupMembers) {
             const pTags = part.osmTags ?? {};
-            const pRef = String(pTags['ref:bag'] ?? '');
-            if (pRef && pRef !== ref) {
-              memberDistinctRef = true;
-              break;
+            const pRawRef = String(pTags['ref:bag'] ?? '').trim();
+            if (pRawRef) {
+              const pNorm = normalizeBagRef(pRawRef);
+              if (!pNorm.valid || pNorm.ref !== ref) {
+                memberDistinctRef = true;
+                break;
+              }
             }
             if (
               part.minHeight > 0 ||
@@ -825,20 +1125,58 @@ export class BagProvider {
         }
 
         if (!reason) {
+          if (normRef.normalized) initialWaivers.push('normalized-bag-ref');
           const record = q.get(ref);
-          if (!record) reason = 'unavailable';
-          else if (record.status === 'duplicate') reason = 'duplicate';
-          else {
+          if (!record) {
+            reason = 'unavailable';
+            const diag = classifyUnavailable(b, ref, hostBox, m);
+            detail = diag.detail;
+            metrics = diag.metrics;
+          } else if (record.status === 'duplicate') {
+            reason = 'duplicate';
+          } else {
             try {
               const row: Row = JSON.parse(inflateSync(record.payload as Uint8Array).toString());
               attempts = row.attempts;
               if (row.reason) {
                 reason = row.reason;
+                if (row.reason === 'quality') {
+                  detail = classifyQualityDetail(row.quality, row.qualityDetail);
+                }
               } else {
                 const selected = selectShell(row, b.footprint, E, N);
-                metrics = { iou: selected.iou, centroidOffsetM: selected.centroidOffsetM };
+                metrics = {
+                  iou: selected.iou,
+                  centroidOffsetM: selected.centroidOffsetM,
+                  ...(selected.hausdorffM !== undefined ? { hausdorffM: selected.hausdorffM } : {}),
+                  areaRatio: selected.areaRatio,
+                };
+                if (selected.boundaryCongruence) {
+                  initialWaivers.push('boundary-congruence');
+                }
+                if (row.qualityFallback) {
+                  const isLowerQualityFallback =
+                    row.qualityFallback === 'partial-coverage-lower-lod' ||
+                    row.qualityFallback === 'quality-indicator-lower-lod';
+                  if (isGroupedHost && row.qualityFallback === 'partial-coverage-lower-lod') {
+                    reason = 'group';
+                    detail = 'partial-coverage-quality';
+                  } else if (
+                    isLowerQualityFallback &&
+                    (b.roofPlan?.heightSource === 'mapped' || b.roofPlan?.heightSource === 'derived') &&
+                    (selected.shell.height < b.height * QUALITY_FALLBACK_MIN_HEIGHT_RATIO ||
+                      selected.shell.height > b.height * QUALITY_FALLBACK_MAX_HEIGHT_RATIO)
+                  ) {
+                    reason = 'quality';
+                    detail = 'mapped-height-mismatch';
+                  } else {
+                    initialWaivers.push(
+                      isLowerQualityFallback ? 'quality-lower-lod' : row.qualityFallback,
+                    );
+                  }
+                }
 
-                if (isGroupedHost) {
+                if (!reason && isGroupedHost) {
                   // Never downgrade a multi-part building to a single-height flat LoD 1.2 box.
                   if (selected.shell.lod !== '2.2' && selected.shell.lod !== '1.3') {
                     reason = 'group';
@@ -897,11 +1235,12 @@ export class BagProvider {
                       outlineArea: measure(selected.outline).area,
                       shell: selected.shell,
                       attempts,
-                      metrics: { iou: selected.iou, centroidOffsetM: selected.centroidOffsetM },
+                      metrics,
                       replacedVolumes,
                       replacedPartIds,
                       active: true,
-                      waivedChecks: new Set(),
+                      initialWaivers,
+                      waivedChecks: new Set(initialWaivers),
                     };
                     candidates.set(b, cand);
                     for (const rv of replacedVolumes) candidateByResolvedVolume.set(rv, cand);
@@ -919,6 +1258,7 @@ export class BagProvider {
             } catch (err) {
               if (err instanceof ShellSelectionError) {
                 metrics = err.metrics;
+                detail = err.detail;
                 reason = ['disagreement', 'outside-envelope'].includes(err.message)
                   ? err.message
                   : 'invalid-shell';
@@ -1030,6 +1370,7 @@ export class BagProvider {
           toReject.push({ cand, detail: failed.detail, info: failed.info });
         } else {
           cand.waivedChecks.clear();
+          for (const w of cand.initialWaivers) cand.waivedChecks.add(w);
           for (const w of roundWaived) cand.waivedChecks.add(w);
         }
       }

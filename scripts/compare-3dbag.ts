@@ -351,10 +351,105 @@ const missing = [...a.keys()].filter((k) => !b.has(k) && !accountedMissing.has(k
 const logicalMissing = [...logicalA].filter((k) => !logicalB.has(k)),
   logicalExtra = [...logicalB].filter((k) => !logicalA.has(k));
 const absentImports = [...audits.values()].filter((r) => r.source !== 'osm' && !b.has(r.component));
+
+const totalLogical = audits.size;
+const totalAreaM2 = [...audits.values()].reduce((s, r) => s + Number(r.area || 0), 0);
+const share = (count: number, area: number) => ({
+  count,
+  pctCount: totalLogical > 0 ? Number(((100 * count) / totalLogical).toFixed(3)) : 0,
+  areaM2: Number(area.toFixed(2)),
+  pctArea: totalAreaM2 > 0 ? Number(((100 * area) / totalAreaM2).toFixed(3)) : 0,
+});
+
+const lodKeys = ['2.2', '1.3', '1.2'] as const;
+const byLod: Record<string, ReturnType<typeof share>> = {};
+let importedCount = 0;
+let importedArea = 0;
+for (const lk of lodKeys) {
+  const row = coverage[lk] ?? { count: 0, area: 0 };
+  importedCount += row.count;
+  importedArea += row.area;
+  byLod[lk] = share(row.count, row.area);
+}
+const fallbackCount = totalLogical - importedCount;
+const fallbackArea = totalAreaM2 - importedArea;
+
+function classifyCeilingBucket(r: any): string {
+  if (!r.reason) return 'imported';
+  const reason = String(r.reason);
+  const detail = String(r.detail ?? '');
+  if (
+    reason === 'open-or-elevated' ||
+    reason === 'group' ||
+    reason === 'ambiguous' ||
+    reason === 'no-single-id' ||
+    (reason === 'unavailable' && detail === 'non-pand-bag-id')
+  ) {
+    return 'structuralExclusions';
+  }
+  if (
+    (reason === 'unavailable' && detail === 'spatial-reid-match') ||
+    (reason === 'disagreement' && detail === 'moderate-edge-shift')
+  ) {
+    return 'borderlineWatchlist';
+  }
+  if (reason === 'unavailable') {
+    return 'sourceUnavailable';
+  }
+  if (
+    reason === 'quality' ||
+    reason === 'no-valid-lod' ||
+    reason === 'invalid-footprint-or-ground' ||
+    reason === 'invalid-shell' ||
+    reason === 'duplicate'
+  ) {
+    return 'sourceQualityAndGeometry';
+  }
+  return 'spatialAndSafetyVetoes';
+}
+
+const ceilingRaw: Record<string, { count: number; area: number }> = {
+  imported: { count: 0, area: 0 },
+  structuralExclusions: { count: 0, area: 0 },
+  sourceUnavailable: { count: 0, area: 0 },
+  sourceQualityAndGeometry: { count: 0, area: 0 },
+  spatialAndSafetyVetoes: { count: 0, area: 0 },
+  borderlineWatchlist: { count: 0, area: 0 },
+};
+for (const r of audits.values()) {
+  const bucket = classifyCeilingBucket(r);
+  ceilingRaw[bucket].count++;
+  ceilingRaw[bucket].area += Number(r.area || 0);
+}
+const ceilingBreakdown = Object.fromEntries(
+  Object.entries(ceilingRaw).map(([k, v]) => [k, share(v.count, v.area)]),
+);
+
+const coverageSummary = {
+  totalLogical,
+  totalAreaM2: Number(totalAreaM2.toFixed(2)),
+  imported: share(importedCount, importedArea),
+  byLod,
+  fallback: share(fallbackCount, fallbackArea),
+  byCategory: Object.entries(coverage)
+    .sort((x, y) => y[1].count - x[1].count || x[0].localeCompare(y[0]))
+    .map(([category, v]) => ({ category, ...share(v.count, v.area) })),
+  byDetail: Object.entries(coverageByDetail)
+    .sort((x, y) => y[1].count - x[1].count || x[0].localeCompare(y[0]))
+    .map(([detail, v]) => ({ detail, ...share(v.count, v.area) })),
+  waivedChecks: Object.entries(waivedSummary)
+    .sort((x, y) => y[1].count - x[1].count || x[0].localeCompare(y[0]))
+    .map(([check, v]) => ({ check, ...share(v.count, v.area) })),
+  ceilingBreakdown,
+};
+
 const result = {
   identity: right.buildingProvider.identity,
+  preparePolicy: (right.buildingProvider as any).info?.preparePolicy ?? 'prepare-v1',
+  screenPolicy: (right.buildingProvider as any).info?.screen?.policy ?? 'unknown',
   coverage,
   coverageByDetail,
+  coverageSummary,
   waivedSummary,
   biggest,
   topByCategory,
@@ -378,12 +473,17 @@ const result = {
 };
 fs.writeFileSync(output, JSON.stringify(result, null, 2) + '\n');
 console.log({
+  identity: result.identity,
+  preparePolicy: result.preparePolicy,
   logical: audits.size,
-  coverage,
+  imported: coverageSummary.imported,
+  byLod: coverageSummary.byLod,
+  ceilingBreakdown,
   groupReplacements: groupReplacements.length,
   missing: missing.length,
   extra: extra.length,
   logicalMissing: logicalMissing.length,
   logicalExtra: logicalExtra.length,
+  decisionDifferences: disagreements.size,
   unpaired: enabled.unpaired,
 });

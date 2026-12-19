@@ -353,8 +353,8 @@ test('--3dbag-regularize requires --3dbag and changes provider identity cleanly'
     pReg.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  assert.ok(pPlain.identity.startsWith('3dbag-v4-'));
-  assert.ok(pReg.identity.startsWith('3dbag-v4-reg-'));
+  assert.ok(pPlain.identity.startsWith('3dbag-v5-'));
+  assert.ok(pReg.identity.startsWith('3dbag-v5-reg-'));
   assert.notEqual(pPlain.identity, pReg.identity);
 });
 
@@ -1013,4 +1013,326 @@ test('Real Overijssel Hengelo GeoJSON empirical check: 2cm shift recovery & real
   );
   assert.ok(groupReplaced.length >= 1, 'real Hengelo complex group way/436990717 should safely substitute');
 });
+
+import { normalizeBagRef, symmetricBoundaryHausdorff } from '../server/tiles/BagProvider';
+
+test('3dbag-v5: ref:bag normalization, same-ref building:part non-ambiguity, and no-single-id detail taxonomy', (t) => {
+  assert.deepEqual(normalizeBagRef('0153100000261851'), {
+    ref: '0153100000261851',
+    valid: true,
+    normalized: false,
+  });
+  assert.deepEqual(normalizeBagRef(' 153100000261851 '), {
+    ref: '0153100000261851',
+    valid: true,
+    normalized: true,
+  });
+  assert.deepEqual(normalizeBagRef('NL.IMBAG.Pand.0153100000261851'), {
+    ref: '0153100000261851',
+    valid: true,
+    normalized: true,
+  });
+  assert.equal(normalizeBagRef('').invalidDetail, 'missing-ref-bag');
+  assert.equal(normalizeBagRef('0153100000261851;0153100000261852').invalidDetail, 'multi-ref-bag');
+  assert.equal(normalizeBagRef('abc123').invalidDetail, 'malformed-ref-bag');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-v5-ref-'));
+  const refPad = '0153100000400001';
+  const refGroup = '0153100000400002';
+  const r1 = rectRing(0, 0, 10, 10);
+  const r2 = rectRing(30, 0, 50, 20);
+  const r2Part = rectRing(30, 0, 40, 20);
+  const bag = makeMultiBagDb(dir, [
+    { ref: refPad, row: makeBoxRow(r1, 8, '2.2') },
+    { ref: refGroup, row: makeBoxRow(r2, 12, '2.2') },
+  ]);
+  t.after(() => {
+    bag.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  let audit: any[] = [];
+  const ing = ingestCanonicalStudyGeoJson(
+    {
+      type: 'FeatureCollection',
+      features: [
+        // 15-digit missing leading zero -> normalized to 16-digit Pand ID
+        polyFeature('way/501', r1, { building: 'house', 'ref:bag': '153100000400001' }),
+        // Grouped host + member part carrying the SAME ref:bag -> NOT falsely flagged ambiguous!
+        polyFeature('way/502', r2, { building: 'commercial', 'ref:bag': refGroup }),
+        polyFeature('way/503', r2Part, { 'building:part': 'yes', height: '12', 'ref:bag': refGroup }),
+        // Unmapped / multi / malformed ref:bag details
+        polyFeature('way/504', rectRing(70, 0, 80, 10), { building: 'shed' }),
+        polyFeature('way/505', rectRing(90, 0, 100, 10), {
+          building: 'house',
+          'ref:bag': '0153100000400010;0153100000400011',
+        }),
+        polyFeature('way/506', rectRing(110, 0, 120, 10), { building: 'house', 'ref:bag': 'BAD' }),
+      ],
+    },
+    anchor,
+    {
+      onBuildingVolumes: (all, res) => {
+        audit = bag.apply(all, res, anchor);
+      },
+    },
+  );
+  const byId = new Map(audit.map((r) => [r.id, r]));
+  assert.equal(byId.get('way/501').source, '2.2');
+  assert.ok(byId.get('way/501').waivedChecks?.includes('normalized-bag-ref'));
+  assert.equal(byId.get('way/502').source, '2.2', 'host sharing ref:bag with own part should not be ambiguous');
+  assert.equal(byId.get('way/502').groupReplaced, true);
+  assert.equal(byId.get('way/504').reason, 'no-single-id');
+  assert.equal(byId.get('way/504').detail, 'missing-ref-bag');
+  assert.equal(byId.get('way/505').detail, 'multi-ref-bag');
+  assert.equal(byId.get('way/506').detail, 'malformed-ref-bag');
+  disposeIngestedStudyRegionPlans(ing);
+});
+
+test('3dbag-v5: scale-consistent boundary-congruence recovers small sheds while rejecting extensions, holes, and shifts', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-v5-disagree-'));
+  const refShed = '0153100000500001';
+  const refExt = '0153100000500002';
+  const refModShift = '0153100000500003';
+  const refHole = '0153100000500004';
+  const refSevere = '0153100000500005';
+
+  // 1. 2.5m x 3.0m shed (7.5 m²) shifted 0.20m -> IoU ~0.85 (<0.90), Hausdorff=0.20m, centroid=0.20m -> RECOVERED!
+  const shedOsm = rectRing(0, 0, 2.5, 3.0);
+  const shedBag = rectRing(0.2, 0, 2.7, 3.0);
+  assert.ok(symmetricBoundaryHausdorff([shedOsm], [shedBag]) <= 0.201);
+
+  // 2. 10m x 6m house (60 m²) with a real 3m x 3m extension in 3DBAG -> IoU ~0.87, Hausdorff=3.0m -> REJECTED!
+  const houseOsm = rectRing(20, 0, 30, 6);
+  const houseExtBag: [number, number][] = [
+    [20, 0],
+    [30, 0],
+    [30, 6],
+    [27, 6],
+    [27, 9],
+    [24, 9],
+    [24, 6],
+    [20, 6],
+    [20, 0],
+  ];
+
+  // 3. 10m x 10m building shifted 0.60m -> IoU ~0.89, Hausdorff=0.60m -> REJECTED as moderate-edge-shift!
+  const modOsm = rectRing(50, 0, 60, 10);
+  const modBag = rectRing(50.6, 0, 60.6, 10);
+
+  // 4. 10m x 10m building where 3DBAG has a 4m x 4m courtyard hole missing in OSM -> REJECTED as hole-mismatch!
+  const holeOsm = rectRing(80, 0, 90, 10);
+  const holeInner = rectRing(83, 3, 87, 7).reverse();
+  const holeBagOutline = [
+    holeOsm.map(([x, z]) => [E + x, z - N]),
+    holeInner.map(([x, z]) => [E + x, z - N]),
+  ];
+  const holeRow = {
+    ...makeBoxRow(holeOsm, 8, '2.2'),
+    outline: holeBagOutline,
+  };
+
+  // 5. Severe mismatch (IoU < 0.50) -> REJECTED as severe-mismatch!
+  const sevOsm = rectRing(110, 0, 120, 10);
+  const sevBag = rectRing(116, 0, 126, 10);
+
+  const extRow = makeBoxRow(rectRing(20, 0, 30, 6), 8, '2.2');
+  extRow.outline = [houseExtBag.map(([x, z]) => [E + x, z - N])];
+
+  const bag = makeMultiBagDb(dir, [
+    { ref: refShed, row: makeBoxRow(shedBag, 3, '2.2') },
+    { ref: refExt, row: extRow },
+    { ref: refModShift, row: makeBoxRow(modBag, 8, '2.2') },
+    { ref: refHole, row: holeRow as any },
+    { ref: refSevere, row: makeBoxRow(sevBag, 8, '2.2') },
+  ]);
+  t.after(() => {
+    bag.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  let audit: any[] = [];
+  const ing = ingestCanonicalStudyGeoJson(
+    {
+      type: 'FeatureCollection',
+      features: [
+        polyFeature('way/601', shedOsm, { building: 'shed', 'ref:bag': refShed }),
+        polyFeature('way/602', houseOsm, { building: 'house', 'ref:bag': refExt }),
+        polyFeature('way/603', modOsm, { building: 'house', 'ref:bag': refModShift }),
+        polyFeature('way/604', holeOsm, { building: 'house', 'ref:bag': refHole }),
+        polyFeature('way/605', sevOsm, { building: 'house', 'ref:bag': refSevere }),
+      ],
+    },
+    anchor,
+    {
+      onBuildingVolumes: (all, res) => {
+        audit = bag.apply(all, res, anchor);
+      },
+    },
+  );
+  const byId = new Map(audit.map((r) => [r.id, r]));
+
+  assert.equal(byId.get('way/601').source, '2.2', 'small shed with 20cm shift should recover via boundary-congruence');
+  assert.ok(byId.get('way/601').waivedChecks?.includes('boundary-congruence'));
+  assert.ok(byId.get('way/601').metrics.hausdorffM <= 0.21);
+
+  assert.equal(byId.get('way/602').reason, 'disagreement');
+  assert.equal(byId.get('way/602').detail, 'extension-or-remodel', '3m extension must be rejected');
+  assert.ok(byId.get('way/602').metrics.hausdorffM >= 2.9);
+
+  assert.equal(byId.get('way/603').reason, 'disagreement');
+  assert.equal(byId.get('way/603').detail, 'moderate-edge-shift', '60cm shift must be rejected');
+
+  assert.equal(byId.get('way/604').reason, 'disagreement');
+  assert.equal(byId.get('way/604').detail, 'hole-mismatch', 'missing courtyard hole must be rejected');
+
+  assert.equal(byId.get('way/605').reason, 'disagreement');
+  assert.equal(byId.get('way/605').detail, 'severe-mismatch', 'IoU < 0.50 must be rejected');
+
+  disposeIngestedStudyRegionPlans(ing);
+});
+
+test('3dbag-v5: quality fallback defense-in-depth and unavailable forensic classification (no proximity matching)', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bag-v5-qual-unavail-'));
+  const file = path.join(dir, 'full-extent.sqlite');
+  const db = new DatabaseSync(file);
+  db.exec(
+    'create table metadata(info text); create table buildings(id text primary key,x real,Xmax real,z real,Zmax real,status text,payload blob); create table ambiguous(id text primary key)',
+  );
+  db.prepare('insert into metadata values(?)').run(
+    JSON.stringify({
+      format: 1,
+      preparePolicy: 'prepare-v2',
+      osm: sha,
+      screen: { policy: 'plan-v2' },
+      manifest: { release: 'fixture', bounds: [E - 8192, N - 8192, E + 8192, N + 8192] },
+    }),
+  );
+  const ins = db.prepare('insert into buildings values(?,?,?,?,?,?,?)');
+  const put = (id: string, ringLocal: [number, number][], row: any) => {
+    const xs = ringLocal.map(([x]) => E + x);
+    const zs = ringLocal.map(([, z]) => z - N);
+    ins.run(
+      id,
+      Math.min(...xs),
+      Math.max(...xs),
+      Math.min(...zs),
+      Math.max(...zs),
+      row.lod ?? row.reason,
+      deflateSync(JSON.stringify(row)),
+    );
+  };
+
+  // Quality fallback 1: valid LoD 1.3 partial-coverage recovery matching OSM building -> ACCEPTED with quality-lower-lod
+  const q1Ref = '0153100000600001';
+  put(q1Ref, rectRing(0, 0, 10, 10), {
+    ...makeBoxRow(rectRing(0, 0, 10, 10), 8, '1.3'),
+    qualityFallback: 'partial-coverage-lower-lod',
+  });
+  // Quality fallback 2: lower-LoD shell (4m) contradicting mapped OSM height (20m) -> REJECTED!
+  const q2Ref = '0153100000600002';
+  put(q2Ref, rectRing(20, 0, 30, 10), {
+    ...makeBoxRow(rectRing(20, 0, 30, 10), 4, '1.3'),
+    qualityFallback: 'partial-coverage-lower-lod',
+  });
+  // Quality legacy rejection without explicit qualityDetail -> classified from row.quality!
+  const q3Ref = '0153100000600003';
+  put(q3Ref, rectRing(40, 0, 50, 10), {
+    outline: [rectRing(40, 0, 50, 10).map(([x, z]) => [E + x, z - N])],
+    reason: 'quality',
+    attempts: {},
+    quality: { b3_h_maaiveld: 20, b3_pw_onvoldoende: true },
+  });
+  // Spatial re-ID & remodel targets present in 3DBAG under DIFFERENT IDs:
+  put('0153100000699901', rectRing(60, 0, 70, 10), makeBoxRow(rectRing(60, 0, 70, 10), 9, '2.2'));
+  put('0153100000699902', rectRing(80, 0, 90, 10), makeBoxRow(rectRing(80, 0, 90, 10), 9, '2.2'));
+  db.close();
+
+  const bag = new BagProvider(file, sha, 1024);
+  t.after(() => {
+    bag.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  let audit: any[] = [];
+  const ing = ingestCanonicalStudyGeoJson(
+    {
+      type: 'FeatureCollection',
+      features: [
+        polyFeature('way/701', rectRing(0, 0, 10, 10), { building: 'house', 'ref:bag': q1Ref }),
+        polyFeature('way/702', rectRing(20, 0, 30, 10), {
+          building: 'office',
+          height: '20',
+          'ref:bag': q2Ref,
+        }),
+        polyFeature('way/703', rectRing(40, 0, 50, 10), { building: 'house', 'ref:bag': q3Ref }),
+        // Unavailable 1: spatial-reid-match (identical footprint, stale OSM ref:bag) -> MUST NOT IMPORT!
+        polyFeature('way/704', rectRing(60, 0, 70, 10), {
+          building: 'house',
+          'ref:bag': '0153100000600004',
+        }),
+        // Unavailable 2: remodel-or-split-in-3dbag (50% overlapping different 3DBAG building)
+        polyFeature('way/705', rectRing(85, 0, 95, 10), {
+          building: 'house',
+          'ref:bag': '0153100000600005',
+        }),
+        // Unavailable 3: non-Pand BAG Standplaats ID (digits 5-6 == '03')
+        polyFeature('way/706', rectRing(110, 0, 118, 5), {
+          building: 'static_caravan',
+          'ref:bag': '0153030000600006',
+        }),
+        // Unavailable 4: post-release OSM building (source:date >= 2025-09)
+        polyFeature('way/707', rectRing(130, 0, 140, 10), {
+          building: 'house',
+          'ref:bag': '0153100000600007',
+          'source:date': '2026-02-10',
+        }),
+        // Unavailable 5: genuinely absent in 3DBAG
+        polyFeature('way/708', rectRing(150, 0, 160, 10), {
+          building: 'shed',
+          'ref:bag': '0153100000600008',
+          'source:date': '2014-05-01',
+        }),
+      ],
+    },
+    anchor,
+    {
+      onBuildingVolumes: (all, res) => {
+        audit = bag.apply(all, res, anchor);
+      },
+    },
+  );
+  const byId = new Map(audit.map((r) => [r.id, r]));
+
+  assert.equal(byId.get('way/701').source, '1.3');
+  assert.ok(byId.get('way/701').waivedChecks?.includes('quality-lower-lod'));
+
+  assert.equal(byId.get('way/702').source, 'osm');
+  assert.equal(byId.get('way/702').reason, 'quality');
+  assert.equal(byId.get('way/702').detail, 'mapped-height-mismatch');
+
+  assert.equal(byId.get('way/703').reason, 'quality');
+  assert.equal(byId.get('way/703').detail, 'insufficient-pointcloud');
+
+  // All 5 unavailable cases MUST stay procedural OSM (no proximity matching!) with exact forensic detail:
+  assert.equal(byId.get('way/704').source, 'osm');
+  assert.equal(byId.get('way/704').reason, 'unavailable');
+  assert.equal(byId.get('way/704').detail, 'spatial-reid-match');
+  assert.equal(byId.get('way/704').metrics.candidateRef, '0153100000699901');
+
+  assert.equal(byId.get('way/705').source, 'osm');
+  assert.equal(byId.get('way/705').detail, 'remodel-or-split-in-3dbag');
+
+  assert.equal(byId.get('way/706').source, 'osm');
+  assert.equal(byId.get('way/706').detail, 'non-pand-bag-id');
+
+  assert.equal(byId.get('way/707').source, 'osm');
+  assert.equal(byId.get('way/707').detail, 'post-release-osm');
+
+  assert.equal(byId.get('way/708').source, 'osm');
+  assert.equal(byId.get('way/708').detail, 'absent-in-3dbag');
+
+  disposeIngestedStudyRegionPlans(ing);
+});
+
 

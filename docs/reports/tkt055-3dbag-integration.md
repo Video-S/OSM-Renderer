@@ -55,6 +55,46 @@ Implemented in `src/server/tiles/BagProvider.ts` (policy bumped to `3dbag-v4`, r
   - Focused 10-suite TS batch (`BagProvider`, `BuildingVolumes`, `BuildingBatching`, `BuildingReview`, `MissingBuildingRemediation`, `GeographicCoverageAudit`, `TilingM1bBakeAndVerify`, `TilingM1bCodecAndRegistry`, `TilingRegionalSeams`, `TilingM2aStreaming`): **68 passed, 0 failed, 1 skipped** (offline canonical SQLite absent).
   - `npm run lint`, `npm run build`, and `npm run docs:api`: verified clean (see verification summary). Python suite was not re-run in this sandbox (`numpy`/`pyproj`/`shapely`/`mapbox_earcut` unavailable; no Python files were modified). Canonical 9-shard owner bakes, `compare-3dbag.ts` evidence, and visual/hardware QA remain open.
 
+### 0.2 Second coverage pass: `unavailable`, `disagreement`, and `quality` remediation (`prepare-v2` / `3dbag-v5`, 2026-12-19)
+
+**Owner evaluation of `3dbag-v4`:** The owner reported positive visual quality and perceived performance for `3dbag-v4` and considers the integration architecture itself successful, with remaining work focused on improving geometry selection and establishing the realistically attainable coverage ceiling (aiming toward 90–95% only if achievable without sacrificing geographical correctness). Numeric `v4` comparison artifacts were not attached to the workspace, so no `v4` numeric counts are claimed here.
+
+**Root-cause analysis of the three dominant non-neighbour rejection categories:**
+
+1. **`unavailable` (historical `v3`: 8,705 logical buildings):**
+   - *Source inventory & preparation audit:* `scripts/3dbag/prepare.py` drops zero CityObjects of type `Building`. In the historical `v3` run, `screen.py` indexed `130,372` valid 3DBAG outlines across `157.35 km²` (study + 128 m collar) against `141,554` OSM logical buildings in the smaller `151.00 km²` study box, confirming that a large share of `unavailable` reflects real dataset coverage/temporal discrepancies between `overijssel-261114` OSM and `v20250903` 3DBAG rather than preparation omissions.
+   - *OSM `ref:bag` anomalies observed in `hengelo-s5-4km.geojson.gz` (`35,981` hosts):* `13` `static_caravan` features carry 16-digit BAG *Standplaats* IDs (object-type digits `03` instead of Pand `10`), `22,857` (`63.5%`) have `source:date = 2014` (prone to historical BAG Pand re-IDs or splits), and `815` (`2.26%`) have `source:date >= 2025-09-03` (post-`v20250903` OSM additions). Additionally, legacy `prepare.py` and `BagProvider.ts` rejected valid 15-digit Pand IDs missing a leading zero (`^[1-9][0-9]{2}10[0-9]{10}$`) or carrying the `NL.IMBAG.Pand.` prefix, and `prepare.py`'s global `ambiguous` scan counted absent/lifecycle-excluded buildings and `building:part` members sharing their host's `ref:bag`.
+   - *Implemented remedy (`prepare-v2` + `3dbag-v5`):* Added shared `normalize_bag_ref` / `normalizeBagRef` (trim, strip optional `NL.IMBAG.Pand.`, zero-pad exact 15-digit Pand IDs; tagged with waiver `normalized-bag-ref`), excluded lifecycle-absent buildings and non-host parts from `prepare.py`'s global `ambiguous` scan (and host+own-part self-collision in `BagProvider.ts`), refined `no-single-id` into `missing-ref-bag` / `multi-ref-bag` / `malformed-ref-bag`, and added lazy, read-only shard-local forensic classification for `unavailable` records **without ever performing proximity matching or importing unlinked shells**: `non-pand-bag-id`, `outside-manifest-bounds`, `spatial-reid-match` (`IoU >= 0.90 && centroid <= 1.0 m` under a different 3DBAG ID), `remodel-or-split-in-3dbag` (`0.20 <= IoU < 0.90`), `post-release-osm`, and `absent-in-3dbag`.
+
+2. **`disagreement` (historical `v3`: 7,941 logical buildings):**
+   - *Scale-bias root cause:* Fixed `IoU >= 0.90` penalizes small buildings severely for routine decimeter-level `EPSG:28992 -> 25832` vs `EPSG:4326 -> 25832` / photogrammetric edge jitter. Across `35,981` real single-ring Hengelo hosts in `hengelo-s5-4km.geojson.gz`, `32.1%` are `< 20 m²` (contributing only `4.5%` of total area). Evaluating `8,996` real hosts (1-in-4 sample, `3,349` `< 25 m²`) under controlled perturbations:
+     - `0.15 m` shift: legacy `IoU >= 0.90` accepted `77.51%` overall (`39.89%` on `< 25 m²`), whereas `3dbag-v5` `boundary-congruence` accepted **`99.89%`** overall (**`99.70%`** on `< 25 m²`, `100.00%` area).
+     - `0.20 m` shift: legacy accepted `62.64%` (`11.68%` on `< 25 m²`); `3dbag-v5` accepted **`99.12%`** (**`97.64%`** on `< 25 m²`, `99.95%` area).
+     - `0.30 m` shift: legacy accepted `32.19%` (`0.69%` on `< 25 m²`); `3dbag-v5` accepted **`86.92%`** (**`64.89%`** on `< 25 m²`, `98.81%` area).
+     - `0.50 m` shift and `1.00 m` extension (genuine positional shifts / extensions): legacy accepted `7.17%` / `9.96%` and `3dbag-v5` accepted **`7.17%` / `9.96%`** (**`0.00%` false-positive increase**).
+   - *Implemented remedy (`3dbag-v5`):* Kept Path 1 (`IoU >= 0.90 && centroidOffsetM <= 1.0`) unchanged and added a strictly guarded, scale-consistent **`boundary-congruence`** Path 2 (`symmetricBoundaryHausdorff <= 0.35 m` across outer rings and holes, `centroidOffsetM <= 0.35 m`, `iou >= 0.78`, `areaRatio >= 0.80`, identical hole count; tagged with waiver `boundary-congruence`). Remaining rejections are classified into `hole-mismatch`, `centroid-only`, `moderate-edge-shift`, `extension-or-remodel`, or `severe-mismatch` with `{ iou, centroidOffsetM, hausdorffM, areaRatio }` metrics.
+
+3. **`quality` (historical `v3`: 4,571 logical buildings; `5,544` prepared DB rows):**
+   - *Root cause:* In 3DBAG `v20250903`, `b3_kwaliteitsindicator` is `false` whenever *any* of four conditions holds: `b3_bag_bag_overlap > 0`, `b3_val3dity_lod22 != []`, `b3_pw_selectie_reden == _HIGHEST_YET_INSUFFICIENT_COVERAGE`, or `b3_pw_selectie_reden == _LATEST_BUT_OUTDATED`. Legacy `prepare.py` bailed out immediately to `status="quality"` on any `b3_bag_bag_overlap > 0` (even `0.001 m²`, despite `screen.py`'s `0.05 m²` `provider-overlap` gate), on any `b3_kwaliteitsindicator != True` without attempting valid LoD `1.3`/`1.2`, and on `HIGHEST_YET_INSUFFICIENT_COVERAGE` even when `b3_pw_onvoldoende == False`.
+   - *Implemented remedy (`prepare-v2` + `3dbag-v5`):*
+     - Hard-rejects remain strictly enforced: `b3_pw_onvoldoende != False` (`insufficient-pointcloud`), `b3_bag_bag_overlap > 0.05 m²` (`bag-overlap`, aligned with `screen.py`), `*OUTDATED*` selection reason (`outdated-pointcloud`), and unknown selection reasons (`pw-selection:...`).
+     - High-confidence point-cloud selections with `b3_kwaliteitsindicator != True`: LoD `2.2` is permitted *only* when the sole trigger is a tiny overlap `0 < b3_bag_bag_overlap <= 0.05 m²`, non-glass roof, and `rmse_22 <= 1.0 m` (`qualityFallback="tiny-bag-overlap"`); otherwise LoD `2.2` is skipped (`quality-indicator`) and `prepare.py` falls through to **LoD `1.3` -> `1.2`** under strict guards (`val3dity == []`, non-glass roof, `rmse <= 1.5 m`, `height >= 1.5 m`, `qualityFallback="quality-indicator-lower-lod"`).
+     - Partial-coverage selections (`HIGHEST_YET_INSUFFICIENT_COVERAGE` / `_HIGHEST_YET_INSUFFICIENT_COVERAGE` with `b3_pw_onvoldoende == False`): LoD `2.2` is never used (`partial-coverage`), glass roofs are rejected (`partial-coverage-glass-roof`), and **LoD `1.3` -> `1.2`** is attempted under the same strict guards (`qualityFallback="partial-coverage-lower-lod"`).
+     - Defense-in-depth in `BagProvider.ts`: forbids `partial-coverage-lower-lod` on whole-group substitution (`group:partial-coverage-quality`), rejects any lower-LoD quality fallback whose height disagrees with mapped/derived OSM height outside `[0.65×, 1.75×]` (`quality:mapped-height-mismatch`), and records waivers `quality-lower-lod` / `tiny-bag-overlap`.
+
+**Coverage ceiling reporting & forensic tooling:**
+- `scripts/compare-3dbag.ts` now emits `preparePolicy`, `screenPolicy`, and a full count-based + area-weighted `coverageSummary` (`totalLogical`, `totalAreaM2`, `imported`, `byLod`, `fallback`, `byCategory`, `byDetail`, `waivedChecks`) plus a mutually exclusive `ceilingBreakdown` separating `imported`, `structuralExclusions`, `sourceUnavailable`, `sourceQualityAndGeometry`, `spatialAndSafetyVetoes`, and `borderlineWatchlist` (`spatial-reid-match`, `moderate-edge-shift`, `centroid-only`) so the realistically attainable ceiling is directly observable from canonical data.
+- `scripts/3dbag/diagnose_rejections.py` provides a read-only Python forensic diagnostic report over `<screened.sqlite> <osm.sqlite> <candidate-dir>` cross-tabulating `unavailable`, `disagreement`, `quality`, and raw SQLite quality flags by both count and OSM area.
+
+**Geometric regularization (`--3dbag-regularize` / `BuildingShellRegularizer.ts`) — Future Experimental Research Topic:**
+- Left **completely unchanged and disabled by default** (`3dbag-v5-reg` only when explicitly passed `--3dbag-regularize`). Per owner direction, geometric regularization is documented as a **future experimental research topic** rather than an active acceptance gate for TKT-055.
+
+**Sandbox verification (`prepare-v2` / `3dbag-v5`, 2026-12-19, Linux x64, canonical `data/osm/` & Python geospatial packages absent):**
+- `BagProvider.test.ts`: **16 passed, 0 failed** (all 13 prior tests plus 3 new `3dbag-v5` suites covering `ref:bag` normalization/non-ambiguity/no-single-id taxonomy, `boundary-congruence` vs extensions/holes/shifts, quality fallback defense-in-depth, and read-only `unavailable` forensic classification).
+- 10-suite focused TS batch (`BagProvider`, `BuildingVolumes`, `BuildingBatching`, `BuildingReview`, `MissingBuildingRemediation`, `GeographicCoverageAudit`, `TilingM1bBakeAndVerify`, `TilingM1bCodecAndRegistry`, `TilingRegionalSeams`, `TilingM2aStreaming`): **71 passed, 0 failed, 1 skipped** (offline canonical SQLite absent).
+- Hengelo empirical `boundary-congruence` verification on `8,996` real hosts (`hengelo-s5-4km.geojson.gz`): confirmed `0.15–0.30 m` small-building recovery with `0.00%` false-positive increase at `0.50 m` shifts and `1.00 m` extensions.
+- Python syntax check (`python3 -m py_compile` on `prepare.py`, `screen.py`, `diagnose_rejections.py`, `test_prepare.py`, `test_screen.py`): passed; stdlib smoke test of `diagnose_rejections.py` on a temporary synthetic fixture: passed. Full Python `unittest` suite (`test_download.py`, `test_prepare.py`, `test_screen.py`) was **not executed in this sandbox** because `numpy`, `pyproj`, `shapely`, `mapbox_earcut`, and `fiona` are not installed; canonical 9-shard bakes, `compare-3dbag.ts`, `diagnose_rejections.py`, and owner visual/hardware QA remain open.
+
 The original December 17 continuation account below is retained as historical evidence, not the current workspace state. For new validation commands use `main`, not the original historical feature revision.
 
 ## 1. Scope and revision
@@ -180,12 +220,12 @@ Check-Exit 'Download and SHA verification'
 Copy-Item "$cache/manifest.json" "$lab/source-manifest.json"
 $m = Get-Content "$lab/source-manifest.json" -Raw | ConvertFrom-Json
 if ($m.missing.Count -ne 0) { throw 'Incomplete source cache' }
-$raw = Join-Path $lab 'prepared.sqlite'
-$screened = Join-Path $lab 'screened-plan-v2.sqlite'
+$raw = Join-Path $lab 'prepared-v2.sqlite'
+$screened = Join-Path $lab 'screened-v2-plan-v2.sqlite'
 & $py scripts/3dbag/prepare.py $cache $idx $raw --workers 3 2>&1 | Tee-Object "$lab/prepare.txt"
-Check-Exit 'Prepare'
+Check-Exit 'Prepare (prepare-v2)'
 & $py scripts/3dbag/screen.py $raw $idx $screened 2>&1 | Tee-Object "$lab/screen.txt"
-Check-Exit 'Screen'
+Check-Exit 'Screen (plan-v2)'
 Get-Item $raw,$screened | Select-Object Name,Length
 Get-FileHash $screened -Algorithm SHA256
 ```
@@ -197,11 +237,9 @@ To verify an existing complete source manifest without redownloading valid cache
 Check-Exit 'Replay manifest and cached tile hashes'
 ```
 
-This updates the cache manifest timestamp; retain the archived original and reuse the already prepared index if unchanged. Do not expect identical prepared SQLite SHA solely from a replay.
+This updates the cache manifest timestamp; retain the archived original. Because `prepare-v2` updates quality recovery, BAG ref normalization, and global ambiguity scanning, re-run `prepare.py` and `screen.py` into fresh SQLite files (reusing the existing bulk CityJSON `$cache` without re-downloading tiles). Never pass an already screened database to `screen.py`. On Windows choose fewer workers if memory requires it; record the choice. Retain logs and manifest; preparation and screening currently print elapsed seconds, but peak RSS must be collected separately if needed.
 
-If a verified unscreened raw index for the same release, bounds and canonical OSM snapshot is already available, set $raw to that file and skip preparation. Screen into a fresh output. Never pass an already screened database to screen.py. On Windows choose fewer workers if memory requires it; record the choice. Retain logs and manifest; preparation and screening currently print elapsed seconds, but peak RSS must be collected separately if needed.
-
-### C. Matched bakes and comparison
+### C. Matched bakes, comparison and rejection diagnostics
 
 Use same revision/config and fresh paths. A partial failed bake may be resumed only with unchanged source, provider and code, and matching sidecars. Do not force reuse or overwrite accepted assets. If an isolated issue is found use the existing --shards flag in a separate diagnostic directory before repeating a complete bake.
 
@@ -210,21 +248,23 @@ if ((Test-Path $base) -or (Test-Path $bag)) { throw 'Choose fresh candidate dire
 node --import tsx scripts/bake-regional-pilot.ts @plan "--out-dir=$base" 2>&1 | Tee-Object "$lab/osm-bake.txt"
 Check-Exit 'OSM-only bake'
 node --import tsx scripts/bake-regional-pilot.ts @plan "--out-dir=$bag" "--3dbag=$screened" 2>&1 | Tee-Object "$lab/bag-bake.txt"
-Check-Exit '3DBAG bake'
+Check-Exit '3DBAG v5 bake'
 node --import tsx scripts/verify-regional-mosaic.ts "--index=$base/mosaic.json"
 Check-Exit 'OSM pack verification'
 node --import tsx scripts/verify-regional-mosaic.ts "--index=$bag/mosaic.json"
 Check-Exit '3DBAG pack verification'
-node --import tsx scripts/compare-3dbag.ts $base $bag "$lab/comparison.json"
+node --import tsx scripts/compare-3dbag.ts $base $bag "$lab/comparison-v5.json"
 Check-Exit 'Matched comparison'
-$c = Get-Content "$lab/comparison.json" -Raw | ConvertFrom-Json
-$c.coverage | ConvertTo-Json -Depth 6
-$c | Select-Object logical,decisionDifferences,minOutsideDistance,absentImports,missing,extra | ConvertTo-Json -Depth 6
+& $py scripts/3dbag/diagnose_rejections.py $screened $idx $bag --out "$lab/diagnostics-v5.json" 2>&1 | Tee-Object "$lab/diagnostics-v5.txt"
+Check-Exit 'Rejection diagnostics'
+$c = Get-Content "$lab/comparison-v5.json" -Raw | ConvertFrom-Json
+$c.coverageSummary | ConvertTo-Json -Depth 8
+$c | Select-Object preparePolicy,screenPolicy,logical,decisionDifferences,minOutsideDistance,absentImports,missing,extra,groupReplacements | ConvertTo-Json -Depth 6
 $c.enabled | ConvertTo-Json -Depth 8
 Write-Host "Artifacts: $lab"
 ```
 
-Inspect the comparison's missing/extra IDs, absent imports, enabled.unpaired and enabled.discrepantCrossings, decisionDifferences, nonBuildingChangedTiles and the largest rejection samples. Explain all discrepancies; do not accept solely on a successful command. Calculate per-LoD and fallback count and area shares from coverage entries, and inspect raw sidecar attempts for invalid/quality/ambiguous reasons. Compare against identical procedural baseline, not a prior accepted pack. Preserve evidence and report exact errors before doing another full bake.
+Inspect `coverageSummary` (both count-based and area-weighted shares, `byLod`, `byCategory`, `byDetail`, `waivedChecks`, and `ceilingBreakdown`), `diagnostics-v5.json` (`unavailable`, `disagreement`, `quality`, and `dbQualityBreakdown`), plus `missing`/`extra` IDs, `absentImports`, `enabled.unpaired`, `enabled.discrepantCrossings`, `decisionDifferences`, `nonBuildingChangedTiles`, `groupReplacements`, and the largest rejection samples. Explain all discrepancies; do not accept solely on a successful command. Compare against identical procedural baseline, not a prior accepted pack. Preserve evidence and report exact errors before doing another full bake.
 
 ### D. Owner visual and optional hardware comparison
 

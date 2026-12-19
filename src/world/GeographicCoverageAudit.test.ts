@@ -515,7 +515,10 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
       const part = volumes.find(b=>b.sourceFeatureId==="way/5007");
       assert.equal(part?.parentId,"way/5001");
       assert.equal(part.osmTags._partRelations,"relation/6003");
-      assert.ok(!volumes.some(b=>b.sourceFeatureId==="way/5001"));
+      assert.equal(part.incomplete, true);
+      assert.ok(!volumes.some(b=>b.id==="way/5001-0"));
+      const remainder = volumes.find(b=>b.id==="way/5001-0-remainder");
+      assert.ok(remainder && remainder.sourceFeatureId === "way/5001" && remainder.osmTags?.['_3d:remainder'] === true);
     } finally {source.close()}
     // Build a real Regional 2D RVMAP1 pack from our synthetic SQLite store to empirically confirm
     // the RegionalVectorMapBuilder behaviors documented in our audit!
@@ -850,6 +853,7 @@ test('TKT-047 audit performs full PBF + SQLite inventory, distinguishes raw vs l
     assert.equal(volumesAudit.unique['excluded:absent'],1);
     assert.equal(volumesAudit.counts.missingPartFragments??0,0);
     assert.equal(volumesAudit.counts.missingOutlineFragments??0,0);
+    assert.ok(volumesAudit.elevatedGroupSummary && typeof volumesAudit.elevatedGroupSummary.totalGroupsWithElevatedOrDisjoint === 'number');
 
     // 8. Semantic & navigation assessment covers all 10 required domains, updated for v1.5.0 (no stale v1.2 claims)
     assert.equal(report1.semanticNavigationAssessment.length, 10);

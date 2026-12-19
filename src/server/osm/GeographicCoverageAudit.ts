@@ -7090,6 +7090,18 @@ export function formatGeographicCoverageAuditMarkdown(
       lines.push("", "#### Requested and emitted roofs by component", "", "| Transition | Components |", "|---|---:|");
       for (const [k,n] of Object.entries(v.roofTransitions)) lines.push(`| ${k} | ${n} |`);
       lines.push("", "Rejected ring identities including partial component rejections = " + v.rejectedRingIdentities + ". See JSON for source checks, group areas, conversion dispositions and inconsistent roof IDs.");
+      if (v.elevatedGroupSummary) {
+        const es = v.elevatedGroupSummary;
+        lines.push(
+          '',
+          `Elevated/disjoint building-part groups: ${es.totalGroupsWithElevatedOrDisjoint} total (` +
+            `disjointElevatedMembers=${es.groupsWithDisjointElevatedMembers}, ` +
+            `overlappingElevatedMembers=${es.groupsWithOverlappingElevatedMembers}, ` +
+            `completeElevatedOnly=${es.completeGroupsCoveredOnlyByElevatedParts}, ` +
+            `externalDisjointSkipped=${es.groupsWithExternalDisjointSkipped}, ` +
+            `retainedArea=${es.totalRetainedAreaM2} m²).`,
+        );
+      }
       lines.push('', 'Query counts include surrounding context. See JSON samples for source IDs and missing tile fragments.', '');
     }
     if (m.landAndWater) {

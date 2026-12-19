@@ -17,6 +17,7 @@ export class LocalBuildingAudit {
   private plans = new Map<string, string>();
   private roofConflicts = new Set<string>();
   private groupReview = new Map<string, GroupReview>();
+  private elevatedGroupReview = new Map<string, GroupReview>();
   private rejected = new Map<
     string,
     { observations: number; projected: string[]; source: ReturnType<typeof sourceRings> }
@@ -144,6 +145,13 @@ export class LocalBuildingAudit {
             disableRegionClipping: true,
             onBuildingGroup: (g) => {
               if (g.uncovered === null || g.uncovered > 0.05) this.groupReview.set(g.component, g);
+              if (
+                g.elevated > 0 ||
+                (g.elevatedDisjoint ?? 0) > 0 ||
+                (g.externalDisjointSkipped ?? 0) > 0
+              ) {
+                this.elevatedGroupReview.set(g.component, g);
+              }
             },
             onRejectedBuildingRing: (id, ring) => {
               const entry = this.rejected.get(id) ?? {
@@ -255,6 +263,20 @@ export class LocalBuildingAudit {
         ];
       }),
     );
+    const elevatedGroups = [...this.elevatedGroupReview.values()].filter(
+      (g) => this.ids.get('groups')?.has(g.parent) || this.ids.get('outlines')?.has(g.parent),
+    );
+    const elevatedGroupSummary = {
+      totalGroupsWithElevatedOrDisjoint: elevatedGroups.length,
+      completeGroupsCoveredOnlyByElevatedParts: elevatedGroups.filter(
+        (g) => g.uncovered !== null && g.uncovered <= 0.05 && Boolean(g.elevatedPartsOnly),
+      ).length,
+      groupsWithDisjointElevatedMembers: elevatedGroups.filter((g) => (g.elevatedDisjoint ?? 0) > 0).length,
+      groupsWithOverlappingElevatedMembers: elevatedGroups.filter((g) => (g.elevatedOverlapping ?? 0) > 0).length,
+      groupsWithExternalDisjointSkipped: elevatedGroups.filter((g) => (g.externalDisjointSkipped ?? 0) > 0).length,
+      totalRetainedAreaM2:
+        Math.round(elevatedGroups.reduce((sum, g) => sum + (g.retained || 0), 0) * 100) / 100,
+    };
     return {
       conversions,
       roofTransitions,
@@ -263,6 +285,8 @@ export class LocalBuildingAudit {
       incompleteGroups: [...this.groupReview.values()].filter((g) =>
         this.ids.get('incompleteParents')?.has(g.parent),
       ),
+      elevatedGroupSummary,
+      elevatedGroups,
       rejectedRingIdentities: this.rejected.size,
       rejectedRings: Object.fromEntries(this.rejected),
       reconciled,

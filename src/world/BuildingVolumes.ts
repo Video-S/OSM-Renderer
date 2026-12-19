@@ -177,11 +177,58 @@ function sanitizeRemainderPolygon(poly: Point[][]): Point[][] | null {
   }
   return area(rings) >= 0.05 ? rings : null;
 }
+/**
+ * Computes the effective rendered vertical interval `[base, top]` for a building
+ * or `building:part`, matching `GeometryBuilder`'s roof-structure slab base logic.
+ */
+export function effectiveVerticalInterval(
+  b: Pick<B, 'minHeight' | 'height' | 'isRoofOnly' | 'buildingType' | 'roofPlan'>,
+): { base: number; top: number } {
+  const explicitMinH = b.minHeight || 0;
+  const isRoofStructure = Boolean(
+    b.isRoofOnly ||
+      b.buildingType === 'roof' ||
+      b.buildingType === 'carport' ||
+      b.buildingType === 'canopy' ||
+      b.buildingType === 'grandstand' ||
+      b.buildingType === 'shelter',
+  );
+  const base =
+    isRoofStructure && !explicitMinH
+      ? Math.max(0, b.height - (b.roofPlan?.roof ?? 0) - Math.min(0.85, b.height * 0.15))
+      : explicitMinH;
+  return { base, top: b.height };
+}
+
+/**
+ * Returns true when two buildings/parts overlap in vertical `[base, top]` extent.
+ * Strictly vertically disjoint structures (e.g. a rooftop penthouse or canopy
+ * starting at or above the host top, or an overhanging skybridge above a lower
+ * building) return false and must not be subtracted from the footprint below.
+ */
+export function verticallyOverlaps(
+  a: Pick<B, 'minHeight' | 'height' | 'isRoofOnly' | 'buildingType' | 'roofPlan'>,
+  b: Pick<B, 'minHeight' | 'height' | 'isRoofOnly' | 'buildingType' | 'roofPlan'>,
+  eps = 1e-3,
+): boolean {
+  const ivA = effectiveVerticalInterval(a);
+  const ivB = effectiveVerticalInterval(b);
+  return ivA.base < ivB.top - eps && ivB.base < ivA.top - eps;
+}
+
 export type GroupReview = {
   parent: string;
   component: string;
   partIds: string[];
   elevated: number;
+  elevatedOverlapping?: number;
+  elevatedDisjoint?: number;
+  elevatedPartsOnly?: boolean;
+  externalSubtracted?: number;
+  externalDisjointSkipped?: number;
+  hostMinHeight?: number;
+  hostHeight?: number;
+  hostIsRoofOnly?: boolean;
   area: number;
   uncovered: number | null;
   retained: number;
@@ -234,6 +281,14 @@ export function resolveBuildings(all: B[], review?: (group: GroupReview) => void
     const total = area(b.footprint);
     let uncovered: number | null = null;
     let retained = 0;
+    let externalSubtracted = 0;
+    let externalDisjointSkipped = 0;
+    const isElevatedPart = (p: B) =>
+      p.minHeight > 0 || Boolean(p.isRoofOnly) || p.osmTags?.location === 'overhead';
+    const verticallyIntersectingMembers = members.filter((p) => verticallyOverlaps(b, p));
+    const elevatedMembers = members.filter(isElevatedPart);
+    const elevatedDisjoint = members.filter((p) => !verticallyOverlaps(b, p)).length;
+    const elevatedOverlapping = elevatedMembers.filter((p) => verticallyOverlaps(b, p)).length;
     for (const p of members) {
       for (const key of ['_outerWays', '_outerPartTags', '_levelRelations']) {
         const value = b.osmTags?.[key];
@@ -248,15 +303,19 @@ export function resolveBuildings(all: B[], review?: (group: GroupReview) => void
       }
     }
     try {
-      const rawRemaining = pc.difference(b.footprint, ...members.map((p) => p.footprint));
+      const rawRemaining =
+        verticallyIntersectingMembers.length > 0
+          ? pc.difference(b.footprint, ...verticallyIntersectingMembers.map((p) => p.footprint))
+          : [b.footprint];
       uncovered = rawRemaining.reduce((a, r) => a + area(r), 0);
       // Preserve genuinely uncovered mapped host footprint for incomplete building-part
-      // breakdowns while subtracting both member parts and any overlapping non-member
-      // building:part footprints so remainders never overlap mapped volumes.
+      // breakdowns while subtracting only vertically overlapping member and external
+      // building:part footprints so remainders never overlap mapped volumes or get
+      // suppressed underneath strictly elevated structures/canopies.
       if (!b.isRoofOnly && uncovered > 0.05 && rawRemaining.length > 0) {
         const memberSet = new Set(members);
         const hostBox = parentBoxes.get(b) ?? bboxOf(b.footprint[0]);
-        const overlappingExternalParts = parts.filter((p) => {
+        const bboxOverlappingExternalParts = parts.filter((p) => {
           if (memberSet.has(p)) return false;
           const pb = partBoxes.get(p);
           if (!pb) return false;
@@ -267,10 +326,38 @@ export function resolveBuildings(all: B[], review?: (group: GroupReview) => void
             pb.z <= hostBox.Z + 1e-4
           );
         });
-        const disjointRemaining =
-          overlappingExternalParts.length > 0
-            ? pc.difference(rawRemaining, ...overlappingExternalParts.map((p) => p.footprint))
-            : rawRemaining;
+        const overlappingExternalParts: B[] = [];
+        for (const p of bboxOverlappingExternalParts) {
+          if (verticallyOverlaps(b, p)) {
+            overlappingExternalParts.push(p);
+          } else {
+            try {
+              const overlapArea = pc
+                .intersection(rawRemaining, p.footprint)
+                .reduce((a, r) => a + area(r), 0);
+              if (overlapArea > 0.01) externalDisjointSkipped++;
+            } catch {
+              /* ignore overlay failure on diagnostic check */
+            }
+          }
+        }
+        let disjointRemaining = rawRemaining;
+        if (overlappingExternalParts.length > 0) {
+          for (const p of overlappingExternalParts) {
+            try {
+              const overlapArea = pc
+                .intersection(rawRemaining, p.footprint)
+                .reduce((a, r) => a + area(r), 0);
+              if (overlapArea > 0.01) externalSubtracted++;
+            } catch {
+              /* ignore overlay failure on diagnostic check */
+            }
+          }
+          disjointRemaining = pc.difference(
+            rawRemaining,
+            ...overlappingExternalParts.map((p) => p.footprint),
+          );
+        }
         const viable = disjointRemaining
           .map((poly) => sanitizeRemainderPolygon(poly))
           .filter((poly): poly is Point[][] => poly !== null);
@@ -310,13 +397,20 @@ export function resolveBuildings(all: B[], review?: (group: GroupReview) => void
       /* No inferred solid on a failed overlay. */
     }
     if (uncovered === null || uncovered > 0.05) for (const p of members) p.incomplete = true;
+    const hostInterval = effectiveVerticalInterval(b);
     review?.({
       parent: b.sourceFeatureId ?? b.id,
       component: b.id,
       partIds: members.map((p) => p.id),
-      elevated: members.filter(
-        (p) => p.minHeight > 0 || p.isRoofOnly || p.osmTags?.location === 'overhead',
-      ).length,
+      elevated: elevatedMembers.length,
+      elevatedOverlapping,
+      elevatedDisjoint,
+      elevatedPartsOnly: members.length > 0 && elevatedMembers.length === members.length,
+      externalSubtracted,
+      externalDisjointSkipped,
+      hostMinHeight: hostInterval.base,
+      hostHeight: hostInterval.top,
+      hostIsRoofOnly: Boolean(b.isRoofOnly),
       area: total,
       uncovered,
       retained,

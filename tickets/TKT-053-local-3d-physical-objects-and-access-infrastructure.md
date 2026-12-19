@@ -5,7 +5,7 @@ type: feature
 status: in_progress
 priority: high
 created: 2026-12-16
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # TKT-053 — Local 3D Physical Objects and Access Infrastructure
@@ -73,14 +73,15 @@ Prior to TKT-053, inspection of the Overijssel audit (`overijssel-261114-8ae2819
 
 Following owner reports that Enschede Centraal (`way/371743831`) disappeared while interior paths/doors remained visible—and the revert (`8a6d4fd`) of earlier partial attempts (`9502d8d`, `5c3e780`)—a full 13-stage pipeline audit identified and remediated three root causes while preserving `OSMTILE1` v1 / `BAKE_SCHEMA_VERSION = '1.1.0'`:
 
-- **Generalized incomplete-building remainder reconstruction (`src/world/BuildingVolumes.ts`):** Replaced the narrow 10-condition remainder gate in `resolveBuildings()` so all incomplete non-roof-only building hosts (`uncoveredArea > 0.05 m²`) recover their uncovered footprint after subtracting both member parts and overlapping non-member `building:part` footprints (bbox-prefiltered), with sliver/micro-hole sanitization (`>= 0.05 m²` / `>= 0.02 m²`) and safe roof-plan recomputation. In the canonical 9-shard Overijssel audit (`144` tiles), **39/40** incomplete groups (`> 95,000 m²` uncovered area, including `way/371743831`) were previously suppressed; on real Hengelo scaling extracts (`hengelo-s5-4km`), all `3/3` incomplete groups are now recovered (`+1,867.28 m²`, `+6` remainders, `+216` / `863,236` building triangles = `+0.025%`), including clean non-overlapping `94.28 m²` retention on `way/1412971257`.
+- **Generalized incomplete-building remainder reconstruction with vertical-overlap guard (`src/world/BuildingVolumes.ts`):** Replaced the narrow 10-condition remainder gate in `resolveBuildings()` so all incomplete non-roof-only building hosts (`uncoveredArea > 0.05 m²`) recover their uncovered footprint after subtracting only **vertically overlapping** member and external `building:part` footprints (`effectiveVerticalInterval` / `verticallyOverlaps`, matching `GeometryBuilder`'s roof-slab base). Strictly vertically disjoint elevated parts or canopies (e.g., rooftop penthouses/towers or canopies starting at or above `host.height`, or external skybridges above lower buildings) are never subtracted from geometry underneath, while accepted TKT-051 vertically overlapping open undersides (such as Hotel `way/273468923` + `way/800345715`) remain preserved.
+- **Elevated/disjoint building-part audit diagnostics (`src/server/osm/LocalBuildingAudit.ts`, `src/server/osm/GeographicCoverageAudit.ts`, `scripts/inspect-missing-buildings.ts`):** Tracks `elevatedGroupSummary` and `elevatedGroups` across all building-part groups (including complete groups covered solely by elevated/roof-only parts, disjoint elevated members, overlapping elevated members, and skipped vertically-disjoint external parts).
 - **Content-hashed tile URLs & warm-cache invalidation (`src/world/tiling/TileStreamManager.ts`):** Appends `?v=<contentHash.slice(0, 16)>` to tile fetch URLs and `warmPayloadCache` keys in both `startTileFetch` and `startTileFetchAndDecode`, preventing stale reuse under the server's `Cache-Control: public, max-age=31536000, immutable` header when rebaked tiles share `snapshotId`/`bakeSchemaVersion`.
 - **Node `Buffer` slab-safe binary decode (`src/world/tiling/TileBinaryCodec.ts`, `src/world/tiling/CompactTileTransport.ts`):** Normalizes `ByteReader` and `CompactByteReader` inputs to plain `Uint8Array` views so `.slice().buffer` never aliases Node's shared `Buffer` pool slab.
-- **Reusable read-only diagnostic CLI (`scripts/inspect-missing-buildings.ts`):** Audits Stages 1–7 from OSM SQLite and Stages 9–13 from any baked mosaic (compact & legacy decode, `geo.groups`, normals, theme colors, UTM/WGS84 bounds, frustum intersection, and raycast picking).
+- **Reusable read-only diagnostic CLI (`scripts/inspect-missing-buildings.ts`):** Audits Stages 1–7 from OSM SQLite (including `elevatedGroupSummary`/`elevatedGroups`) and Stages 9–13 from any baked mosaic (compact & legacy decode, `geo.groups`, normals, theme colors, UTM/WGS84 bounds, frustum intersection, and raycast picking).
 
 ## Verification
 
-### Sandbox Verification (2026-12-16 & 2026-12-18, Linux x64, canonical `data/osm/` absent)
+### Sandbox Verification (2026-12-16, 2026-12-18 & 2026-12-19, Linux x64, canonical `data/osm/` absent)
 
 - **2026-12-16 (Physical Objects & Access Infrastructure):**
   - `node --import tsx --test --test-concurrency=1 --test-force-exit src/world/LocalPhysicalObjects.test.ts`: **10/10 pass, 0 fail**.
@@ -88,8 +89,8 @@ Following owner reports that Enschede Centraal (`way/371743831`) disappeared whi
   - Core domain & tiling regression batches: **100% pass** (0 new failures; 1 skipped canonical SQLite test).
   - Pre-existing unrelated historical failures unchanged (`ElevationAndZIndex.test.ts` `18/19`, `PlanarAndRoadSpatialIndex.test.ts` `4/5`).
   - `npm run docs:api`: **PASS** (`0` errors, `14` warnings).
-- **2026-12-18 (Missing Building Investigation & Remediation):**
-  - Targeted 11-suite building & tiling batch (`BuildingVolumes`, `BuildingReview`, `BuildingBatching`, `MissingBuildingRemediation`, `LocalPhysicalObjects`, `TilingM1bCodecAndRegistry`, `TilingM1bBakeAndVerify`, `TilingRegionalMosaic`, `TilingM2aStreaming`, `NonBlockingTilePreparation`, `RegionalMosaicIdentityAndZoomPolicy`): **68 passed, 0 failed, 1 skipped** (canonical 8×8 Hengelo SQLite test skipped when offline SQLite is absent).
+- **2026-12-18 & 2026-12-19 (Missing Building Remediation & Vertically-Disjoint Elevated/Canopy Guard):**
+  - Targeted 12-suite building, audit & tiling batch (`BuildingVolumes`, `BuildingReview`, `BuildingBatching`, `MissingBuildingRemediation` [`6/6`], `LocalPhysicalObjects`, `GeographicCoverageAudit`, `TilingM1bCodecAndRegistry`, `TilingM1bBakeAndVerify`, `TilingRegionalMosaic`, `TilingM2aStreaming`, `NonBlockingTilePreparation`, `RegionalMosaicIdentityAndZoomPolicy`): **72 passed, 0 failed, 1 skipped** (canonical 8×8 Hengelo SQLite test skipped when offline SQLite is absent).
   - Real Hengelo scaling extracts (`hengelo-s1`–`hengelo-s5`) verified before/after (`hengelo-s5-4km`: `3/3` incomplete groups recovered, `+216` triangles / `+0.025%`).
   - `npm run lint` (`tsc --noEmit`) & `npm run build` (`vite build`): verified clean.
 

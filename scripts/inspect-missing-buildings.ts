@@ -450,6 +450,18 @@ function inspectSqliteStages(args: InspectMissingBuildingsArgs) {
   const incompleteGroups = groupReviews.filter(
     (g) => g.uncovered === null || g.uncovered > 0.05,
   );
+  const elevatedGroups = groupReviews.filter(
+    (g) => g.elevated > 0 || (g.elevatedDisjoint ?? 0) > 0 || (g.externalDisjointSkipped ?? 0) > 0,
+  );
+  const elevatedGroupSummary = {
+    totalGroupsWithElevatedOrDisjoint: elevatedGroups.length,
+    completeGroupsCoveredOnlyByElevatedParts: elevatedGroups.filter(
+      (g) => g.uncovered !== null && g.uncovered <= 0.05 && Boolean(g.elevatedPartsOnly),
+    ).length,
+    groupsWithDisjointElevatedMembers: elevatedGroups.filter((g) => (g.elevatedDisjoint ?? 0) > 0).length,
+    groupsWithOverlappingElevatedMembers: elevatedGroups.filter((g) => (g.elevatedOverlapping ?? 0) > 0).length,
+    groupsWithExternalDisjointSkipped: elevatedGroups.filter((g) => (g.externalDisjointSkipped ?? 0) > 0).length,
+  };
 
   const builder = new GeometryBuilder({ initialCameraZoom: 1.5 });
   const scene = builder.buildScene(parsed, MAP_THEMES.tactical);
@@ -500,6 +512,8 @@ function inspectSqliteStages(args: InspectMissingBuildingsArgs) {
     totalBuildingGroups: groupReviews.length,
     incompleteGroupCount: incompleteGroups.length,
     incompleteGroups,
+    elevatedGroupSummary,
+    elevatedGroups,
     parsedTargetBuildings,
     builtTargetAudit,
   };

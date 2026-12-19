@@ -9,7 +9,14 @@ import pc from 'polygon-clipping';
 import { convertBuildingMembers } from '../server/osm/OverijsselOsmStore';
 import { LocalGeoJsonProvider } from './LocalGeoJsonProvider';
 import { GeometryBuilder, resolveInspectedFeature } from './GeometryBuilder';
-import { dimensions, resolveBuildings, type GroupReview } from './BuildingVolumes';
+import {
+  dimensions,
+  effectiveVerticalInterval,
+  resolveBuildings,
+  verticallyOverlaps,
+  type GroupReview,
+} from './BuildingVolumes';
+import { LocalBuildingAudit } from '../server/osm/LocalBuildingAudit';
 import { MAP_THEMES } from '../styles/mapThemes';
 import {
   geoToUtm32N,
@@ -841,3 +848,146 @@ test('TileStreamManager includes contentHash query version (?v=) and invalidates
   assert.equal(fetchedUrls.length, 2);
   assert.ok(fetchedUrls[1].includes('v=2222222222222222'));
 });
+
+test('Vertically disjoint elevated parts and canopies never suppress host geometry underneath while preserving accepted overlapping undersides', () => {
+  const rectRing = (minX: number, minZ: number, maxX: number, maxZ: number): [number, number][] => [
+    [minX, minZ],
+    [maxX, minZ],
+    [maxX, maxZ],
+    [minX, maxZ],
+    [minX, minZ],
+  ];
+  const makeB = (
+    id: string,
+    ring: [number, number][],
+    minHeight: number,
+    height: number,
+    opts: Partial<B> = {},
+  ): B => ({
+    id: `${id}-0`,
+    sourceFeatureId: id,
+    type: 'building',
+    buildingType: opts.buildingType ?? 'yes',
+    footprint: [ring],
+    minHeight,
+    height,
+    osmTags: opts.osmTags ?? { building: opts.buildingType ?? 'yes' },
+    ...opts,
+  });
+
+  // 1. Unit checks on effectiveVerticalInterval & verticallyOverlaps
+  const lowerHost = makeB('way/h0', rectRing(0, 0, 20, 20), 0, 10);
+  const rooftopPenthouse = makeB('way/p0', rectRing(4, 4, 14, 14), 10, 16, {
+    osmTags: { 'building:part': 'yes', min_height: '10', height: '16' },
+  });
+  const implicitHighCanopy = makeB('way/c0', rectRing(0, 0, 20, 20), 0, 14, {
+    buildingType: 'roof',
+    isRoofOnly: true,
+    osmTags: { 'building:part': 'roof', height: '14' },
+  });
+  const implicitLowCanopy = makeB('way/c1', rectRing(0, 0, 10, 10), 0, 4, {
+    buildingType: 'roof',
+    isRoofOnly: true,
+    osmTags: { 'building:part': 'roof' },
+  });
+  assert.deepEqual(effectiveVerticalInterval(lowerHost), { base: 0, top: 10 });
+  assert.deepEqual(effectiveVerticalInterval(rooftopPenthouse), { base: 10, top: 16 });
+  assert.ok(Math.abs(effectiveVerticalInterval(implicitHighCanopy).base - 13.15) < 1e-6);
+  assert.ok(Math.abs(effectiveVerticalInterval(implicitLowCanopy).base - 3.4) < 1e-6);
+  assert.equal(verticallyOverlaps(lowerHost, rooftopPenthouse), false);
+  assert.equal(verticallyOverlaps(lowerHost, implicitHighCanopy), false);
+  assert.equal(verticallyOverlaps(lowerHost, implicitLowCanopy), true);
+
+  // 2. Partial rooftop penthouse strictly above host (10..16 m on top of 0..10 m host):
+  // must preserve the ENTIRE 400 m² host underneath with zero hole punched through.
+  const reviewsPartial: GroupReview[] = [];
+  const resPartial = resolveBuildings([lowerHost, rooftopPenthouse], (g) => reviewsPartial.push(g));
+  assert.equal(resPartial.length, 2);
+  const remPartial = resPartial.find((b) => b.id === 'way/h0-0-remainder');
+  assert.ok(remPartial, 'host remainder must be emitted beneath rooftop penthouse');
+  assert.equal(remPartial.footprint.length, 1, 'must NOT punch a hole through host under disjoint rooftop part');
+  assert.equal(reviewsPartial.length, 1);
+  assert.equal(reviewsPartial[0].elevatedDisjoint, 1);
+  assert.equal(reviewsPartial[0].elevatedOverlapping, 0);
+  assert.equal(reviewsPartial[0].elevatedPartsOnly, true);
+  assert.ok(Math.abs(reviewsPartial[0].retained - 400) < 1e-6);
+
+  // 3. Full-coverage rooftop building:part=roof canopy strictly above host (implicit slab 13.15..14 m above 0..10 m host):
+  // previously uncovered=0 and deleted the entire 0..10 m building! Now retains all 400 m².
+  const reviewsFullRoof: GroupReview[] = [];
+  const resFullRoof = resolveBuildings([lowerHost, implicitHighCanopy], (g) => reviewsFullRoof.push(g));
+  assert.equal(resFullRoof.length, 2);
+  const remFullRoof = resFullRoof.find((b) => b.id === 'way/h0-0-remainder');
+  assert.ok(remFullRoof, 'full host building must be preserved beneath strictly higher roof canopy');
+  assert.equal(reviewsFullRoof[0].elevatedDisjoint, 1);
+  assert.ok(Math.abs(reviewsFullRoof[0].retained - 400) < 1e-6);
+
+  // 4. Stacked complete breakdown (ground 0..10 covers 100% + rooftop penthouse 10..16):
+  // must emit zero redundant remainders.
+  const groundFull = makeB('way/g0', rectRing(0, 0, 20, 20), 0, 10, {
+    osmTags: { 'building:part': 'yes', height: '10' },
+  });
+  const reviewsStacked: GroupReview[] = [];
+  const resStacked = resolveBuildings([lowerHost, groundFull, rooftopPenthouse], (g) =>
+    reviewsStacked.push(g),
+  );
+  assert.equal(resStacked.length, 2);
+  assert.equal(resStacked.some((b) => b.osmTags?.['_3d:remainder']), false);
+  assert.equal(reviewsStacked[0].uncovered, 0);
+  assert.equal(reviewsStacked[0].elevatedDisjoint, 1);
+
+  // 5. External skybridge / canopy strictly above lower host vs vertically overlapping external canopy:
+  const host5 = makeB('way/h5', rectRing(0, 0, 20, 20), 0, 8);
+  const member5 = makeB('way/m5', rectRing(0, 0, 4, 20), 0, 8, {
+    osmTags: { 'building:part': 'yes' },
+  });
+  const externalHighBridge = makeB('way/extHigh', rectRing(6, -2, 12, 22), 10, 13, {
+    osmTags: { 'building:part': 'yes', min_height: '10', height: '13' },
+  });
+  const externalLowCanopy = makeB('way/extLow', rectRing(18, 0, 24, 10), 0, 4, {
+    buildingType: 'roof',
+    isRoofOnly: true,
+    osmTags: { 'building:part': 'roof' },
+  });
+  const reviewsExt: GroupReview[] = [];
+  const resExt = resolveBuildings(
+    [host5, member5, externalHighBridge, externalLowCanopy],
+    (g) => reviewsExt.push(g),
+  );
+  const rem5 = resExt.find((b) => b.id === 'way/h5-0-remainder');
+  assert.ok(rem5);
+  // Host 400 - member (80) - overlapping externalLowCanopy (2*10 = 20) = 300 m²;
+  // externalHighBridge (10..13 m strictly above 0..8 m) MUST NOT be subtracted!
+  assert.ok(Math.abs(reviewsExt[0].retained - 300) < 1e-4, `expected 300 m², got ${reviewsExt[0].retained}`);
+  assert.equal(reviewsExt[0].externalDisjointSkipped, 1);
+  assert.equal(reviewsExt[0].externalSubtracted, 1);
+
+  // 6. Accepted TKT-051 policy preserved: vertically overlapping elevated member (3.2..6.4 m inside 0..6.4 m)
+  // still subtracts its footprint to preserve the open underside.
+  const hotelHost = makeB('way/hotel', rectRing(0, 0, 20, 20), 0, 6.4);
+  const hotelElevatedWing = makeB('way/wing', rectRing(10, 10, 14, 14), 3.2, 6.4, {
+    osmTags: { 'building:part': 'yes', 'building:min_level': '1' },
+  });
+  const reviewsHotel: GroupReview[] = [];
+  const resHotel = resolveBuildings([hotelHost, hotelElevatedWing], (g) => reviewsHotel.push(g));
+  const remHotel = resHotel.find((b) => b.id === 'way/hotel-0-remainder');
+  assert.ok(remHotel);
+  assert.equal(remHotel.footprint.length, 2, 'overlapping elevated wing preserves open underside hole');
+  assert.equal(reviewsHotel[0].elevatedOverlapping, 1);
+  assert.equal(reviewsHotel[0].elevatedDisjoint, 0);
+  assert.ok(Math.abs(reviewsHotel[0].retained - 384) < 1e-4);
+
+  // 7. LocalBuildingAudit exposes elevatedGroupSummary on report() even without reconcile()
+  const audit = new LocalBuildingAudit();
+  const emptyReport = audit.report(false);
+  assert.deepEqual(emptyReport.elevatedGroupSummary, {
+    totalGroupsWithElevatedOrDisjoint: 0,
+    completeGroupsCoveredOnlyByElevatedParts: 0,
+    groupsWithDisjointElevatedMembers: 0,
+    groupsWithOverlappingElevatedMembers: 0,
+    groupsWithExternalDisjointSkipped: 0,
+    totalRetainedAreaM2: 0,
+  });
+  assert.deepEqual(emptyReport.elevatedGroups, []);
+});
+

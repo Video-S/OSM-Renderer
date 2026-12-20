@@ -6,7 +6,7 @@
 
 # Interface: BuildingFeature
 
-Defined in: types/MapFeature.ts:341
+Defined in: types/MapFeature.ts:347
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:341
 
 > `optional` **amenity?**: `string`
 
-Defined in: types/MapFeature.ts:364
+Defined in: types/MapFeature.ts:374
 
 ***
 
@@ -22,7 +22,17 @@ Defined in: types/MapFeature.ts:364
 
 > `optional` **association?**: `"relation"` \| `"contained"` \| `"orphan"` \| `"ambiguous"`
 
-Defined in: types/MapFeature.ts:347
+Defined in: types/MapFeature.ts:357
+
+***
+
+### bagRefClaims?
+
+> `optional` **bagRefClaims?**: [`BagRefClaim`](BagRefClaim.md)[]
+
+Defined in: types/MapFeature.ts:352
+
+Preserved ref:bag identity evidence collected across ways, type=building relations, multipolygons, and outer ways before procedural filtering.
 
 ***
 
@@ -30,7 +40,7 @@ Defined in: types/MapFeature.ts:347
 
 > `optional` **buildingArchetype?**: `"residential"` \| `"commercial"` \| `"industrial"` \| `"civic"` \| `"religious"` \| `"transit"` \| `"historic"`
 
-Defined in: types/MapFeature.ts:362
+Defined in: types/MapFeature.ts:372
 
 ***
 
@@ -38,7 +48,7 @@ Defined in: types/MapFeature.ts:362
 
 > **buildingType**: `string`
 
-Defined in: types/MapFeature.ts:361
+Defined in: types/MapFeature.ts:371
 
 ***
 
@@ -46,7 +56,7 @@ Defined in: types/MapFeature.ts:361
 
 > `optional` **cartoLabel?**: `string`
 
-Defined in: types/MapFeature.ts:365
+Defined in: types/MapFeature.ts:375
 
 ***
 
@@ -54,7 +64,7 @@ Defined in: types/MapFeature.ts:365
 
 > **footprint**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:355
+Defined in: types/MapFeature.ts:365
 
 ***
 
@@ -62,7 +72,7 @@ Defined in: types/MapFeature.ts:355
 
 > `optional` **fullFootprint?**: \[`number`, `number`\][][]
 
-Defined in: types/MapFeature.ts:350
+Defined in: types/MapFeature.ts:360
 
 ***
 
@@ -70,7 +80,7 @@ Defined in: types/MapFeature.ts:350
 
 > **height**: `number`
 
-Defined in: types/MapFeature.ts:358
+Defined in: types/MapFeature.ts:368
 
 ***
 
@@ -78,7 +88,7 @@ Defined in: types/MapFeature.ts:358
 
 > **id**: `string`
 
-Defined in: types/MapFeature.ts:351
+Defined in: types/MapFeature.ts:361
 
 ***
 
@@ -86,7 +96,7 @@ Defined in: types/MapFeature.ts:351
 
 > `optional` **importedShell?**: `BuildingShell`
 
-Defined in: types/MapFeature.ts:342
+Defined in: types/MapFeature.ts:348
 
 ***
 
@@ -94,7 +104,7 @@ Defined in: types/MapFeature.ts:342
 
 > `optional` **incomplete?**: `boolean`
 
-Defined in: types/MapFeature.ts:348
+Defined in: types/MapFeature.ts:358
 
 ***
 
@@ -102,7 +112,7 @@ Defined in: types/MapFeature.ts:348
 
 > `optional` **isRoofOnly?**: `boolean`
 
-Defined in: types/MapFeature.ts:363
+Defined in: types/MapFeature.ts:373
 
 ***
 
@@ -110,7 +120,7 @@ Defined in: types/MapFeature.ts:363
 
 > `optional` **levels?**: `number`
 
-Defined in: types/MapFeature.ts:360
+Defined in: types/MapFeature.ts:370
 
 ***
 
@@ -118,7 +128,7 @@ Defined in: types/MapFeature.ts:360
 
 > `optional` **liveClip?**: `number`
 
-Defined in: types/MapFeature.ts:349
+Defined in: types/MapFeature.ts:359
 
 ***
 
@@ -126,7 +136,7 @@ Defined in: types/MapFeature.ts:349
 
 > **minHeight**: `number`
 
-Defined in: types/MapFeature.ts:359
+Defined in: types/MapFeature.ts:369
 
 ***
 
@@ -134,7 +144,7 @@ Defined in: types/MapFeature.ts:359
 
 > `optional` **name?**: `string`
 
-Defined in: types/MapFeature.ts:354
+Defined in: types/MapFeature.ts:364
 
 ***
 
@@ -142,7 +152,7 @@ Defined in: types/MapFeature.ts:354
 
 > `optional` **osmTags?**: [`RawGeoJsonProperties`](RawGeoJsonProperties.md)
 
-Defined in: types/MapFeature.ts:367
+Defined in: types/MapFeature.ts:377
 
 ***
 
@@ -150,7 +160,7 @@ Defined in: types/MapFeature.ts:367
 
 > `optional` **outerRingOsmNodeIds?**: `string`[]
 
-Defined in: types/MapFeature.ts:357
+Defined in: types/MapFeature.ts:367
 
 Verified per-vertex OSM node IDs for the outer ring when derived from a closed OSM way
 
@@ -160,7 +170,7 @@ Verified per-vertex OSM node IDs for the outer ring when derived from a closed O
 
 > `optional` **parentId?**: `string`
 
-Defined in: types/MapFeature.ts:346
+Defined in: types/MapFeature.ts:356
 
 ***
 
@@ -168,7 +178,7 @@ Defined in: types/MapFeature.ts:346
 
 > `optional` **physicalGeometry?**: `ResolvedBuildingPhysics`
 
-Defined in: types/MapFeature.ts:344
+Defined in: types/MapFeature.ts:350
 
 Authoritative resolved physical geometry (3DBAG or procedural OSM) for downstream bounds, slicing, and entrance attachment.
 
@@ -178,7 +188,17 @@ Authoritative resolved physical geometry (3DBAG or procedural OSM) for downstrea
 
 > `optional` **primaryTag?**: `string`
 
-Defined in: types/MapFeature.ts:366
+Defined in: types/MapFeature.ts:376
+
+***
+
+### proceduralInvalidReason?
+
+> `optional` **proceduralInvalidReason?**: `string`
+
+Defined in: types/MapFeature.ts:354
+
+Deferred procedural OSM validity error when a ref:bag-bearing feature is retained until authoritative physical resolution completes.
 
 ***
 
@@ -186,7 +206,7 @@ Defined in: types/MapFeature.ts:366
 
 > `optional` **roofPlan?**: `object`
 
-Defined in: types/MapFeature.ts:345
+Defined in: types/MapFeature.ts:355
 
 #### baseSource
 
@@ -242,7 +262,7 @@ Defined in: types/MapFeature.ts:345
 
 > `optional` **sourceFeatureId?**: `string`
 
-Defined in: types/MapFeature.ts:352
+Defined in: types/MapFeature.ts:362
 
 ***
 
@@ -250,4 +270,4 @@ Defined in: types/MapFeature.ts:352
 
 > **type**: `"building"`
 
-Defined in: types/MapFeature.ts:353
+Defined in: types/MapFeature.ts:363

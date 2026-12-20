@@ -1,4 +1,4 @@
-/** Direct matched policy comparison (e.g. v6 vs v6-priority, v6 vs v7-auth, or v6-priority vs v7-auth). */
+/** Direct matched policy comparison (e.g. v6 vs v6-priority, v6 vs v8-auth, or v6-priority vs v8-auth). */
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -675,7 +675,7 @@ export function runPolicyComparison(
   assert.notEqual(
     leftIndex.buildingProvider.identity,
     rightIndex.buildingProvider.identity,
-    'Expected two distinct 3DBAG provider identities (e.g. v6 vs v6-priority or v6-priority vs v7-auth)',
+    'Expected two distinct 3DBAG provider identities (e.g. v6 vs v6-priority or v6-priority vs v8-auth)',
   );
 
   const plan = createRegionalMosaicPlan(leftIndex.config);

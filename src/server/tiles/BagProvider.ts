@@ -12,6 +12,7 @@ import {
 import { regularizeBuildingShell } from '../../world/BuildingShellRegularizer';
 import {
   analyzeBuildingRelationships,
+  dimensions,
   effectiveVerticalInterval,
   isPart,
 } from '../../world/BuildingVolumes';
@@ -21,7 +22,7 @@ type Point = [number, number];
 type Box2D = { minX: number; maxX: number; minZ: number; maxZ: number };
 
 const POLICY_BASE = '3dbag-v6';
-const POLICY_AUTHORITATIVE = '3dbag-v7-auth';
+const POLICY_AUTHORITATIVE = '3dbag-v8-auth';
 const OPEN_BUILDING_TYPES = new Set(['roof', 'carport', 'canopy', 'grandstand', 'shelter']);
 
 // Conservative shared-wall / RD-to-WGS84 rounding sliver thresholds.
@@ -63,15 +64,13 @@ const PRIORITY_MIN_AREA_RATIO = 0.50;
 const PRIORITY_MAX_CENTROID_BASE_M = 2.0;
 const PRIORITY_MAX_CENTROID_SCALE_FRACTION = 0.15;
 
-// Authoritative 3DBAG physical geometry correspondence guards (ADR-0023 / TKT-056):
-// Footprint disagreement, centroid displacement, courtyard hole differences, and extensions beyond
-// the former ±2 m envelope are NOT rejection grounds. Only genuine wrong-ID / scale-collapse
-// mismatches (disjoint footprints, grazing <20% overlap, or extreme >6.6x scale mismatch) reject.
-const AUTH_MIN_OVERLAP_RATIO_MIN = 0.20;
-const AUTH_MIN_AREA_RATIO = 0.15;
+// Authoritative 3DBAG physical geometry mode (ADR-0023 / TKT-056):
+// Once a logical building is unambiguously linked to a valid, mesh-intact 3DBAG model,
+// OSM footprint similarity, centroid offset, bounding box, height, and part arrangement
+// never veto the 3DBAG model. OSM-vs-3DBAG metrics are still computed for diagnostics.
 const AUTH_MAX_ENVELOPE_PAD_CAP_M = 64;
 
-// Whole-group substitution and quality-fallback height safety thresholds.
+// Whole-group substitution and quality-fallback height safety thresholds (legacy conservative/priority).
 const GROUP_MEMBER_MIN_CONTAINMENT = 0.95;
 const GROUP_MAPPED_HEIGHT_MIN_RATIO = 0.65;
 const QUALITY_FALLBACK_MIN_HEIGHT_RATIO = 0.65;
@@ -90,9 +89,10 @@ export interface BagProviderOptions {
    *   unambiguous valid 3DBAG geometry under defensible minimum spatial correspondence while
    *   preserving quality, 2 m envelope, group, infrastructure, and neighbour protections.
    * - `'authoritative'`: TKT-056 / ADR-0023 authoritative physical building resolution
-   *   (`3dbag-v7-auth`), selecting 3DBAG physical geometry ahead of procedural OSM assembly with
-   *   physical-extent shard discovery, group/part/tower absorption, and emitted-representation
-   *   conflict resolution (requires `plan-v3` screened index).
+   *   (`3dbag-v8-auth`), resolving logical `ref:bag` identity across ways, `type=building`
+   *   relations, multipolygons, and outer ways ahead of procedural OSM validation, reserving valid
+   *   3DBAG models unconditionally over OSM geometry, and trimming overlapping procedural fallbacks
+   *   (requires `plan-v4` screened index).
    */
   selectionPolicy?: BagSelectionPolicy;
   /** Opt-in conservative geometric regularization for isolated before/after evaluation. Default: false. */
@@ -101,6 +101,7 @@ export interface BagProviderOptions {
 
 export interface BagNeighbourConflictInfo {
   otherId: string;
+  otherRef?: string;
   overlapM2: number;
   origOverlapM2: number;
   deltaM2: number;
@@ -126,7 +127,7 @@ export interface BagAuditEntry {
   component: string;
   ref: string;
   area: number;
-  /** Resolved physical footprint area in m² (3DBAG outline area when imported, OSM area when fallback). */
+  /** Resolved physical footprint area in m² (3DBAG outline area when imported, remaining OSM area when fallback/trimmed). */
   physicalArea?: number;
   e: number;
   n: number;
@@ -142,6 +143,12 @@ export interface BagAuditEntry {
   regularized?: boolean;
   metrics?: BagAuditMetrics;
   conflict?: BagNeighbourConflictInfo;
+  /** Explicit conflicting OSM/claim IDs for ambiguous or duplicate ref:bag claims. */
+  conflictingClaimIds?: string[];
+  /** Area in m² trimmed from a procedural OSM fallback where it overlapped reserved 3DBAG solids. */
+  trimmedAreaM2?: number;
+  /** Reserved 3DBAG building IDs that trimmed this procedural OSM fallback. */
+  trimmedByIds?: string[];
 }
 
 type Row = {
@@ -482,18 +489,35 @@ export function selectShell(
   const groundNAP = row.quality.b3_h_maaiveld;
   if (
     !row.mesh ||
+    !Array.isArray(row.outline) ||
+    row.outline.length === 0 ||
     !['2.2', '1.3', '1.2'].includes(row.lod) ||
     !Number.isFinite(groundNAP) ||
     !(row.height > 0 && row.height < 1000)
   )
     throw new ShellSelectionError('invalid-shell');
   const outline: Polygon = row.outline.map((r) => r.map(([x, z]) => [x - E, z + N]));
-  const a = measure(footprint),
-    b = measure(outline),
-    intersection = common(footprint, outline);
+  const b = measure(outline);
+  if (!Number.isFinite(b.area) || b.area <= 0.05) {
+    throw new ShellSelectionError('invalid-shell');
+  }
+
+  let a = { area: 0, x: b.x, z: b.z };
+  let intersection = 0;
+  try {
+    a = measure(footprint);
+    if (Number.isFinite(a.area) && a.area > 0) {
+      intersection = common(footprint, outline);
+    }
+  } catch {
+    if (selectionPolicy !== 'authoritative') {
+      throw new ShellSelectionError('invalid-shell');
+    }
+  }
   const union = a.area + b.area - intersection;
   const iou = union > 0 ? intersection / union : 0;
-  const centroidOffsetM = Math.hypot(a.x - b.x, a.z - b.z);
+  const centroidOffsetM =
+    Number.isFinite(a.x) && Number.isFinite(a.z) ? Math.hypot(a.x - b.x, a.z - b.z) : 0;
   const minArea = Math.min(a.area, b.area);
   const maxArea = Math.max(a.area, b.area);
   const areaRatio = maxArea > 0 ? minArea / maxArea : 0;
@@ -508,10 +532,17 @@ export function selectShell(
   let hausdorffM: number | undefined;
 
   if (!(iou >= 0.9 && centroidOffsetM <= 1)) {
-    hausdorffM = symmetricBoundaryHausdorff(footprint, outline);
+    try {
+      if (footprint.length > 0 && footprint[0].length >= 3) {
+        hausdorffM = symmetricBoundaryHausdorff(footprint, outline);
+      }
+    } catch {
+      hausdorffM = undefined;
+    }
     const holesMatch = footprint.length === outline.length;
     if (
       holesMatch &&
+      hausdorffM !== undefined &&
       iou >= CONGRUENCE_MIN_IOU &&
       centroidOffsetM <= CONGRUENCE_MAX_CENTROID_M &&
       hausdorffM <= CONGRUENCE_MAX_HAUSDORFF_M &&
@@ -519,25 +550,8 @@ export function selectShell(
     ) {
       boundaryCongruence = true;
     } else if (selectionPolicy === 'authoritative') {
-      const authMetrics: BagAuditMetrics = {
-        iou,
-        centroidOffsetM,
-        hausdorffM,
-        areaRatio,
-        overlapRatioMin,
-        bagAreaM2,
-        newlyOccupiedAreaM2,
-        unoccupiedOsmAreaM2,
-      };
-      if (!(intersection > 0.05)) {
-        throw new ShellSelectionError('disagreement', authMetrics, 'disjoint-ref-bag');
-      }
-      if (!(overlapRatioMin >= AUTH_MIN_OVERLAP_RATIO_MIN)) {
-        throw new ShellSelectionError('disagreement', authMetrics, 'implausible-overlap');
-      }
-      if (!(areaRatio >= AUTH_MIN_AREA_RATIO)) {
-        throw new ShellSelectionError('disagreement', authMetrics, 'implausible-scale');
-      }
+      // Authoritative policy: OSM footprint similarity, centroid offset, area ratio, and
+      // disjointness are recorded for diagnostics only and never veto a valid linked 3DBAG model.
       authoritativeAccepted = true;
     } else if (selectionPolicy === 'priority') {
       const maxCentroidM = Math.max(
@@ -572,6 +586,7 @@ export function selectShell(
         : iou >= 0.9 && centroidOffsetM > 1
           ? 'centroid-only'
           : iou >= CONGRUENCE_MIN_IOU &&
+              hausdorffM !== undefined &&
               hausdorffM <= MODERATE_SHIFT_MAX_HAUSDORFF_M &&
               centroidOffsetM <= MODERATE_SHIFT_MAX_CENTROID_M
             ? 'moderate-edge-shift'
@@ -604,15 +619,22 @@ export function selectShell(
     newlyOccupiedAreaM2,
     unoccupiedOsmAreaM2,
   };
+  const checkOsmEnvelope = selectionPolicy !== 'authoritative';
   const envelopePad =
     maxEnvelopePadM ??
     (selectionPolicy === 'authoritative' ? AUTH_MAX_ENVELOPE_PAD_CAP_M : 2);
-  const xs = footprint[0].map((p) => p[0]),
-    zs = footprint[0].map((p) => p[1]);
-  const x0 = Math.min(...xs) - envelopePad,
-    x1 = Math.max(...xs) + envelopePad,
-    z0 = Math.min(...zs) - envelopePad,
+  let x0 = -Infinity,
+    x1 = Infinity,
+    z0 = -Infinity,
+    z1 = Infinity;
+  if (checkOsmEnvelope) {
+    const xs = footprint[0].map((p) => p[0]),
+      zs = footprint[0].map((p) => p[1]);
+    x0 = Math.min(...xs) - envelopePad;
+    x1 = Math.max(...xs) + envelopePad;
+    z0 = Math.min(...zs) - envelopePad;
     z1 = Math.max(...zs) + envelopePad;
+  }
   let sMinX = Infinity,
     sMaxX = -Infinity,
     sMinZ = Infinity,
@@ -624,8 +646,15 @@ export function selectShell(
       const x = p[i],
         y = p[i + 1],
         z = p[i + 2];
-      if (!(x >= x0 && x <= x1 && z >= z0 && z <= z1 && y >= -0.05 && y <= row.height))
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+        throw new ShellSelectionError('invalid-faces');
+      }
+      if (!(y >= -0.05 && y <= row.height + 1e-4)) {
         throw new ShellSelectionError('outside-envelope', metricsPayload);
+      }
+      if (checkOsmEnvelope && !(x >= x0 && x <= x1 && z >= z0 && z <= z1)) {
+        throw new ShellSelectionError('outside-envelope', metricsPayload);
+      }
       if (x < sMinX) sMinX = x;
       if (x > sMaxX) sMaxX = x;
       if (z < sMinZ) sMinZ = z;
@@ -893,8 +922,8 @@ export class BagProvider {
       const screenPolicy = info.screen?.policy;
       const validScreenPolicy =
         this.selectionPolicy === 'authoritative'
-          ? screenPolicy === 'plan-v3'
-          : screenPolicy === 'plan-v2' || screenPolicy === 'plan-v3';
+          ? screenPolicy === 'plan-v4'
+          : screenPolicy === 'plan-v2' || screenPolicy === 'plan-v3' || screenPolicy === 'plan-v4';
       if (
         info.format !== 1 ||
         info.osm !== osmSha ||
@@ -907,8 +936,8 @@ export class BagProvider {
       ) {
         throw Error(
           this.selectionPolicy === 'authoritative'
-            ? 'Expected plan-v3 screened 3DBAG index, matching snapshot and context >=128m'
-            : 'Expected plan-v2 or plan-v3 screened 3DBAG index, matching snapshot and context >=128m',
+            ? 'Expected plan-v4 screened 3DBAG index, matching snapshot and context >=128m'
+            : 'Expected plan-v2, plan-v3, or plan-v4 screened 3DBAG index, matching snapshot and context >=128m',
         );
       }
       const cols = new Set(
@@ -1889,64 +1918,331 @@ export class BagProvider {
       return { detail: 'absent-in-3dbag' };
     };
 
-    // 1. Non-destructive OSM logical relationship analysis (no procedural subtraction yet).
+    // 1. Resolve logical building owners and ref:bag identity evidence BEFORE procedural
+    // validation or assembly.
     const rel = analyzeBuildingRelationships(all);
-    const hostComponents = new Map<string, number>();
-    const hostsByOutlineRel = new Map<string, Set<string>>();
-    const hostRefByLogicalId = new Map<string, string>();
+
+    type ResolvedBagIdentity = {
+      status: 'valid' | 'none' | 'invalid' | 'conflict';
+      ref: string;
+      normalized: boolean;
+      detail?: string;
+      claimSourceIds: string[];
+      distinctRefs: string[];
+    };
+
+    const resolveFeatureClaims = (features: B[]): ResolvedBagIdentity => {
+      const rawClaims: Array<{ sourceId: string; raw: string }> = [];
+      const seen = new Set<string>();
+      for (const f of features) {
+        const fid = f.sourceFeatureId ?? f.id;
+        if (f.bagRefClaims && f.bagRefClaims.length > 0) {
+          for (const c of f.bagRefClaims) {
+            const trimmed = c.raw.trim();
+            if (!trimmed) continue;
+            const k = `${c.sourceId}|${trimmed}`;
+            if (!seen.has(k)) {
+              seen.add(k);
+              rawClaims.push({ sourceId: c.sourceId, raw: trimmed });
+            }
+          }
+        }
+        const tagRef = (f.osmTags ?? {})['ref:bag'];
+        if (tagRef !== undefined && tagRef !== null) {
+          const trimmed = String(tagRef).trim();
+          if (trimmed) {
+            const k = `${fid}|${trimmed}`;
+            if (!seen.has(k)) {
+              seen.add(k);
+              rawClaims.push({ sourceId: fid, raw: trimmed });
+            }
+          }
+        }
+      }
+
+      if (rawClaims.length === 0) {
+        return {
+          status: 'none',
+          ref: '',
+          normalized: false,
+          detail: 'missing-ref-bag',
+          claimSourceIds: [],
+          distinctRefs: [],
+        };
+      }
+
+      const claimSourceIds = [...new Set(rawClaims.map((c) => c.sourceId))].sort();
+      const distinctRefs = new Set<string>();
+      let anyNormalized = false;
+      let multiRefInvalid = false;
+      let malformedInvalid = false;
+
+      for (const c of rawClaims) {
+        const norm = normalizeBagRef(c.raw);
+        if (!norm.valid) {
+          if (norm.invalidDetail === 'multi-ref-bag') multiRefInvalid = true;
+          else malformedInvalid = true;
+        } else {
+          distinctRefs.add(norm.ref);
+          if (norm.normalized) anyNormalized = true;
+        }
+      }
+
+      if (multiRefInvalid) {
+        return {
+          status: 'invalid',
+          ref: '',
+          normalized: false,
+          detail: 'multi-ref-bag',
+          claimSourceIds,
+          distinctRefs: [...distinctRefs].sort(),
+        };
+      }
+      if (malformedInvalid) {
+        return {
+          status: 'invalid',
+          ref: '',
+          normalized: false,
+          detail: 'malformed-ref-bag',
+          claimSourceIds,
+          distinctRefs: [...distinctRefs].sort(),
+        };
+      }
+      const sortedRefs = [...distinctRefs].sort();
+      if (sortedRefs.length > 1) {
+        return {
+          status: 'conflict',
+          ref: '',
+          normalized: false,
+          detail: 'conflicting-owner-ref-bag',
+          claimSourceIds,
+          distinctRefs: sortedRefs,
+        };
+      }
+      return {
+        status: 'valid',
+        ref: sortedRefs[0],
+        normalized: anyNormalized,
+        claimSourceIds,
+        distinctRefs: sortedRefs,
+      };
+    };
+
+    // Group non-part hosts into logical owners using Union-Find:
+    //  - Components sharing `sourceFeatureId` (MultiPolygon disconnected polygons) ALWAYS collapse
+    //    into one logical owner.
+    //  - Multiple outline members of the same `type=building` relation collapse into one logical
+    //    owner unless distinct outline ways carry their own distinct feature-level `ref:bag` IDs
+    //    and the relation itself does not supply a shared `ref:bag`.
+    const hostIndex = new Map<B, number>();
+    rel.hosts.forEach((h, i) => hostIndex.set(h, i));
+    const ufParent = rel.hosts.map((_, i) => i);
+    const ufFind = (i: number): number => {
+      while (ufParent[i] !== i) {
+        ufParent[i] = ufParent[ufParent[i]];
+        i = ufParent[i];
+      }
+      return i;
+    };
+    const ufUnion = (a: number, b: number) => {
+      const ra = ufFind(a);
+      const rb = ufFind(b);
+      if (ra !== rb) ufParent[rb] = ra;
+    };
+
+    const hostsBySourceId = new Map<string, number[]>();
+    const hostsByOutlineRelIdx = new Map<string, number[]>();
+    for (let i = 0; i < rel.hosts.length; i++) {
+      const h = rel.hosts[i];
+      const sid = h.sourceFeatureId ?? h.id;
+      let bySid = hostsBySourceId.get(sid);
+      if (!bySid) {
+        bySid = [];
+        hostsBySourceId.set(sid, bySid);
+      }
+      bySid.push(i);
+
+      const outlineRels = String((h.osmTags ?? {})._outlineRelations ?? '')
+        .split(',')
+        .filter(Boolean);
+      for (const relId of outlineRels) {
+        let byRel = hostsByOutlineRelIdx.get(relId);
+        if (!byRel) {
+          byRel = [];
+          hostsByOutlineRelIdx.set(relId, byRel);
+        }
+        byRel.push(i);
+      }
+    }
+
+    for (const idxs of hostsBySourceId.values()) {
+      for (let k = 1; k < idxs.length; k++) ufUnion(idxs[0], idxs[k]);
+    }
+
+    for (const [relId, idxs] of hostsByOutlineRelIdx.entries()) {
+      if (idxs.length < 2) continue;
+      // Check whether this relation supplies a shared ref:bag or outlines lack distinct feature-level refs
+      const hasRelationRef = idxs.some((i) =>
+        (rel.hosts[i].bagRefClaims ?? []).some(
+          (c) => c.role === 'building_relation' && c.sourceId === relId,
+        ),
+      );
+      const distinctFeatureRefs = new Set<string>();
+      for (const i of idxs) {
+        const direct = normalizeBagRef((rel.hosts[i].osmTags ?? {})['ref:bag']);
+        if (direct.valid) distinctFeatureRefs.add(direct.ref);
+      }
+      if (hasRelationRef || distinctFeatureRefs.size <= 1) {
+        for (let k = 1; k < idxs.length; k++) ufUnion(idxs[0], idxs[k]);
+      }
+    }
+
+    interface LogicalOwner {
+      key: string;
+      rep: B;
+      components: B[];
+      outlineRelIds: Set<string>;
+      identity: ResolvedBagIdentity;
+    }
+
+    const groupsByRoot = new Map<number, B[]>();
+    for (let i = 0; i < rel.hosts.length; i++) {
+      const r = ufFind(i);
+      let arr = groupsByRoot.get(r);
+      if (!arr) {
+        arr = [];
+        groupsByRoot.set(r, arr);
+      }
+      arr.push(rel.hosts[i]);
+    }
+
+    const compareBuildingDeterministic = (a: B, b: B): number => {
+      const sa = a.sourceFeatureId ?? a.id;
+      const sb = b.sourceFeatureId ?? b.id;
+      if (sa !== sb) return sa.localeCompare(sb);
+      if (a.id !== b.id) return a.id.localeCompare(b.id);
+      const ba = computeRingBBox(a.footprint);
+      const bb = computeRingBBox(b.footprint);
+      if (ba && bb) {
+        if (ba.minX !== bb.minX) return ba.minX - bb.minX;
+        if (ba.minZ !== bb.minZ) return ba.minZ - bb.minZ;
+      }
+      return 0;
+    };
+
+    const owners: LogicalOwner[] = [];
+    const ownerByHost = new Map<B, LogicalOwner>();
+    const ownersByOutlineRel = new Map<string, Set<LogicalOwner>>();
     const logicalRefClaimants = new Map<string, Set<string>>();
 
-    for (const h of rel.hosts) {
-      const tags = h.osmTags ?? {};
-      const id = h.sourceFeatureId ?? h.id;
-      hostComponents.set(id, (hostComponents.get(id) ?? 0) + 1);
-      const norm = normalizeBagRef(tags['ref:bag']);
-      if (norm.valid) {
-        if (!hostRefByLogicalId.has(id)) hostRefByLogicalId.set(id, norm.ref);
-        let set = logicalRefClaimants.get(norm.ref);
+    for (const comps of groupsByRoot.values()) {
+      const sortedComps = [...comps].sort(compareBuildingDeterministic);
+      const rep = sortedComps[0];
+      const key = rep.sourceFeatureId ?? rep.id;
+      const outlineRelIds = new Set<string>();
+      for (const c of sortedComps) {
+        for (const rid of String((c.osmTags ?? {})._outlineRelations ?? '')
+          .split(',')
+          .filter(Boolean)) {
+          outlineRelIds.add(rid);
+        }
+      }
+      const identity = resolveFeatureClaims(sortedComps);
+      const owner: LogicalOwner = {
+        key,
+        rep,
+        components: sortedComps,
+        outlineRelIds,
+        identity,
+      };
+      owners.push(owner);
+      for (const c of sortedComps) ownerByHost.set(c, owner);
+      for (const rid of outlineRelIds) {
+        let set = ownersByOutlineRel.get(rid);
         if (!set) {
           set = new Set();
-          logicalRefClaimants.set(norm.ref, set);
+          ownersByOutlineRel.set(rid, set);
         }
-        set.add(id);
+        set.add(owner);
       }
-      if (tags._outlineRelations) {
-        for (const relId of String(tags._outlineRelations).split(',').filter(Boolean)) {
-          let set = hostsByOutlineRel.get(relId);
-          if (!set) {
-            set = new Set();
-            hostsByOutlineRel.set(relId, set);
-          }
-          set.add(id);
+      if (identity.status === 'valid') {
+        let set = logicalRefClaimants.get(identity.ref);
+        if (!set) {
+          set = new Set();
+          logicalRefClaimants.set(identity.ref, set);
         }
+        set.add(owner.key);
       }
     }
 
-    // Identify parts carrying their own independent valid ref:bag (distinct from parent host ref:bag).
+    // Associate building:parts with logical owners (including parts referencing a multi-outline
+    // type=building relation collapsed into one logical owner).
+    const partsByOwner = new Map<LogicalOwner, B[]>();
+    const ownerByPart = new Map<B, LogicalOwner>();
+    const unownedParts: B[] = [];
     const independentBagParts = new Set<B>();
     const independentChildParts = new Set<B>();
+    const partIdentityByFeature = new Map<B, ResolvedBagIdentity>();
+
     for (const p of rel.parts) {
-      const pTags = p.osmTags ?? {};
-      const pNorm = normalizeBagRef(pTags['ref:bag']);
-      if (!pNorm.valid) continue;
+      const pIdentity = resolveFeatureClaims([p]);
+      partIdentityByFeature.set(p, pIdentity);
+
+      let parentOwner: LogicalOwner | undefined;
       const assoc = rel.partAssociation.get(p);
-      const parentRef = assoc?.parentId ? hostRefByLogicalId.get(assoc.parentId) : undefined;
-      if (assoc?.parentId && parentRef === pNorm.ref) {
-        // Same BAG ID as parent host: belongs to parent host, does NOT self-collide.
-        continue;
+      if (assoc && assoc.hosts.length > 0) {
+        const distinctOwners = new Set(
+          assoc.hosts.map((h) => ownerByHost.get(h)).filter((o): o is LogicalOwner => Boolean(o)),
+        );
+        if (distinctOwners.size === 1) {
+          parentOwner = [...distinctOwners][0];
+        }
       }
-      independentBagParts.add(p);
-      if (assoc?.parentId) independentChildParts.add(p);
-      const pid = p.sourceFeatureId ?? p.id;
-      let set = logicalRefClaimants.get(pNorm.ref);
-      if (!set) {
-        set = new Set();
-        logicalRefClaimants.set(pNorm.ref, set);
+      if (!parentOwner && p.osmTags?._partRelations) {
+        const relIds = String(p.osmTags._partRelations).split(',').filter(Boolean);
+        const matchingOwners = new Set<LogicalOwner>();
+        for (const rid of relIds) {
+          const set = ownersByOutlineRel.get(rid);
+          if (set) for (const o of set) matchingOwners.add(o);
+        }
+        if (matchingOwners.size === 1) {
+          parentOwner = [...matchingOwners][0];
+        }
       }
-      set.add(pid);
+
+      if (parentOwner) {
+        ownerByPart.set(p, parentOwner);
+        let list = partsByOwner.get(parentOwner);
+        if (!list) {
+          list = [];
+          partsByOwner.set(parentOwner, list);
+        }
+        list.push(p);
+      } else {
+        unownedParts.push(p);
+      }
+
+      if (pIdentity.status === 'valid') {
+        if (parentOwner && parentOwner.identity.status === 'valid' && parentOwner.identity.ref === pIdentity.ref) {
+          // Part repeats its parent logical owner's ref:bag: collapse into parent owner.
+          continue;
+        }
+        independentBagParts.add(p);
+        if (parentOwner) independentChildParts.add(p);
+        const pid = p.sourceFeatureId ?? p.id;
+        let set = logicalRefClaimants.get(pIdentity.ref);
+        if (!set) {
+          set = new Set();
+          logicalRefClaimants.set(pIdentity.ref, set);
+        }
+        set.add(pid);
+      } else if (pIdentity.status === 'conflict') {
+        independentBagParts.add(p);
+        if (parentOwner) independentChildParts.add(p);
+      }
     }
 
-    // 2. Physical-extent candidate discovery (WP4 — decoupled from ±2 m envelope).
+    // 2. Physical-extent candidate discovery (decoupled from ±2 m envelope).
     const bagExtentCache = new Map<string, Box2D | null>();
     const lookupBagBox = (ref: string): Box2D | null => {
       if (bagExtentCache.has(ref)) return bagExtentCache.get(ref)!;
@@ -2011,8 +2307,15 @@ export class BagProvider {
       const osmBox = computeRingBBox(b.footprint);
       if (!osmBox) continue;
       osmBoxByRaw.set(b, osmBox);
-      const norm = normalizeBagRef((b.osmTags ?? {})['ref:bag']);
-      const bagBox = norm.valid ? lookupBagBox(norm.ref) : null;
+      const owner = ownerByHost.get(b);
+      const resolvedRef = owner
+        ? owner.identity.status === 'valid'
+          ? owner.identity.ref
+          : ''
+        : partIdentityByFeature.get(b)?.status === 'valid'
+          ? partIdentityByFeature.get(b)!.ref
+          : '';
+      const bagBox = resolvedRef ? lookupBagBox(resolvedRef) : null;
       bagBoxByRaw.set(b, bagBox);
       const physBox = bagBox ? unionBox(osmBox, bagBox) : osmBox;
       physBoxByRaw.set(b, physBox);
@@ -2026,21 +2329,33 @@ export class BagProvider {
       }
     }
 
-    // Study roots: exact same logical root set as v6 (hosts + orphan/ambiguous parts), discovered
-    // by EITHER OSM footprint OR resolved 3DBAG physical extent overlapping studyLocalBounds.
+    // Study roots: one canonical representative per logical owner + unowned parts, discovered
+    // when ANY component's OSM footprint OR resolved 3DBAG physical extent overlaps studyLocalBounds.
     const studySeeds: B[] = [];
     const studySeedSet = new Set<B>();
-    const rootCandidates = [...rel.hosts, ...rel.orphanParts, ...rel.ambiguousParts];
-    for (const b of rootCandidates) {
-      const osmBox = osmBoxByRaw.get(b);
-      if (!osmBox) continue;
-      const bagBox = bagBoxByRaw.get(b);
+    for (const owner of owners) {
+      const overlapsStudy = owner.components.some((c) => {
+        const osmBox = osmBoxByRaw.get(c);
+        const bagBox = bagBoxByRaw.get(c);
+        return Boolean(
+          (osmBox && boxesOverlap2D(osmBox, grid.studyLocalBounds, 2)) ||
+            (bagBox && boxesOverlap2D(bagBox, grid.studyLocalBounds, 0)),
+        );
+      });
+      if (overlapsStudy) {
+        studySeeds.push(owner.rep);
+        studySeedSet.add(owner.rep);
+      }
+    }
+    for (const p of unownedParts) {
+      const osmBox = osmBoxByRaw.get(p);
+      const bagBox = bagBoxByRaw.get(p);
       if (
-        boxesOverlap2D(osmBox, grid.studyLocalBounds, 2) ||
-        (bagBox !== null && bagBox !== undefined && boxesOverlap2D(bagBox, grid.studyLocalBounds, 0))
+        (osmBox && boxesOverlap2D(osmBox, grid.studyLocalBounds, 2)) ||
+        (bagBox && boxesOverlap2D(bagBox, grid.studyLocalBounds, 0))
       ) {
-        studySeeds.push(b);
-        studySeedSet.add(b);
+        studySeeds.push(p);
+        studySeedSet.add(p);
       }
     }
     const studyIndependentChildParts: B[] = [];
@@ -2072,15 +2387,21 @@ export class BagProvider {
     while (bfsQueue.length > 0) {
       const cur = bfsQueue.pop()!;
       const curBoxes: Box2D[] = [];
-      const pb = physBoxByRaw.get(cur);
-      if (pb) curBoxes.push(pb);
-      const members = rel.membersByHost.get(cur);
-      if (members) {
-        for (const mem of members) {
+      const curOwner = ownerByHost.get(cur);
+      if (curOwner) {
+        for (const comp of curOwner.components) {
+          const pb = physBoxByRaw.get(comp);
+          if (pb) curBoxes.push(pb);
+        }
+        for (const mem of partsByOwner.get(curOwner) ?? []) {
           const mpb = physBoxByRaw.get(mem);
           if (mpb) curBoxes.push(mpb);
         }
+      } else {
+        const pb = physBoxByRaw.get(cur);
+        if (pb) curBoxes.push(pb);
       }
+
       for (const curBox of curBoxes) {
         for (const k of cellKeysForBox(curBox, 2)) {
           const list = rawPhysBins.get(k);
@@ -2093,14 +2414,15 @@ export class BagProvider {
               if (independentBagParts.has(nb)) {
                 targets.push(nb);
               }
-              const assoc = rel.partAssociation.get(nb);
-              if (assoc && assoc.hosts.length > 0) {
-                for (const h of assoc.hosts) targets.push(h);
+              const pOwner = ownerByPart.get(nb);
+              if (pOwner) {
+                targets.push(pOwner.rep);
               } else if (!independentBagParts.has(nb)) {
                 targets.push(nb);
               }
             } else {
-              targets.push(nb);
+              const nOwner = ownerByHost.get(nb);
+              targets.push(nOwner ? nOwner.rep : nb);
             }
             for (const t of targets) {
               if (evaluatedRoots.has(t)) continue;
@@ -2114,75 +2436,101 @@ export class BagProvider {
       }
     }
 
-    // 3. Phase 1: Authoritative self-eligibility (NO procedural assembly prerequisite).
+    // 3. Phase 1: Authoritative self-eligibility (NO procedural OSM geometry vetoes).
     interface AuthCandidateState extends CandidateState {
       isIndependentPart: boolean;
+      ownerComponents: B[];
       absorbedParts: B[];
       preservedDisjointParts: B[];
+      constituentSourceIds: string[];
       replacedPartOsmNodeIds: string[];
     }
 
-    const candidates = new Map<B, AuthCandidateState>();
-    const nonCandidates = new Map<B, NonCandidateState>();
-    const candidateBins = new Map<string, AuthCandidateState[]>();
-    const authEnvelopePadM = Math.min(Math.max(this.context - 32, 8), AUTH_MAX_ENVELOPE_PAD_CAP_M);
+    interface AuthNonCandidateState extends NonCandidateState {
+      conflictingClaimIds?: string[];
+    }
 
-    for (const b of evaluatedRoots) {
+    const candidates = new Map<B, AuthCandidateState>();
+    const nonCandidates = new Map<B, AuthNonCandidateState>();
+    const candidateBins = new Map<string, AuthCandidateState[]>();
+
+    const sortedEvaluatedRoots = [...evaluatedRoots].sort(compareBuildingDeterministic);
+    for (const b of sortedEvaluatedRoots) {
       const tags = b.osmTags ?? {};
-      const normRef = normalizeBagRef(tags['ref:bag']);
-      const ref = normRef.ref;
-      const id = b.sourceFeatureId ?? b.id;
-      const m = measure(b.footprint);
-      const hostBox = osmBoxByRaw.get(b)!;
       const partFlag = isPart(tags);
+      const owner = !partFlag ? ownerByHost.get(b) : undefined;
+      const ownerComponents = owner ? owner.components : [b];
+      const identity = owner
+        ? owner.identity
+        : (partIdentityByFeature.get(b) ?? resolveFeatureClaims([b]));
+      const ref = identity.status === 'valid' ? identity.ref : '';
+      const id = owner ? owner.key : (b.sourceFeatureId ?? b.id);
+
+      // Compute combined OSM area & centroid across all owner components defensively
+      let totalOsmArea = 0;
+      let weightedX = 0;
+      let weightedZ = 0;
+      for (const comp of ownerComponents) {
+        const cm = measure(comp.footprint);
+        if (Number.isFinite(cm.area) && cm.area > 0) {
+          totalOsmArea += cm.area;
+          weightedX += cm.x * cm.area;
+          weightedZ += cm.z * cm.area;
+        }
+      }
+      const hostBox = osmBoxByRaw.get(b) ?? { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
+      const m = {
+        area: totalOsmArea,
+        x: totalOsmArea > 0 ? weightedX / totalOsmArea : (hostBox.minX + hostBox.maxX) / 2,
+        z: totalOsmArea > 0 ? weightedZ / totalOsmArea : (hostBox.minZ + hostBox.maxZ) / 2,
+      };
       const isIndepPart = partFlag && independentBagParts.has(b);
 
       let reason = '';
       let detail: string | undefined;
       let attempts: Record<string, string> = {};
       let metrics: BagAuditMetrics | undefined;
+      let conflictingClaimIds: string[] | undefined;
       const initialWaivers: string[] = [];
 
-      const rawMembers = partFlag
-        ? []
-        : (rel.membersByHost.get(b) ?? []).filter((p) => !independentBagParts.has(p));
+      const rawMembers = owner
+        ? (partsByOwner.get(owner) ?? []).filter((p) => !independentBagParts.has(p))
+        : [];
       const isGroupedHost = !partFlag && rawMembers.length > 0;
+
+      const isHostBuildingPassage = ownerComponents.some(
+        (comp) => (comp.osmTags ?? {}).tunnel === 'building_passage',
+      );
 
       if (partFlag && !isIndepPart) {
         reason = 'group';
         const assoc = rel.partAssociation.get(b);
         detail = assoc?.association === 'ambiguous' ? 'ambiguous-part' : 'orphan-part';
-      } else if (!partFlag && hostComponents.get(id) !== 1) {
-        reason = 'group';
-        detail = 'multi-component';
-      } else if (
-        !partFlag &&
-        isGroupedHost &&
-        tags._outlineRelations &&
-        String(tags._outlineRelations)
-          .split(',')
-          .filter(Boolean)
-          .some((relId) => (hostsByOutlineRel.get(relId)?.size ?? 0) !== 1)
-      ) {
-        reason = 'group';
-        detail = 'multi-outline-relation';
-      } else if (
-        b.isRoofOnly ||
-        b.minHeight ||
-        OPEN_BUILDING_TYPES.has(b.buildingType) ||
-        tags.covered === 'yes' ||
-        tags.tunnel === 'building_passage'
-      ) {
-        reason = 'open-or-elevated';
-      } else if (!normRef.valid) {
-        reason = 'no-single-id';
-        detail = normRef.invalidDetail;
-      } else if ((logicalRefClaimants.get(ref)?.size ?? 0) !== 1 || duplicate.get(ref)) {
+      } else if (isHostBuildingPassage) {
+        reason = 'passage-preservation';
+        detail = 'building-passage';
+      } else if (identity.status === 'conflict') {
         reason = 'ambiguous';
+        detail = identity.detail ?? 'conflicting-owner-ref-bag';
+        conflictingClaimIds = identity.claimSourceIds;
+      } else if (identity.status !== 'valid') {
+        reason = 'no-single-id';
+        detail = identity.detail;
+      } else {
+        const claimants = logicalRefClaimants.get(ref);
+        if ((claimants?.size ?? 0) !== 1) {
+          reason = 'ambiguous';
+          detail = 'duplicate-logical-owner';
+          conflictingClaimIds = claimants ? [...claimants].sort() : [id];
+        } else if (duplicate.get(ref)) {
+          reason = 'ambiguous';
+          detail = 'duplicate-snapshot-owner';
+        }
       }
 
       if (!reason) {
-        if (normRef.normalized) initialWaivers.push('normalized-bag-ref');
+        if (identity.normalized) initialWaivers.push('normalized-bag-ref');
+        if (ownerComponents.length > 1) initialWaivers.push('collapsed-multi-component-owner');
         const record = q.get(ref);
         if (!record) {
           reason = 'unavailable';
@@ -2205,38 +2553,8 @@ export class BagProvider {
                 detail = classifyQualityDetail(row.quality, row.qualityDetail);
               }
             } else {
-              let selected: ReturnType<typeof selectShell>;
-              try {
-                selected = selectShell(row, b.footprint, E, N, 'authoritative', authEnvelopePadM);
-              } catch (firstErr) {
-                // If an incomplete OSM parent outline failed correspondence, check against the
-                // union of parent outline + ground-level member parts before rejecting.
-                if (
-                  firstErr instanceof ShellSelectionError &&
-                  firstErr.message === 'disagreement' &&
-                  rawMembers.length > 0
-                ) {
-                  const unionPolys = pc.union(
-                    b.footprint,
-                    ...rawMembers.map((mem) => mem.footprint),
-                  );
-                  if (unionPolys.length === 1) {
-                    selected = selectShell(
-                      row,
-                      unionPolys[0],
-                      E,
-                      N,
-                      'authoritative',
-                      authEnvelopePadM,
-                    );
-                    initialWaivers.push('group-union-correspondence');
-                  } else {
-                    throw firstErr;
-                  }
-                } else {
-                  throw firstErr;
-                }
-              }
+              // Authoritative selection: OSM footprint, height, and bbox cannot veto a valid mesh.
+              const selected = selectShell(row, b.footprint, E, N, 'authoritative');
 
               metrics = {
                 iou: selected.iou,
@@ -2254,19 +2572,9 @@ export class BagProvider {
                 const isLowerQualityFallback =
                   row.qualityFallback === 'partial-coverage-lower-lod' ||
                   row.qualityFallback === 'quality-indicator-lower-lod';
-                if (
-                  isLowerQualityFallback &&
-                  (b.roofPlan?.heightSource === 'mapped' || b.roofPlan?.heightSource === 'derived') &&
-                  (selected.shell.height < b.height * QUALITY_FALLBACK_MIN_HEIGHT_RATIO ||
-                    selected.shell.height > b.height * QUALITY_FALLBACK_MAX_HEIGHT_RATIO)
-                ) {
-                  reason = 'quality';
-                  detail = 'mapped-height-mismatch';
-                } else {
-                  initialWaivers.push(
-                    isLowerQualityFallback ? 'quality-lower-lod' : row.qualityFallback,
-                  );
-                }
+                initialWaivers.push(
+                  isLowerQualityFallback ? 'quality-lower-lod' : row.qualityFallback,
+                );
               }
 
               const absorbedParts: B[] = [];
@@ -2274,12 +2582,12 @@ export class BagProvider {
 
               if (!reason && isGroupedHost) {
                 // Partition building:parts physically against the authoritative 3DBAG solid:
-                //  - Explicit ground-level passages (`tunnel=building_passage`) overlapping the
-                //    3DBAG solid preserve traversable access by falling back to procedural OSM.
-                //  - Open canopies / roof-only structures strictly above or outside the 3DBAG
-                //    solid are preserved as procedural siblings.
-                //  - Ground-level parts AND elevated towers/spires/upper tiers (`min_height > 0`)
-                //    within the 3DBAG footprint are absorbed into the single authoritative solid.
+                //  - Explicit traversable passages (`tunnel=building_passage`) overlapping the
+                //    3DBAG solid preserve open passage access by falling back to procedural OSM.
+                //  - Vertically disjoint structures or external canopies strictly outside the
+                //    3DBAG solid are preserved as procedural siblings.
+                //  - All other member parts (including elevated towers/spires/upper tiers) are
+                //    absorbed into the single authoritative 3DBAG solid regardless of LoD.
                 for (const part of rawMembers) {
                   const pTags = part.osmTags ?? {};
                   const pArea = measure(part.footprint).area;
@@ -2310,23 +2618,6 @@ export class BagProvider {
                     absorbedParts.push(part);
                   }
                 }
-
-                // Guard against flattening a multi-tier/towered landmark (e.g. church + spire)
-                // into a single flat LoD 1.2 box when no LoD 2.2 or LoD 1.3 solid exists.
-                if (!reason && absorbedParts.length >= 2 && selected.shell.lod === '1.2') {
-                  let minTop = Infinity;
-                  let maxTop = -Infinity;
-                  let hasElevatedPart = false;
-                  for (const p of absorbedParts) {
-                    if (p.height < minTop) minTop = p.height;
-                    if (p.height > maxTop) maxTop = p.height;
-                    if (p.minHeight > 0) hasElevatedPart = true;
-                  }
-                  if (hasElevatedPart || maxTop - minTop >= 3.0) {
-                    reason = 'group';
-                    detail = 'lod-too-coarse';
-                  }
-                }
               }
 
               if (!reason) {
@@ -2334,21 +2625,48 @@ export class BagProvider {
                 if (!outlineBox) {
                   reason = 'invalid-shell';
                 } else {
+                  const constituentSet = new Set<string>();
+                  for (const comp of ownerComponents) {
+                    const cid = comp.sourceFeatureId ?? comp.id;
+                    if (cid && cid !== id) constituentSet.add(cid);
+                    for (const relKey of ['_outlineRelations', '_outerWays', '_levelRelations'] as const) {
+                      const rawVal = (comp.osmTags ?? {})[relKey];
+                      if (rawVal) {
+                        for (const token of String(rawVal).split(',').filter(Boolean)) {
+                          constituentSet.add(token);
+                        }
+                      }
+                    }
+                    for (const claim of comp.bagRefClaims ?? []) {
+                      if (claim.sourceId && claim.sourceId !== id) constituentSet.add(claim.sourceId);
+                    }
+                  }
+                  for (const p of absorbedParts) {
+                    const pid = p.sourceFeatureId ?? p.id;
+                    if (pid && pid !== id) constituentSet.add(pid);
+                  }
+                  const constituentSourceIds = [...constituentSet].sort();
+
                   const replacedPartIds = [
                     ...new Set(absorbedParts.map((p) => p.sourceFeatureId ?? p.id)),
-                  ];
+                  ].sort();
                   const replacedPartOsmNodeIds = [
-                    ...new Set(
-                      absorbedParts.flatMap((p) =>
+                    ...new Set([
+                      ...ownerComponents
+                        .filter((c) => c !== b)
+                        .flatMap((c) =>
+                          (c.outerRingOsmNodeIds ?? []).filter((n): n is string => Boolean(n)),
+                        ),
+                      ...absorbedParts.flatMap((p) =>
                         (p.outerRingOsmNodeIds ?? []).filter((n): n is string => Boolean(n)),
                       ),
-                    ),
+                    ]),
                   ];
                   const cand: AuthCandidateState = {
                     host: b,
                     id,
                     ref,
-                    isGroup: absorbedParts.length > 0,
+                    isGroup: absorbedParts.length > 0 || ownerComponents.length > 1,
                     isIndependentPart: isIndepPart,
                     area: m.area,
                     centroid: { x: m.x, z: m.z },
@@ -2359,9 +2677,11 @@ export class BagProvider {
                     shell: selected.shell,
                     attempts,
                     metrics,
-                    replacedVolumes: new Set<B>([b, ...absorbedParts]),
+                    replacedVolumes: new Set<B>([...ownerComponents, ...absorbedParts]),
                     replacedPartIds,
+                    constituentSourceIds,
                     replacedPartOsmNodeIds,
+                    ownerComponents,
                     absorbedParts,
                     preservedDisjointParts,
                     active: true,
@@ -2408,192 +2728,281 @@ export class BagProvider {
           detail,
           attempts,
           metrics,
+          ...(conflictingClaimIds ? { conflictingClaimIds } : {}),
         });
       }
     }
 
-    // 4. Phase 2: Run procedural OSM assembly ONLY on raw features not represented by active
-    // 3DBAG candidates (eliminates procedural assembly as a prerequisite for 3DBAG buildings).
-    const absorbedRaw = new Set<B>();
+    // 4. Phase 2: Reserve 3DBAG first & detect irreconcilable 3DBAG-vs-3DBAG physical conflicts
+    // synchronously and order-independently (surfacing both source IDs explicitly).
+    // Procedural OSM fallbacks NEVER reject, deform, or cascade-displace a reserved 3DBAG model.
+    const toRejectBagConflicts: Array<{
+      cand: AuthCandidateState;
+      detail: string;
+      info: BagNeighbourConflictInfo;
+    }> = [];
+
     for (const cand of candidates.values()) {
-      absorbedRaw.add(cand.host);
-      for (const ap of cand.absorbedParts) absorbedRaw.add(ap);
-    }
-    const fallbackRawSubset = all.filter((f) => !absorbedRaw.has(f));
-    const proceduralVolumes = new Set<B>(runProcedural(fallbackRawSubset));
-
-    const procMeta = new Map<
-      B,
-      { box: Box2D; area: number; interval: { base: number; top: number }; isPart: boolean; id: string }
-    >();
-    const procBins = new Map<string, B[]>();
-    const indexProceduralVolume = (v: B) => {
-      const box = computeRingBBox(v.footprint);
-      if (!box) return;
-      const area = measure(v.footprint).area;
-      const interval = effectiveVerticalInterval(v);
-      const partFlag = isPart(v.osmTags ?? {});
-      const vid = v.sourceFeatureId ?? v.id;
-      procMeta.set(v, { box, area, interval, isPart: partFlag, id: vid });
-      for (const k of cellKeysForBox(box, 3)) {
-        let list = procBins.get(k);
-        if (!list) {
-          list = [];
-          procBins.set(k, list);
-        }
-        list.push(v);
+      const cellKeys = cellKeysForBox(cand.outlineBox, 3);
+      const nearCandidates = new Set<AuthCandidateState>();
+      for (const k of cellKeys) {
+        const cList = candidateBins.get(k);
+        if (cList) for (const oc of cList) nearCandidates.add(oc);
       }
-    };
-    for (const v of proceduralVolumes) indexProceduralVolume(v);
+      const sortedNear = [...nearCandidates].sort((a, b) =>
+        a.id !== b.id ? a.id.localeCompare(b.id) : a.ref.localeCompare(b.ref),
+      );
 
-    // 5. Phase 3: Synchronous, order-independent convergent fixed-point conflict resolution on
-    // ACTUALLY EMITTED representations (emitted 3DBAG vs emitted 3DBAG and vs emitted procedural).
-    let activeCandidates: AuthCandidateState[] = [...candidates.values()];
-    let round = 0;
+      let failed: { detail: string; info: BagNeighbourConflictInfo } | null = null;
+      const roundWaived: string[] = [];
 
-    while (activeCandidates.length > 0) {
-      const toReject: Array<{
-        cand: AuthCandidateState;
-        detail: string;
-        info?: BagNeighbourConflictInfo;
-      }> = [];
-
-      for (const cand of activeCandidates) {
-        const cellKeys = cellKeysForBox(cand.outlineBox, 3);
-        const nearCandidates = new Set<AuthCandidateState>();
-        const nearProc = new Set<B>();
-
-        for (const k of cellKeys) {
-          const cList = candidateBins.get(k);
-          if (cList) for (const oc of cList) nearCandidates.add(oc);
-          const pList = procBins.get(k);
-          if (pList) for (const pv of pList) nearProc.add(pv);
+      for (const other of sortedNear) {
+        if (other === cand || !other.active) continue;
+        const res = evaluateNeighbourPair(
+          cand,
+          other.outline,
+          other.host.footprint,
+          other.outlineBox,
+          other.outlineArea,
+          { base: 0, top: other.shell.height },
+          other.id,
+          false,
+          true,
+          true, // allow strict shared-wall cadastral sliver waiver
+        );
+        if (res.conflict) {
+          failed = {
+            detail: res.detail ?? 'vs-bag-overlap',
+            info: {
+              ...(res.info ?? {
+                otherId: other.id,
+                overlapM2: NaN,
+                origOverlapM2: 0,
+                deltaM2: NaN,
+              }),
+              otherId: other.id,
+              otherRef: other.ref,
+            },
+          };
+          break;
         }
+        if (res.waived) roundWaived.push(res.waived);
+      }
 
-        let failed: { detail: string; info?: BagNeighbourConflictInfo } | null = null;
-        const roundWaived: string[] = [];
+      if (failed) {
+        toRejectBagConflicts.push({ cand, detail: failed.detail, info: failed.info });
+      } else {
+        cand.waivedChecks.clear();
+        for (const w of cand.initialWaivers) cand.waivedChecks.add(w);
+        for (const w of roundWaived) cand.waivedChecks.add(w);
+      }
+    }
 
-        // 5a. Check against other currently-active 3DBAG candidates (emitted-only overlap resolution).
-        for (const other of nearCandidates) {
-          if (other === cand || !other.active) continue;
-          const res = evaluateNeighbourPair(
-            cand,
-            other.outline,
-            other.host.footprint,
-            other.outlineBox,
-            other.outlineArea,
-            { base: 0, top: other.shell.height },
-            other.id,
-            false,
-            true,
-            true, // allow strict shared-wall cadastral sliver waiver
-          );
-          if (res.conflict) {
-            failed = { detail: res.detail ?? 'vs-bag-overlap', info: res.info };
+    for (const { cand, detail, info } of toRejectBagConflicts) {
+      cand.active = false;
+      cand.rejectReason = 'conflict';
+      cand.rejectDetail = detail;
+      cand.conflict = info;
+    }
+
+    // 5. Phase 3: Run procedural OSM assembly ONLY on unabsorbed raw features (all components &
+    // absorbed parts of surviving active 3DBAG solids are suppressed before fallback generation).
+    const absorbedRaw = new Set<B>();
+    const activeCandidateBins = new Map<string, AuthCandidateState[]>();
+    for (const cand of candidates.values()) {
+      if (!cand.active) continue;
+      for (const comp of cand.ownerComponents) absorbedRaw.add(comp);
+      for (const ap of cand.absorbedParts) absorbedRaw.add(ap);
+      for (const k of cellKeysForBox(cand.outlineBox, 3)) {
+        let arr = activeCandidateBins.get(k);
+        if (!arr) {
+          arr = [];
+          activeCandidateBins.set(k, arr);
+        }
+        arr.push(cand);
+      }
+    }
+
+    const fallbackRawSubset = all.filter((f) => !absorbedRaw.has(f));
+    const proceduralVolumes = runProcedural(fallbackRawSubset);
+
+    // 6. Phase 4: Trim overlapping procedural OSM fallbacks against reserved 3DBAG solids while
+    // retaining usable remainders and preserving vertically disjoint structures intact.
+    const cleanTrimmedRing = (ring: Point[], minArea: number): Point[] | null => {
+      const MERGE_EPS = 1e-4;
+      const pts: Point[] = [];
+      for (const [px, pz] of ring) {
+        if (!Number.isFinite(px) || !Number.isFinite(pz)) return null;
+        const prev = pts[pts.length - 1];
+        if (!prev || Math.hypot(px - prev[0], pz - prev[1]) > MERGE_EPS) {
+          pts.push([px, pz]);
+        }
+      }
+      while (
+        pts.length > 1 &&
+        Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) <=
+          MERGE_EPS
+      ) {
+        pts.pop();
+      }
+      // Iteratively prune degenerate collinear vertices and sub-0.1mm hairline spikes left by
+      // WGS84/RD floating-point roundtrip differences along shared edges.
+      let changed = true;
+      while (changed && pts.length >= 3) {
+        changed = false;
+        for (let i = 0; i < pts.length; i++) {
+          const prev = pts[(i - 1 + pts.length) % pts.length];
+          const cur = pts[i];
+          const next = pts[(i + 1) % pts.length];
+          const dPrev = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
+          const dNext = Math.hypot(next[0] - cur[0], next[1] - cur[1]);
+          const dSpan = Math.hypot(next[0] - prev[0], next[1] - prev[1]);
+          const maxEdge = Math.max(dPrev, dNext, dSpan);
+          if (dPrev <= MERGE_EPS || dNext <= MERGE_EPS || maxEdge <= MERGE_EPS) {
+            pts.splice(i, 1);
+            changed = true;
             break;
           }
-          if (res.waived) roundWaived.push(res.waived);
-        }
-
-        // 5b. Check against currently-active procedural OSM volumes.
-        if (!failed) {
-          const ownDisjointSet = new Set(cand.preservedDisjointParts);
-          for (const pv of nearProc) {
-            if (!proceduralVolumes.has(pv)) continue;
-            if (ownDisjointSet.has(pv)) continue;
-            const pm = procMeta.get(pv);
-            if (!pm) continue;
-            const res = evaluateNeighbourPair(
-              cand,
-              pv.footprint,
-              pv.footprint,
-              pm.box,
-              pm.area,
-              pm.interval,
-              pm.id,
-              pm.isPart,
-              false,
-              false,
-            );
-            if (res.conflict) {
-              const baseDetail = res.detail ?? (pm.isPart ? 'vs-osm-part' : 'vs-osm-overlap');
-              failed = {
-                detail: round > 0 ? `${baseDetail}-cascade` : baseDetail,
-                info: res.info,
-              };
-              break;
-            }
-            if (res.waived) roundWaived.push(res.waived);
-          }
-        }
-
-        if (failed) {
-          toReject.push({ cand, detail: failed.detail, info: failed.info });
-        } else {
-          cand.waivedChecks.clear();
-          for (const w of cand.initialWaivers) cand.waivedChecks.add(w);
-          for (const w of roundWaived) cand.waivedChecks.add(w);
-        }
-      }
-
-      if (toReject.length === 0) break;
-
-      const affectedNext = new Set<AuthCandidateState>();
-      for (const { cand, detail, info } of toReject) {
-        cand.active = false;
-        cand.rejectReason = 'neighbour';
-        cand.rejectDetail = detail;
-        cand.conflict = info;
-      }
-
-      // Materialize procedural fallback volumes on demand for newly deactivated candidates.
-      for (const { cand } of toReject) {
-        const boxesToCheck: Box2D[] = [cand.outlineBox, cand.hostBox];
-        // Remove any previously standalone preservedDisjointParts so they re-enter normal
-        // procedural assembly with their parent host without duplication.
-        for (const dp of cand.preservedDisjointParts) {
-          proceduralVolumes.delete(dp);
-        }
-        const restored = runProcedural([
-          cand.host,
-          ...cand.absorbedParts,
-          ...cand.preservedDisjointParts,
-        ]);
-        for (const rv of restored) {
-          proceduralVolumes.add(rv);
-          indexProceduralVolume(rv);
-          const rm = procMeta.get(rv);
-          if (rm) boxesToCheck.push(rm.box);
-        }
-        for (const box of boxesToCheck) {
-          for (const k of cellKeysForBox(box, 3)) {
-            const cList = candidateBins.get(k);
-            if (!cList) continue;
-            for (const other of cList) {
-              if (other.active) affectedNext.add(other);
-            }
+          const cross = Math.abs(
+            (cur[0] - prev[0]) * (next[1] - prev[1]) - (cur[1] - prev[1]) * (next[0] - prev[0]),
+          );
+          if (cross / maxEdge <= MERGE_EPS) {
+            pts.splice(i, 1);
+            changed = true;
+            break;
           }
         }
       }
+      if (pts.length < 3) return null;
+      pts.push([pts[0][0], pts[0][1]]);
+      if (measure([pts]).area < minArea) return null;
+      return pts;
+    };
 
-      activeCandidates = [...affectedNext];
-      round++;
-    }
+    const sanitizeTrimmedPoly = (poly: Polygon): Polygon | null => {
+      if (!poly.length) return null;
+      const outer = cleanTrimmedRing(poly[0], 0.05);
+      if (!outer) return null;
+      const rings: Polygon = [outer];
+      for (let i = 1; i < poly.length; i++) {
+        const hole = cleanTrimmedRing(poly[i], 0.02);
+        if (hole) rings.push(hole);
+      }
+      return measure(rings).area >= 0.05 ? rings : null;
+    };
 
-    // 6. Commit surviving authoritative 3DBAG buildings + procedural fallback buildings,
-    // populating uniform `ResolvedBuildingPhysics` on every emitted building.
+    const trimmedAuditBySourceId = new Map<
+      string,
+      { remainingArea: number; trimmedArea: number; trimmedByIds: Set<string> }
+    >();
+
     const finalResolved: B[] = [];
+
     for (const pv of proceduralVolumes) {
-      pv.physicalGeometry = createResolvedBuildingPhysics({
-        provider: 'osm',
-        footprint: pv.footprint,
-        minHeight: pv.minHeight || 0,
-        height: pv.height,
-        sourceFeatureId: pv.sourceFeatureId || pv.id,
-      });
-      finalResolved.push(pv);
+      const pvBox = computeRingBBox(pv.footprint);
+      if (!pvBox) continue;
+      const pvInterval = effectiveVerticalInterval(pv);
+      const pvArea = measure(pv.footprint).area;
+      if (!Number.isFinite(pvArea) || pvArea < 0.05) continue;
+
+      const nearActive = new Set<AuthCandidateState>();
+      for (const k of cellKeysForBox(pvBox, 3)) {
+        const cList = activeCandidateBins.get(k);
+        if (cList) for (const oc of cList) nearActive.add(oc);
+      }
+
+      const intruding: AuthCandidateState[] = [];
+      for (const cand of nearActive) {
+        if (!boxesOverlap2D(pvBox, cand.outlineBox, 0)) continue;
+        if (!verticalIntervalsOverlap(pvInterval, { base: 0, top: cand.shell.height })) continue;
+        if (common(pv.footprint, cand.outline) > 1e-3) {
+          intruding.push(cand);
+        }
+      }
+
+      if (intruding.length === 0) {
+        pv.physicalGeometry = createResolvedBuildingPhysics({
+          provider: 'osm',
+          footprint: pv.footprint,
+          minHeight: pv.minHeight || 0,
+          height: pv.height,
+          sourceFeatureId: pv.sourceFeatureId || pv.id,
+        });
+        finalResolved.push(pv);
+        continue;
+      }
+
+      // Deterministic subtraction order invariant to input ordering.
+      intruding.sort((a, b) => (a.ref !== b.ref ? a.ref.localeCompare(b.ref) : a.id.localeCompare(b.id)));
+
+      let diffPolys: Polygon[] = [];
+      try {
+        diffPolys = pc.difference(pv.footprint, ...intruding.map((c) => c.outline));
+      } catch {
+        // If polygon clipping fails on a degenerate fallback ring, retain untouched rather than crashing.
+        pv.physicalGeometry = createResolvedBuildingPhysics({
+          provider: 'osm',
+          footprint: pv.footprint,
+          minHeight: pv.minHeight || 0,
+          height: pv.height,
+          sourceFeatureId: pv.sourceFeatureId || pv.id,
+        });
+        finalResolved.push(pv);
+        continue;
+      }
+
+      const sanitized = diffPolys
+        .map((poly) => sanitizeTrimmedPoly(poly))
+        .filter((poly): poly is Polygon => poly !== null)
+        .sort((a, b) => {
+          const ba = computeRingBBox(a);
+          const bb = computeRingBBox(b);
+          if (!ba || !bb) return 0;
+          if (ba.minX !== bb.minX) return ba.minX - bb.minX;
+          if (ba.minZ !== bb.minZ) return ba.minZ - bb.minZ;
+          if (ba.maxX !== bb.maxX) return ba.maxX - bb.maxX;
+          return ba.maxZ - bb.maxZ;
+        });
+
+      const remainingArea = sanitized.reduce((sum, poly) => sum + measure(poly).area, 0);
+      const trimmedArea = Math.max(0, pvArea - remainingArea);
+      const pvSid = pv.sourceFeatureId || pv.id;
+      let trimRec = trimmedAuditBySourceId.get(pvSid);
+      if (!trimRec) {
+        trimRec = { remainingArea: 0, trimmedArea: 0, trimmedByIds: new Set() };
+        trimmedAuditBySourceId.set(pvSid, trimRec);
+      }
+      trimRec.remainingArea += remainingArea;
+      trimRec.trimmedArea += trimmedArea;
+      for (const c of intruding) trimRec.trimmedByIds.add(c.id);
+
+      for (let i = 0; i < sanitized.length; i++) {
+        const remPoly = sanitized[i];
+        let nextRoofPlan = pv.roofPlan;
+        if (pv.roofPlan?.roof) {
+          const recomputed = dimensions(pv.osmTags ?? {}, remPoly[0], pv.height, 3);
+          nextRoofPlan = recomputed?.roofPlan;
+        }
+        const trimmedFeature: B = {
+          ...pv,
+          id: sanitized.length === 1 ? pv.id : `${pv.id}-trim-${i}`,
+          footprint: remPoly,
+          fullFootprint: undefined,
+          outerRingOsmNodeIds: undefined,
+          roofPlan: nextRoofPlan,
+          physicalGeometry: createResolvedBuildingPhysics({
+            provider: 'osm',
+            footprint: remPoly,
+            minHeight: pv.minHeight || 0,
+            height: pv.height,
+            sourceFeatureId: pvSid,
+          }),
+        };
+        finalResolved.push(trimmedFeature);
+      }
     }
 
+    // Commit surviving authoritative 3DBAG buildings with complete provenance & physics.
     for (const cand of candidates.values()) {
       if (!cand.active) continue;
       let finalShell: BuildingShell = cand.shell;
@@ -2619,11 +3028,13 @@ export class BagProvider {
         height: finalShell.height,
         boundsXZ: finalShell.boundsXZ,
         sourceFeatureId: cand.id,
-        constituentSourceIds: cand.replacedPartIds,
+        constituentSourceIds: cand.constituentSourceIds,
         providerIdentity: cand.ref,
       });
       finalResolved.push({
         ...cand.host,
+        minHeight: 0,
+        height: finalShell.height,
         importedShell: finalShell,
         physicalGeometry: phys,
       });
@@ -2634,16 +3045,21 @@ export class BagProvider {
     const emitAudit = (b: B, isIndependentPart: boolean) => {
       const cand = candidates.get(b);
       if (cand) {
+        const trimRec = !cand.active ? trimmedAuditBySourceId.get(cand.id) : undefined;
         const entry: BagAuditEntry = {
           id: cand.id,
           component: b.id,
           ref: cand.ref,
           area: cand.area,
-          physicalArea: cand.active ? cand.outlineArea : cand.area,
+          physicalArea: cand.active
+            ? cand.outlineArea
+            : trimRec
+              ? Number(trimRec.remainingArea.toFixed(3))
+              : cand.area,
           e: E + cand.centroid.x,
           n: N - cand.centroid.z,
           source: cand.active ? cand.shell.lod : 'osm',
-          reason: cand.active ? '' : (cand.rejectReason ?? 'neighbour'),
+          reason: cand.active ? '' : (cand.rejectReason ?? 'conflict'),
           attempts: cand.attempts,
           metrics: cand.metrics,
         };
@@ -2662,17 +3078,22 @@ export class BagProvider {
         } else {
           if (cand.rejectDetail) entry.detail = cand.rejectDetail;
           if (cand.conflict) entry.conflict = cand.conflict;
+          if (trimRec && trimRec.trimmedArea > 1e-3) {
+            entry.trimmedAreaM2 = Number(trimRec.trimmedArea.toFixed(3));
+            entry.trimmedByIds = [...trimRec.trimmedByIds].sort();
+          }
         }
         audit.push(entry);
       } else {
         const nc = nonCandidates.get(b);
         if (!nc) return;
+        const trimRec = trimmedAuditBySourceId.get(nc.id);
         const entry: BagAuditEntry = {
           id: nc.id,
           component: b.id,
           ref: nc.ref,
           area: nc.area,
-          physicalArea: nc.area,
+          physicalArea: trimRec ? Number(trimRec.remainingArea.toFixed(3)) : nc.area,
           e: E + nc.centroid.x,
           n: N - nc.centroid.z,
           source: 'osm',
@@ -2682,12 +3103,19 @@ export class BagProvider {
         if (isIndependentPart) entry.isIndependentPart = true;
         if (nc.detail) entry.detail = nc.detail;
         if (nc.metrics) entry.metrics = nc.metrics;
+        if (nc.conflictingClaimIds) entry.conflictingClaimIds = nc.conflictingClaimIds;
+        if (trimRec && trimRec.trimmedArea > 1e-3) {
+          entry.trimmedAreaM2 = Number(trimRec.trimmedArea.toFixed(3));
+          entry.trimmedByIds = [...trimRec.trimmedByIds].sort();
+        }
         audit.push(entry);
       }
     };
 
-    for (const b of studySeeds) emitAudit(b, false);
-    for (const p of studyIndependentChildParts) {
+    const sortedStudySeeds = [...studySeeds].sort(compareBuildingDeterministic);
+    const sortedIndepParts = [...studyIndependentChildParts].sort(compareBuildingDeterministic);
+    for (const b of sortedStudySeeds) emitAudit(b, false);
+    for (const p of sortedIndepParts) {
       if (!studySeedSet.has(p)) emitAudit(p, true);
     }
 

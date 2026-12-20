@@ -1,21 +1,16 @@
-"""Offline physical infrastructure screening and overlap annotation (`plan-v3`, TKT-056 WP5).
+"""Offline physical infrastructure screening and overlap annotation (`plan-v4`, TKT-056).
 
 Reuses an existing unscreened `prepare-v3` SQLite database without re-downloading or re-preparing.
 
-Key improvements in `plan-v3` over `plan-v2`:
-  1. Preserves valid prepared buildings when two raw 3DBAG rows overlap: instead of destructively
-     erasing both buildings to `status='provider-overlap'` before selection knows which ones are
-     linked or emitted, `plan-v3` records pairwise `providerOverlaps` metadata on the payload so
-     `BagProvider` resolves 3DBAG-vs-3DBAG overlaps strictly among actually emitted candidates
-     (with 3D vertical-interval checks and shared-wall sliver handling). Legacy `conservative` and
-     `priority` policies continue to honour `providerOverlaps` conservatively if run on `plan-v3`.
-  2. Assembles original OSM footprints from BOTH `ways` AND `relations` (`type=multipolygon` and
-     `type=building`), including interior courtyard holes, so multipolygon buildings (complexes,
-     churches, stations) are no longer falsely vetoed for pre-existing road/path crossings.
-  3. Excludes covered passages (`covered=yes|arcade|colonnade|partial`), indoor ways (`indoor=yes`),
-     and indoor corridors/elevators/proposed/construction highways from at-grade open-air crossing
-     vetoes, while strictly preserving vetoes for newly buried open-air at-grade roads, railways,
-     paths, and barriers.
+Key improvements in `plan-v4` over `plan-v3`:
+  1. Recomputes the `ambiguous` table using logical OSM building owners (`compute_logical_ambiguous_bag_refs`),
+     collapsing repeated `ref:bag` claims across `type=building` relations + outline members and
+     `type=multipolygon` relations + outer ways so existing `prepared-v3.sqlite` inputs can be reused safely.
+  2. Resolves original OSM footprints for pre-existing infrastructure crossing checks even when `ref:bag`
+     lives on a `type=building` relation (including nested `multipolygon` outline members), on a
+     multipolygon's outer way, or on an independent `building:part`.
+  3. Retains `plan-v3` non-destructive `providerOverlaps` annotation and open-air at-grade
+     infrastructure safety checks (`crossing-road`, `crossing-railway`, `crossing-path`, `crossing-barrier`).
 """
 
 import json, pathlib, sqlite3, sys, time, zlib
@@ -25,7 +20,7 @@ import shapely as sh
 from shapely.ops import polygonize, unary_union
 from pyproj import Transformer
 from download import digest
-from prepare import normalize_bag_ref
+from logical_refs import compute_logical_ambiguous_bag_refs, normalize_bag_ref
 
 # Linear track types represented by the production railway catalogue.
 # Turntables are not linear infrastructure; platforms and other railway POIs
@@ -141,13 +136,21 @@ def screen(source, index, out):
             es, ns = trans.transform(*zip(*pts))
             return list(zip(es, (-v for v in ns)))
 
-        def assemble_multipolygon(members):
-            outer_lines = []
-            inner_lines = []
+        def collect_member_lines(members, outer_lines, inner_lines, depth=0):
             for m in members:
-                if m.get("type") != "way":
-                    continue
+                mtype = m.get("type")
                 role = m.get("role") or "outer"
+                if mtype == "relation" and depth < 2 and role in ("outline", "outer", ""):
+                    rrow = osm.execute(
+                        "select members_json from relations where id=?", (int(m["ref"]),)
+                    ).fetchone()
+                    if rrow and rrow[0]:
+                        collect_member_lines(
+                            json.loads(rrow[0]), outer_lines, inner_lines, depth + 1
+                        )
+                    continue
+                if mtype != "way":
+                    continue
                 if role not in ("outer", "inner", "outline", ""):
                     continue
                 wrow = osm.execute(
@@ -163,6 +166,11 @@ def screen(source, index, out):
                     inner_lines.append(ls)
                 else:
                     outer_lines.append(ls)
+
+        def assemble_multipolygon(members):
+            outer_lines = []
+            inner_lines = []
+            collect_member_lines(members, outer_lines, inner_lines)
             if not outer_lines:
                 return None
             outers = list(polygonize(unary_union(outer_lines)))
@@ -178,16 +186,22 @@ def screen(source, index, out):
             return geom if not geom.is_empty else None
 
         ways = {}
+        way_bag_refs = {}
         rel_members = {}
         roads = []
-        for refs, tags in osm.execute(
-            "select refs_json,tags_json from ways join way_rtree using(id) where max_lon>? and min_lon<? and max_lat>? and min_lat<? and tags_json is not null order by id",
+        for wid, refs, tags in osm.execute(
+            "select w.id, w.refs_json, w.tags_json from ways w join way_rtree rt using(id) "
+            "where rt.max_lon>? and rt.min_lon<? and rt.max_lat>? and rt.min_lat<? "
+            "and w.tags_json is not null order by w.id",
             (lon, LON, lat, LAT),
         ):
             t = json.loads(tags)
-            if "ref:bag" in t and "building" in t:
+            if "ref:bag" in t:
                 raw_ref = t["ref:bag"]
-                ways[normalize_bag_ref(raw_ref) or raw_ref] = refs
+                norm = normalize_bag_ref(raw_ref) or raw_ref
+                way_bag_refs[wid] = norm
+                if "building" in t or "building:part" in t:
+                    ways.setdefault(norm, refs)
             if _is_at_grade_open_air_infrastructure(t):
                 roads.append((refs, _infrastructure_kind(t)))
 
@@ -215,11 +229,27 @@ def screen(source, index, out):
                 )
             for members_json, tags in rel_rows:
                 t = json.loads(tags)
-                if "ref:bag" in t and ("building" in t or t.get("type") == "building"):
+                rtype = t.get("type")
+                is_bldg_rel = (
+                    rtype == "building"
+                    or (rtype == "multipolygon" and ("building" in t or "building:part" in t))
+                )
+                if not is_bldg_rel:
+                    continue
+                members = json.loads(members_json)
+                claimed_norms = []
+                if "ref:bag" in t:
                     raw_ref = t["ref:bag"]
-                    norm = normalize_bag_ref(raw_ref) or raw_ref
-                    if norm not in ways and norm not in rel_members:
-                        rel_members[norm] = json.loads(members_json)
+                    claimed_norms.append(normalize_bag_ref(raw_ref) or raw_ref)
+                # Preserve ref:bag placed on multipolygon outer ways (or building outline ways)
+                for m in members:
+                    if m.get("type") == "way" and (m.get("role") in ("outer", "outline", "", None)):
+                        mref = way_bag_refs.get(int(m["ref"]))
+                        if mref:
+                            claimed_norms.append(mref)
+                for norm in claimed_norms:
+                    if norm not in rel_members:
+                        rel_members[norm] = members
 
         originals = {}
 
@@ -228,6 +258,12 @@ def screen(source, index, out):
                 return originals[i]
             originals[i] = None
             bid = ids[i]
+            # Prefer assembled multipolygon/relation footprint (preserves courtyard holes & multi-outer)
+            if bid in rel_members:
+                mp = assemble_multipolygon(rel_members[bid])
+                if mp is not None:
+                    originals[i] = mp.buffer(-0.2)
+                    return originals[i]
             original = ways.get(bid)
             if original:
                 pts = coords(original)
@@ -237,10 +273,6 @@ def screen(source, index, out):
                         p = p.buffer(0)
                     if p.is_valid and not p.is_empty:
                         originals[i] = p.buffer(-0.2)
-            elif bid in rel_members:
-                mp = assemble_multipolygon(rel_members[bid])
-                if mp is not None:
-                    originals[i] = mp.buffer(-0.2)
             return originals[i]
 
         rejected = {}
@@ -274,6 +306,13 @@ def screen(source, index, out):
 
         db = stack.enter_context(closing(sqlite3.connect(tmp)))
         raw.backup(db)
+        # Recompute logical-owner ambiguity so existing prepared-v3.sqlite can be reused safely.
+        ambiguous_ids = compute_logical_ambiguous_bag_refs(osm)
+        db.execute("create table if not exists ambiguous(id text primary key)")
+        db.execute("delete from ambiguous")
+        db.executemany(
+            "insert into ambiguous values(?)", [(k,) for k in ambiguous_ids]
+        )
         modified_ids = sorted(
             set(rejected.keys())
             | set(provider_overlaps.keys())
@@ -301,13 +340,14 @@ def screen(source, index, out):
                 ),
             )
         info["screen"] = dict(
-            policy="plan-v3",
+            policy="plan-v4",
             script=digest(pathlib.Path(__file__)),
             input=digest(source),
             indexed=len(ids),
             lines=len(roads),
             providerOverlapAnnotated=len(provider_overlaps),
             multipolygonOriginalsIndexed=len(rel_members),
+            logicalAmbiguousCount=len(ambiguous_ids),
             vetoes=Counter(rejected.values()),
         )
         db.execute("update metadata set info=?", (json.dumps(info),))

@@ -156,7 +156,7 @@ interface BagRowSpec {
 function createScreenedBagDb(
   dir: string,
   rows: BagRowSpec[],
-  screenPolicy: 'plan-v2' | 'plan-v3' = 'plan-v3',
+  screenPolicy: 'plan-v2' | 'plan-v3' | 'plan-v4' = 'plan-v4',
   ambiguousIds: string[] = [],
 ): string {
   const file = path.join(dir, `bag-${screenPolicy}.sqlite`);
@@ -291,7 +291,7 @@ test('1 & 2. Authoritative accepts substantial footprint & asymmetric centroid d
   t.after(() => disposeIngestedStudyRegionPlans(prio.ingested));
   assert.equal(prio.ingested.data.buildings.filter((b) => b.importedShell).length, 0);
 
-  // Authoritative accepts A (with resolved physicalGeometry) and rejects B (disjoint wrong-ID guard)
+  // Authoritative accepts both A and B (OSM footprint similarity / offset cannot veto an unambiguously linked valid 3DBAG model)
   const auth = runIngestWithPolicy(features, dbFile, 'authoritative');
   t.after(() => disposeIngestedStudyRegionPlans(auth.ingested));
   const byId = new Map(auth.ingested.data.buildings.map((b) => [b.sourceFeatureId ?? b.id, b]));
@@ -300,10 +300,11 @@ test('1 & 2. Authoritative accepts substantial footprint & asymmetric centroid d
   assert.ok(builtA.importedShell, 'Asymmetric building A should be imported under authoritative');
   assert.equal(builtA.physicalGeometry?.provider, '3dbag');
   assert.ok(builtA.physicalGeometry!.boundsXZ.maxX >= 41.9, 'Physical bounds must reflect 3DBAG wing');
-  assert.equal(builtB.importedShell, undefined, 'Disjoint wrong-ID building B must still be rejected');
-  assert.equal(builtB.physicalGeometry?.provider, 'osm');
+  assert.ok(builtB.importedShell, 'Unambiguously linked valid 3DBAG building B must not be vetoed by OSM footprint disagreement');
+  assert.equal(builtB.physicalGeometry?.provider, '3dbag');
   const auditB = auth.audit.find((a) => a.id === 'way/102');
-  assert.equal(auditB?.reason, 'disagreement');
+  assert.equal(auditB?.source, '2.2');
+  assert.equal(auditB?.metrics?.iou, 0, 'OSM disagreement metrics remain recorded for diagnostics');
 });
 
 test('3. Building extending well beyond former ±2 m envelope (+8 m wing) is accepted in authoritative and rejected in priority', (t) => {
@@ -702,15 +703,26 @@ test('9. WP5 emitted-representation conflict resolution: unlinked raw overlap al
   assert.equal(auditById.get('way/802')?.source, '2.2', 'Tiny shared-wall sliver building A must be accepted');
   assert.equal(auditById.get('way/803')?.source, '2.2', 'Tiny shared-wall sliver building B must be accepted');
   assert.equal(auditById.get('way/804')?.source, 'osm', 'Genuine bag-vs-bag overlap A must fall back');
+  assert.equal(auditById.get('way/804')?.reason, 'conflict');
   assert.equal(auditById.get('way/804')?.detail, 'vs-bag-overlap');
+  assert.equal(auditById.get('way/804')?.conflict?.otherId, 'way/805');
   assert.equal(auditById.get('way/805')?.source, 'osm', 'Genuine bag-vs-bag overlap B must fall back');
+  assert.equal(auditById.get('way/805')?.reason, 'conflict');
   assert.equal(auditById.get('way/805')?.detail, 'vs-bag-overlap');
-  assert.equal(auditById.get('way/806')?.source, 'osm', 'Intrusion into OSM neighbour must fall back');
-  assert.equal(auditById.get('way/806')?.detail, 'vs-osm-overlap');
-  assert.equal(builtById.get('way/806')?.physicalGeometry?.provider, 'osm');
-  assert.ok(builtById.get('way/807'), 'Independent OSM neighbour must remain intact');
+  assert.equal(auditById.get('way/805')?.conflict?.otherId, 'way/804');
+  // Authoritative 3DBAG building stays intact; overlapping procedural OSM neighbour is trimmed!
+  assert.equal(auditById.get('way/806')?.source, '2.2', 'Reserved 3DBAG building must NOT be displaced by procedural OSM neighbour');
+  assert.equal(builtById.get('way/806')?.physicalGeometry?.provider, '3dbag');
+  const trimmedShed = builtById.get('way/807');
+  assert.ok(trimmedShed && !trimmedShed.importedShell, 'Independent OSM neighbour remainder must survive');
+  assert.ok(
+    trimmedShed.physicalGeometry!.boundsXZ.minX >= 153.99 &&
+      trimmedShed.physicalGeometry!.boundsXZ.maxX <= 161.01,
+    `Expected trimmed shed X in [154, 161], got [${trimmedShed.physicalGeometry!.boundsXZ.minX}, ${trimmedShed.physicalGeometry!.boundsXZ.maxX}]`,
+  );
+  assert.ok(Math.abs((auditById.get('way/807')?.trimmedAreaM2 ?? 0) - 30) < 0.1);
 
-  // Verify conservative mode on plan-v3 DB STILL honours raw providerOverlaps conservatively!
+  // Verify conservative mode on plan-v4 DB STILL honours raw providerOverlaps conservatively!
   const cons = runIngestWithPolicy(features, dbFile, 'conservative');
   t.after(() => disposeIngestedStudyRegionPlans(cons.ingested));
   const consAudit801 = cons.audit.find((a) => a.id === 'way/801');
@@ -858,11 +870,16 @@ test('12. Deterministic selection across repeated runs, OSM-only invariance, and
   });
   assert.deepEqual(r1.audit, r2.audit);
 
-  // Authoritative requires plan-v3 (rejects plan-v2 cleanly)
+  // Authoritative requires plan-v4 (rejects plan-v2 and plan-v3 cleanly)
   const dbV2 = createScreenedBagDb(dir, [], 'plan-v2');
+  const dbV3 = createScreenedBagDb(dir, [], 'plan-v3');
   assert.throws(
     () => new BagProvider(dbV2, SHA, 1024, { selectionPolicy: 'authoritative' }),
-    /plan-v3/,
+    /plan-v4/,
+  );
+  assert.throws(
+    () => new BagProvider(dbV3, SHA, 1024, { selectionPolicy: 'authoritative' }),
+    /plan-v4/,
   );
 
   // OSM-only run works with zero BagProvider and populates uniform osm physicalGeometry

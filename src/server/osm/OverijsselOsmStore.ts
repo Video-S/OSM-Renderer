@@ -717,17 +717,57 @@ export class OverijsselOsmStore {
 }
 
 
-/** Preserve member roles on complete ways and assembled multipolygons. */
+type RawBagRefClaim = {
+  sourceId: string;
+  raw: string;
+  role: 'building_relation' | 'multipolygon_outer';
+};
+
+function parseRawBagRefClaims(raw: unknown): RawBagRefClaim[] {
+  if (!raw) return [];
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (c): c is RawBagRefClaim =>
+        Boolean(c && typeof c.sourceId === 'string' && typeof c.raw === 'string' && typeof c.role === 'string'),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function appendBagRefClaims(tags: Record<string, any>, incoming: RawBagRefClaim[]) {
+  if (!incoming.length) return;
+  const existing = parseRawBagRefClaims(tags._bagRefClaims);
+  const byKey = new Map<string, RawBagRefClaim>();
+  for (const c of [...existing, ...incoming]) {
+    const trimmed = c.raw.trim();
+    if (!trimmed) continue;
+    const key = `${c.sourceId}|${c.role}|${trimmed}`;
+    if (!byKey.has(key)) byKey.set(key, { sourceId: c.sourceId, raw: trimmed, role: c.role });
+  }
+  if (!byKey.size) return;
+  const sorted = [...byKey.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, v]) => v);
+  tags._bagRefClaims = JSON.stringify(sorted);
+}
+
+/** Preserve member roles and ref:bag identity evidence on complete ways and assembled multipolygons. */
 export function convertBuildingMembers(overpassPayload: {elements: any[]}) {
     const relations = overpassPayload.elements.filter(e=>e.type==='relation');
     const lookup = new Map<string,any>();
-    if (relations.some(r=>r.tags?.type==='building')) {
+    if (relations.some(r=>r.tags?.type==='building' || r.tags?.type==='multipolygon')) {
       for (const e of overpassPayload.elements) if(e.type!=='node') lookup.set(e.type+'/'+e.id,e);
     }
     // osmtogeojson does not emit type=building as a polygon. Transfer
-    // roles before conversion so even otherwise untagged members survive.
+    // roles and ref:bag identity evidence before conversion so even otherwise untagged members survive.
     for (const rel of relations) {
       if (rel.tags?.type !== 'building') continue;
+      const relBagRef = rel.tags['ref:bag'] !== undefined && rel.tags['ref:bag'] !== null
+        ? String(rel.tags['ref:bag']).trim()
+        : '';
       for (const m of rel.members ?? []) {
         if (m.role !== 'outline' && m.role !== 'part') continue;
         const obj = lookup.get(m.type+'/'+m.ref);
@@ -738,14 +778,21 @@ export function convertBuildingMembers(overpassPayload: {elements: any[]}) {
         if(m.role==='outline'){
           const levels=rel.members.filter((x:StoredRelationMember)=>x.type==='relation'&&/^level_-?\d+$/.test(x.role));
           if(levels.length)tags._levelRelations=levels.map((x:StoredRelationMember)=>'relation/'+x.ref).sort().join(',');
+          if (relBagRef) {
+            appendBagRefClaims(tags, [{
+              sourceId: 'relation/' + rel.id,
+              raw: relBagRef,
+              role: 'building_relation',
+            }]);
+          }
         }
         if (m.role === 'part') tags['building:part'] ??= tags.building ?? 'yes';
         else tags.building ??= rel.tags.building ?? 'yes';
       }
     }
     const geojson: any = osmtogeojson(overpassPayload);
-    // A separately tagged outer can be emitted twice. Suppress only its
-    // duplicate building semantics when the assembled geometry survived.
+    // A separately tagged outer can be emitted twice. Preserve any ref:bag identity claims from
+    // outer ways onto the assembled multipolygon before suppressing duplicate building semantics.
     const assembled = new Map<string,any>(geojson.features.filter((f:any)=>['Polygon','MultiPolygon'].includes(f.geometry?.type)).map((f:any)=>[f.id,f]));
     const taggedParts = new Map(overpassPayload.elements.filter(e=>e.type==='way'&&e.tags?.['building:part']&&e.tags['building:part']!=='no').map(e=>[e.id,e.tags]));
     const outlines = new Set<string>();
@@ -757,8 +804,36 @@ export function convertBuildingMembers(overpassPayload: {elements: any[]}) {
       props._outerWays=outerMembers.map((m:StoredRelationMember)=>'way/'+m.ref).sort().join(',');
       const tagged=outerMembers.filter((m:StoredRelationMember)=>taggedParts.has(m.ref));
       if(tagged.length)props._outerPartTags=JSON.stringify(Object.fromEntries(tagged.map((m:StoredRelationMember)=>['way/'+m.ref,taggedParts.get(m.ref)])));
-      for (const m of r.members ?? []) {
-        if (m.type==='way' && (!m.role || m.role==='outer')) outlines.add('way/'+m.ref);
+      const outerClaims: RawBagRefClaim[] = [];
+      for (const m of outerMembers) {
+        const wayEl = lookup.get('way/' + m.ref);
+        if (wayEl?.tags) {
+          const wayBagRef = wayEl.tags['ref:bag'] !== undefined && wayEl.tags['ref:bag'] !== null
+            ? String(wayEl.tags['ref:bag']).trim()
+            : '';
+          if (wayBagRef) {
+            outerClaims.push({
+              sourceId: 'way/' + m.ref,
+              raw: wayBagRef,
+              role: 'multipolygon_outer',
+            });
+          }
+          for (const nested of parseRawBagRefClaims(wayEl.tags._bagRefClaims)) {
+            outerClaims.push(nested);
+          }
+          if (wayEl.tags._outlineRelations) {
+            props._outlineRelations = [
+              ...new Set([
+                ...(props._outlineRelations ? String(props._outlineRelations).split(',') : []),
+                ...String(wayEl.tags._outlineRelations).split(','),
+              ].filter(Boolean)),
+            ].sort().join(',');
+          }
+        }
+        outlines.add('way/'+m.ref);
+      }
+      if (outerClaims.length) {
+        appendBagRefClaims(props, outerClaims);
       }
     }
     for (const f of geojson.features) {

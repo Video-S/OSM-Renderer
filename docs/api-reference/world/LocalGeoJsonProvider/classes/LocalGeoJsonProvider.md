@@ -6,7 +6,7 @@
 
 # Class: LocalGeoJsonProvider
 
-Defined in: world/LocalGeoJsonProvider.ts:951
+Defined in: world/LocalGeoJsonProvider.ts:998
 
 Common provider interface for geographic features.
 In this version, LocalGeoJsonProvider provides the data.
@@ -22,7 +22,7 @@ Future implementations could fetch vector tiles (MVT/PMTiles) or Overpass API qu
 
 > **new LocalGeoJsonProvider**(`options?`): `LocalGeoJsonProvider`
 
-Defined in: world/LocalGeoJsonProvider.ts:960
+Defined in: world/LocalGeoJsonProvider.ts:1007
 
 #### Parameters
 
@@ -40,7 +40,7 @@ Defined in: world/LocalGeoJsonProvider.ts:960
 
 > `readonly` **id**: `"local-geojson"` = `'local-geojson'`
 
-Defined in: world/LocalGeoJsonProvider.ts:952
+Defined in: world/LocalGeoJsonProvider.ts:999
 
 #### Implementation of
 
@@ -52,7 +52,7 @@ Defined in: world/LocalGeoJsonProvider.ts:952
 
 > `readonly` **name**: `"Local GeoJSON Provider"` = `'Local GeoJSON Provider'`
 
-Defined in: world/LocalGeoJsonProvider.ts:953
+Defined in: world/LocalGeoJsonProvider.ts:1000
 
 #### Implementation of
 
@@ -64,7 +64,7 @@ Defined in: world/LocalGeoJsonProvider.ts:953
 
 > **getLastParseSubTimings**(): `GeoJsonParseSubTimingsMs`
 
-Defined in: world/LocalGeoJsonProvider.ts:966
+Defined in: world/LocalGeoJsonProvider.ts:1013
 
 #### Returns
 
@@ -76,7 +76,7 @@ Defined in: world/LocalGeoJsonProvider.ts:966
 
 > **loadRegion**(`query?`): `Promise`\<[`ProcessedMapData`](../../../types/MapFeature/interfaces/ProcessedMapData.md)\>
 
-Defined in: world/LocalGeoJsonProvider.ts:970
+Defined in: world/LocalGeoJsonProvider.ts:1017
 
 #### Parameters
 
@@ -98,7 +98,7 @@ Defined in: world/LocalGeoJsonProvider.ts:970
 
 > **parseGeoJson**(`geojson`, `explicitRegionName?`, `explicitCenter?`, `clipRadiusMeters?`, `parseOptions?`): [`ProcessedMapData`](../../../types/MapFeature/interfaces/ProcessedMapData.md)
 
-Defined in: world/LocalGeoJsonProvider.ts:993
+Defined in: world/LocalGeoJsonProvider.ts:1040
 
 Parses a GeoJSON object into ProcessedMapData with strict, unambiguous diagnostic accounting.
 

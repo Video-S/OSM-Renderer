@@ -6,7 +6,7 @@
 
 # Interface: PointLandmarkResolvedContext
 
-Defined in: types/MapFeature.ts:538
+Defined in: types/MapFeature.ts:548
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:538
 
 > `optional` **associationMethod?**: `"none"` \| `"shared_osm_node"` \| `"spatial_proximity"`
 
-Defined in: types/MapFeature.ts:545
+Defined in: types/MapFeature.ts:555
 
 ***
 
@@ -22,7 +22,7 @@ Defined in: types/MapFeature.ts:545
 
 > `optional` **attachedProvider?**: `"osm"` \| `"3dbag"`
 
-Defined in: types/MapFeature.ts:572
+Defined in: types/MapFeature.ts:582
 
 Physical geometry provider of the attached host building.
 
@@ -32,7 +32,7 @@ Physical geometry provider of the attached host building.
 
 > `optional` **attachmentShiftM?**: `number`
 
-Defined in: types/MapFeature.ts:570
+Defined in: types/MapFeature.ts:580
 
 Horizontal shift in meters applied when snapping an entrance to a resolved physical wall.
 
@@ -42,7 +42,7 @@ Horizontal shift in meters applied when snapping an entrance to a resolved physi
 
 > `optional` **attachmentStatus?**: `"attached_physical_wall"` \| `"attached_osm_wall"` \| `"unresolved_distance"` \| `"ambiguous_host"` \| `"unassociated"`
 
-Defined in: types/MapFeature.ts:563
+Defined in: types/MapFeature.ts:573
 
 Entrance attachment outcome against the resolved building physical wall (TKT-056 WP6).
 
@@ -52,7 +52,7 @@ Entrance attachment outcome against the resolved building physical wall (TKT-056
 
 > **baseY**: `number`
 
-Defined in: types/MapFeature.ts:539
+Defined in: types/MapFeature.ts:549
 
 ***
 
@@ -60,7 +60,7 @@ Defined in: types/MapFeature.ts:539
 
 > `optional` **crossingMarkingStyle?**: `"surface"` \| `"zebra"` \| `"dashes"` \| `"dots"` \| `"lines"`
 
-Defined in: types/MapFeature.ts:557
+Defined in: types/MapFeature.ts:567
 
 ***
 
@@ -68,7 +68,7 @@ Defined in: types/MapFeature.ts:557
 
 > `optional` **emitAttachedBench?**: `boolean`
 
-Defined in: types/MapFeature.ts:553
+Defined in: types/MapFeature.ts:563
 
 ***
 
@@ -76,7 +76,7 @@ Defined in: types/MapFeature.ts:553
 
 > `optional` **emitAttachedBin?**: `boolean`
 
-Defined in: types/MapFeature.ts:554
+Defined in: types/MapFeature.ts:564
 
 ***
 
@@ -84,7 +84,7 @@ Defined in: types/MapFeature.ts:554
 
 > `optional` **emitAttachedShelter?**: `boolean`
 
-Defined in: types/MapFeature.ts:552
+Defined in: types/MapFeature.ts:562
 
 ***
 
@@ -92,7 +92,7 @@ Defined in: types/MapFeature.ts:552
 
 > `optional` **hasCrossingMarkings?**: `boolean`
 
-Defined in: types/MapFeature.ts:556
+Defined in: types/MapFeature.ts:566
 
 ***
 
@@ -100,7 +100,7 @@ Defined in: types/MapFeature.ts:556
 
 > `optional` **hasCrossingSignals?**: `boolean`
 
-Defined in: types/MapFeature.ts:558
+Defined in: types/MapFeature.ts:568
 
 ***
 
@@ -108,7 +108,7 @@ Defined in: types/MapFeature.ts:558
 
 > `optional` **hasLevelCrossingBarrier?**: `boolean`
 
-Defined in: types/MapFeature.ts:560
+Defined in: types/MapFeature.ts:570
 
 ***
 
@@ -116,7 +116,7 @@ Defined in: types/MapFeature.ts:560
 
 > `optional` **hostId?**: `string`
 
-Defined in: types/MapFeature.ts:544
+Defined in: types/MapFeature.ts:554
 
 ***
 
@@ -124,7 +124,7 @@ Defined in: types/MapFeature.ts:544
 
 > `optional` **hostKind?**: `"building"` \| `"railway"` \| `"road"` \| `"platform"` \| `"barrier"` \| `"ground"`
 
-Defined in: types/MapFeature.ts:543
+Defined in: types/MapFeature.ts:553
 
 ***
 
@@ -132,7 +132,7 @@ Defined in: types/MapFeature.ts:543
 
 > `optional` **isDwarfSignal?**: `boolean`
 
-Defined in: types/MapFeature.ts:559
+Defined in: types/MapFeature.ts:569
 
 ***
 
@@ -140,7 +140,7 @@ Defined in: types/MapFeature.ts:559
 
 > `optional` **isExplicitDoor?**: `boolean`
 
-Defined in: types/MapFeature.ts:561
+Defined in: types/MapFeature.ts:571
 
 ***
 
@@ -148,7 +148,7 @@ Defined in: types/MapFeature.ts:561
 
 > `optional` **offsetX?**: `number`
 
-Defined in: types/MapFeature.ts:541
+Defined in: types/MapFeature.ts:551
 
 ***
 
@@ -156,7 +156,7 @@ Defined in: types/MapFeature.ts:541
 
 > `optional` **offsetZ?**: `number`
 
-Defined in: types/MapFeature.ts:542
+Defined in: types/MapFeature.ts:552
 
 ***
 
@@ -164,7 +164,7 @@ Defined in: types/MapFeature.ts:542
 
 > `optional` **resolvedSpanWidth?**: `number`
 
-Defined in: types/MapFeature.ts:555
+Defined in: types/MapFeature.ts:565
 
 ***
 
@@ -172,7 +172,7 @@ Defined in: types/MapFeature.ts:555
 
 > `optional` **suppressedReason?**: `"underground"` \| `"concealed_indoor"` \| `"deduplicated_stop"` \| `"metadata_only"` \| `"excluded_non_physical"`
 
-Defined in: types/MapFeature.ts:546
+Defined in: types/MapFeature.ts:556
 
 ***
 
@@ -180,4 +180,4 @@ Defined in: types/MapFeature.ts:546
 
 > **yaw**: `number`
 
-Defined in: types/MapFeature.ts:540
+Defined in: types/MapFeature.ts:550

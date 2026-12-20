@@ -1,6 +1,6 @@
 # TKT-056 — Authoritative Physical Building Geometry Resolution
 
-**Status:** Implemented on `main` (2026-12-19); **canonical Twente verification and owner visual acceptance pending** (`TKT-056` remains `in_progress`).  
+**Status:** Implemented (`3dbag-v8-auth` / `plan-v4`, updated `2026-12-20`); **canonical Twente verification and owner visual acceptance pending** (`TKT-056` remains `in_progress`).  
 **Decision record:** [ADR-0023](../decisions/ADR-0023-authoritative-physical-building-geometry.md)  
 **Predecessor:** [TKT-055](tkt055-3dbag-integration.md) (`3dbag-v6` / `3dbag-v6-priority`)
 
@@ -32,149 +32,136 @@ Dominant remaining rejection categories motivating `TKT-056`:
 
 ---
 
-## 2. Existing Architecture & Dependency Assessment (WP1 Audit)
+## 2. Existing Architecture & Implementation Correction (`3dbag-v7-auth` -> `3dbag-v8-auth`)
 
-Inspection of the `TKT-055` production pipeline identified five root causes preventing 3DBAG from serving as the authoritative physical building source:
+Inspection of `TKT-055` and the initial `3dbag-v7-auth` (`273661d`) revision identified remaining architectural gaps where OSM geometry or tag placement still overrode valid 3DBAG models:
 
-1. **Procedural assembly ran before 3DBAG selection:** `LocalGeoJsonProvider.ts` always invoked `resolveBuildings()` before calling `onBuildingVolumes` (`BagProvider.apply()`). As a result, complex buildings underwent polygon subtraction, tag mutation, and remainder synthesis before 3DBAG eligibility was evaluated.
-2. **Spatial discovery coupled to `±2.0 m` envelope:** `BagProvider.apply()` seeded study buildings and expanded BFS components solely from OSM footprints (`4.5 m` gap) and enforced a hard `±2.0 m` bounding-box envelope in `selectShell()`, rejecting valid extensions and wings that crossed slightly beyond `2.0 m`.
-3. **Group/part rejections blocked landmarks:** `BagProvider.apply()` rejected entire building groups whenever any member part had `min_height > 0` (such as church bell towers and spires), mapped-height disagreement, or a distinct `ref:bag` on a child wing.
-4. **`screen.py` (`plan-v2`) screening defects:**
-   - **Destructive `provider-overlap` erasure:** Any raw 3DBAG-vs-3DBAG intersection `> 0.05 m²` immediately overwrote *both* rows to `status='provider-overlap'` before selection knew whether either row was linked, emitted, or merely a tiny shared-wall cadastral sliver.
-   - **Missing multipolygon originals:** `screen.py` only queried `ways` when building `originals[i]`, leaving `originals[i] = None` for `type=multipolygon` / `type=building` relations. Large complexes were therefore falsely vetoed as `crossing-road` even when the road already crossed the mapped OSM footprint.
-   - **Overbroad open-air crossing check:** Ways tagged `covered=yes|arcade|colonnade|partial`, `indoor=yes`, or `highway=corridor|elevator|proposed|construction` were treated as open-air at-grade crossings.
-5. **`scripts/compare-3dbag-policies.ts` reporting bugs (WP7):**
-   - `geometryCost()` emits keys `'triangles.buildings'`, `'decoded'`, `'buildingBatches'`, `'vertices.buildings'`, and `'decodedVertices'`. The previous comparison script read non-existent `totals.building` (`0`) and `totals.totalTriangles` (`0`), and mapped `totals.buildingDraws` into `buildingBatches`.
+1. **Identity lost during conversion or misclassified as ambiguous:** `OverijsselOsmStore.ts` stripped duplicate building tags on multipolygon outer ways before `ref:bag` evidence across `type=building` relations, outline members, multipolygons, and outer ways was preserved; `prepare.py` also marked a `ref:bag` ambiguous when repeated on a relation and its own outer way.
+2. **Procedural OSM validation ran before 3DBAG resolution:** `LocalGeoJsonProvider.ts` dropped buildings with contradictory OSM `height`/`min_height` intervals or self-intersecting OSM rings before `BagProvider` could resolve a valid 3DBAG shell.
+3. **Remaining OSM-geometry vetoes and procedural displacement:** `BagProvider.ts` still rejected resolved 3DBAG shells for OSM overlap/scale disagreement (`implausible-overlap`, `implausible-scale`), bounding-box envelope (`outside-envelope`), disconnected OSM outlines (`multi-component`, `multi-outline-relation`), mapped OSM height divergence (`mapped-height-mismatch`), or coarse LoD (`lod-too-coarse`), and reverted a valid 3DBAG model when an unmatched procedural OSM neighbour overlapped it.
+4. **`screen.py` `plan-v3` inherited `prepare-v3`'s `ambiguous` table** without logical-owner collapsing and did not index `ref:bag` placed solely on multipolygon outer ways or `type=building` relations.
 
 ---
 
-## 3. Design & Implementation Summary (WP2–WP7)
+## 3. Design & Implementation Summary (`3dbag-v8-auth` / `plan-v4`)
 
-| Work package | Files | Key changes |
+| Area | Files | Key changes |
 | --- | --- | --- |
-| **WP1** Landmark diagnostic | `scripts/3dbag/diagnose_landmarks.py`, `scripts/3dbag/test_diagnose_landmarks.py` | Pure-stdlib read-only diagnostic separating `imported`, `rejected_by_policy`, and `no_reconstruction_available` across 7 categories (`places_of_worship`, `historic_heritage`, `stations_transit`, `civic_institutional`, `towers_monuments`, `large_commercial_industrial`, `large_or_tall_other`). Joins OSM `ways` + `relations` (including `type=building` part counts), screened SQLite metadata, and candidate sidecars, with pure-stdlib UTM 32N -> WGS84 inverse and `--compare` recovery/regression diff. |
-| **WP2** Authoritative pre-procedural resolution | `src/world/BuildingShell.ts`, `src/types/MapFeature.ts`, `src/world/BuildingVolumes.ts`, `src/world/LocalGeoJsonProvider.ts`, `src/server/tiles/OfflineHengeloTileBaker.ts`, `scripts/bake-regional-pilot.ts` | Added `BoundsXZ`, `ResolvedBuildingPhysics`, `computeFootprintBoundsXZ()`, and `createResolvedBuildingPhysics()`. Added non-destructive `analyzeBuildingRelationships(all)`. Added `resolveBuildingPhysics` callback invoked *before* `resolveBuildings()`. Added opt-in `--3dbag-authoritative` CLI flag (`3dbag-v7-auth-<sha>-<context>`, mutually exclusive with `--3dbag-priority`). Preserves OSM-only default, `3dbag-v6`, and `3dbag-v6-priority`. |
-| **WP3** Group, tower, part, passage, canopy rules | `src/server/tiles/BagProvider.ts` | In `authoritative` mode: removes IoU/centroid/Hausdorff/hole conformity rejections (keeping only anti-wrong-ID guards: `intersection > 0.05`, `overlapRatioMin >= 0.20`, `areaRatio >= 0.15`); separates child parts with their own valid distinct `ref:bag` (`isIndependentPart: true`); absorbs ground parts and enclosed elevated towers/spires (`min_height > 0` within outline) while preserving `replacedPartIds` and `replacedPartOsmNodeIds`; preserves `tunnel=building_passage` access (`group:passage-preservation`); preserves disjoint/external open canopies as procedural siblings; guards multi-tier groups against flat LoD `1.2` flattening (`group:lod-too-coarse`). Runs procedural assembly only on non-3DBAG buildings (and on demand if pruned). |
-| **WP4** Physical-extent discovery | `src/server/tiles/BagProvider.ts`, `src/world/tiling/TiledStudyPipeline.ts` | Seeds and expands BFS components using `union(osmBox, bagBox)` via fast PK SQLite extent lookup (with payload outline fallback), clamped to query context and `screen.py`'s `±128 m` window. Replaces hard `±2 m` envelope cap with `min(max(context - 32, 8), 64)` m. Updates tile slicing and scene bounds to use `physicalGeometry.boundsXZ`. |
-| **WP5** `plan-v3` screening & emitted overlap resolution | `scripts/3dbag/screen.py`, `scripts/3dbag/test_screen.py`, `src/server/tiles/BagProvider.ts` | Upgrades `screen.py` to `plan-v3` (reusing `prepared-v3.sqlite`): non-destructive `row.providerOverlaps`, `row.screenCrossings`, multipolygon/building `relations` assembly with courtyard holes, and `covered`/`indoor`/`corridor` exclusions. In `resolveAuthoritative()`, overlap resolution runs strictly among actually emitted representations with synchronous fixed-point pruning and strict shared-wall cadastral sliver waiver (`<=0.5 m²`, `<=1%`, `<=0.08 m` thick, `<=0.12 m` deep). Legacy `conservative`/`priority` still honour `providerOverlaps` conservatively if run on `plan-v3`. |
-| **WP6** `ResolvedBuildingPhysics` & entrance attachment | `src/world/PhysicalObjectContextResolver.ts`, `src/world/GeometryBuilder.ts`, `src/world/tiling/TiledStudyPipeline.ts`, `src/server/tiles/OfflineHengeloTileBaker.ts` | Populates `physicalGeometry` on every emitted building. Adds `projectPointOntoBuildingWall()` covering outer walls and courtyard hole walls (flipping courtyard normals *into* the courtyard). Indexes `replacedPartOsmNodeIds` for absorbed parts. Snaps 3DBAG-hosted entrances within `4.0 m`, flags `>4.0 m` honestly as `unresolved_distance` (no teleportation), flags dual-wall ties within `0.12 m` as `ambiguous_host`, leaves OSM-only entrances unchanged, and uses shifted physical position for tile ownership/collar inclusion. Writes `*.sqlite.physical-objects.json` diagnostics sidecar. |
-| **WP7** Corrected & extended comparison tooling | `scripts/compare-3dbag-policies.ts`, `scripts/compare-3dbag.ts` | Fixes `buildingTriangles` (`triangles.buildings`), `totalDecodedTriangles` (`decoded`), `buildingBatches` vs `buildingDraws`, `buildingVertices`, `totalDecodedVertices`, and `nonBuildingNonFoliageChangedTiles`. Adds `retained`, resolved `physicalAreaM2`/`pctPhysicalArea`, `groupReplacedCount`/`groupReplacedPartsTotal`, `independentParts`, and aggregated `entranceAttachment`. Exports `buildGeometryDeltaSummary` / `summarizeAudits` for regression testing. |
+| **1. Identity before procedural validation** | `src/types/MapFeature.ts`, `src/server/osm/OverijsselOsmStore.ts`, `src/world/LocalGeoJsonProvider.ts`, `src/world/GeometryBuilder.ts` | Added `BagRefClaim` (`sourceId`, `role`, `ref`) and `BuildingFeature.bagRefClaims` / `proceduralInvalidReason`. `convertBuildingMembers()` collects normalized `ref:bag` claims across ways, `type=building` relations, outline members, multipolygons, and outer ways before outer-tag suppression. `LocalGeoJsonProvider.ts` strips `_bagRefClaims` in `cleanLegacyOsmTags()` (OSM-only invariance) and defers procedural ring/interval rejection for `ref:bag`-bearing features until procedural fallback actually runs. `GeometryBuilder.ts` bypasses procedural ring/interval checks when `importedShell` is present and merges `constituentSourceIds` + `bagRefClaims` source IDs into `InspectableFeatureInfo.sourceFeatureIds`. |
+| **2. Unconditional best-source selection (`3dbag-v8-auth`)** | `src/server/tiles/BagProvider.ts`, `scripts/bake-regional-pilot.ts`, `scripts/compare-3dbag-policies.ts` | Versioned provider identity to `3dbag-v8-auth-<sha>-<context>` requiring `plan-v4` screening. `selectShell()` selects `LoD 2.2 -> 1.3 -> 1.2` with genuine mesh/source integrity checks only; OSM footprint similarity, centroid offset, bounding box, height disagreement, disconnected outlines, and part arrangement can no longer veto a resolved model (OSM metrics remain in audit output for diagnostics). Union-Find collapses repeated claims per logical owner while keeping distinct independent-`ref:bag` parts separate and surfacing conflicts (`conflictingClaimIds`) as `ambiguous`. |
+| **3. Reserve 3DBAG first & trim intruding procedural fallbacks** | `src/server/tiles/BagProvider.ts` | Emits each matched 3DBAG model once with tile fragments over its actual physical extent (`union(osmBox, bagBox)` BFS). Suppresses duplicate procedural hosts, absorbed parts (including enclosed elevated towers/spires), and remainders while keeping separate buildings, open passages (`tunnel=building_passage`), and vertically disjoint canopies (`roof`, `carport`, `canopy`, `grandstand`, `shelter`). Trims horizontally & vertically overlapping procedural OSM fallbacks against reserved 3DBAG solids (`pc.difference` + sub-0.1 mm hairline-spike cleanup in `cleanTrimmedRing`) and records `trimmedAreaM2` / `trimmedByIds` on the fallback audit. Surfaces genuine 3DBAG-vs-3DBAG overlaps explicitly as `reason: 'conflict'` with both source IDs (`conflict.otherId` / `otherRef`). |
+| **4. Logical-owner `plan-v4` screening** | `scripts/3dbag/logical_refs.py`, `scripts/3dbag/test_logical_refs.py`, `scripts/3dbag/prepare.py`, `scripts/3dbag/screen.py`, `scripts/3dbag/test_screen.py` | Extracted pure-stdlib `logical_refs.py` (`compute_logical_ambiguous_bag_refs`) using Union-Find across `type=building` relations, outlines, multipolygons, and outer ways. `screen.py` (`plan-v4`) reuses existing `prepared-v3.sqlite`, recomputes & replaces the `ambiguous` table directly from `overijssel.sqlite`, expands nested multipolygon relations, indexes relation/outer-way/part `ref:bag`s, and retains `plan-v3` non-destructive `providerOverlaps` & open-air infrastructure checks. |
+| **5. `ResolvedBuildingPhysics`, entrances & diagnostics** | `src/world/BuildingShell.ts`, `src/world/PhysicalObjectContextResolver.ts`, `src/world/tiling/TiledStudyPipeline.ts`, `scripts/3dbag/diagnose_landmarks.py`, `scripts/compare-3dbag-policies.ts`, `scripts/compare-3dbag.ts` | Preserves `ResolvedBuildingPhysics` outer & courtyard-hole entrance snapping (`4.0 m` guard, `unresolved_distance` / `ambiguous_host`, shifted tile ownership, `*.sqlite.physical-objects.json` sidecar), read-only `diagnose_landmarks.py`, and corrected geometry-cost comparison reporting. Preserves OSM-only default, `3dbag-v6`, `3dbag-v6-priority`, disabled `--3dbag-regularize`, and `OSMTILE1` v1 format. |
 
 ### Known limitations
 
 - Buildings lacking a single unambiguous valid `ref:bag` or absent/invalid in `3DBAG v20250903` remain procedural OSM.
 - Entrances whose resolved physical 3DBAG wall is `>4.0 m` from the OSM node remain at the OSM anchor and are reported as `unresolved_distance`.
-- `resolveAuthoritative()` requires a `plan-v3` screened index (`screen.py` run on `prepared-v3.sqlite`); `plan-v2` is rejected cleanly with an explicit error.
+- `resolveAuthoritative()` requires a `plan-v4` screened index (`screen.py` run on `prepared-v3.sqlite`); `plan-v2` and `plan-v3` are rejected cleanly with an explicit error.
 - `--3dbag-regularize` remains disabled and unchanged.
 
 ---
 
-## 4. Verification Status (2026-12-19, Linux x64 Sandbox)
+## 4. Verification Status (2026-12-20, Linux x64 Sandbox)
 
 ### Passed in sandbox (synthetic & fixture data)
 
-- `node --import tsx --test src/world/AuthoritativeBuildingGeometry.test.ts`: **12/12 passed** (all 13 Section 12 categories: substantial footprint & asymmetric centroid acceptance vs disjoint wrong-ID rejection; `+8 m` beyond former `±2 m` envelope; `+6 m` cross-shard/tile discovery & clipping with zero unpaired seam vertices; complex church with elevated `min_height=15` bell tower resolved *without* procedural assembly and preserving picking provenance; independent-`ref:bag` child part; courtyard multipolygon hole preservation & inward-normal courtyard entrance snapping; `building_passage` fallback vs disjoint canopy sibling preservation; WP5 raw unlinked overlap, shared-wall sliver waiver, genuine bag-vs-bag and bag-vs-osm fallbacks; infrastructure `crossing-road`/`crossing-railway` rejection; absorbed-part-node entrance snapping, `>4.0 m` `unresolved_distance`, and unchanged OSM-only entrances; determinism, OSM-only invariance, `plan-v3` requirement, and CLI arg checks; WP7 `compare-3dbag-policies.ts` reporting math).
-- `node --import tsx --test src/world/AuthoritativeBuildingGeometry.test.ts src/world/BagProvider.test.ts src/world/LocalPhysicalObjects.test.ts`: **42/42 passed**.
-- `node --import tsx --test src/world/BuildingVolumes.test.ts src/world/MissingBuildingRemediation.test.ts src/world/BuildingBatching.test.ts src/world/BuildingReview.test.ts`: **28/28 passed**.
-- `python3 -m py_compile scripts/3dbag/screen.py scripts/3dbag/test_screen.py scripts/3dbag/diagnose_landmarks.py scripts/3dbag/test_diagnose_landmarks.py` and `PYTHONPATH=scripts/3dbag python3 -m unittest scripts/3dbag/test_diagnose_landmarks.py scripts/3dbag/test_diagnose.py`: **5/5 passed**.
+- `node --import tsx --test src/world/Authoritative3dbagResolution.test.ts src/world/AuthoritativeBuildingGeometry.test.ts src/world/BagProvider.test.ts`: **39/39 passed** — including all 7 end-to-end TDD cases in `Authoritative3dbagResolution.test.ts` (Case 1 relation vs outline `ref:bag` equivalence + picking provenance; Case 2 multipolygon relation vs outer-way `ref:bag` equivalence; Case 3 disconnected OSM polygons + single BAG model; Case 4 contradictory OSM `height`/`min_height` and bowtie ring surviving under 3DBAG while failing on procedural controls; Case 5 procedural neighbour trimming across reversed feature order and independent West/East shard boundary; Case 6 stepped 3D church `18 m` hall + `48 m` tower decoded roof/wall/picking verification + reversed OSM-taller-than-3DBAG height control; Case 7 conflicting claims, duplicate owners, explicit dual-ID 3DBAG-vs-3DBAG conflicts, quality/missing fallbacks, `3dbag-v8-auth`/`plan-v4` contract, and OSM-only invariance).
+- 12-suite building/store/tiling/seam regression run (`Authoritative3dbagResolution`, `AuthoritativeBuildingGeometry`, `BagProvider`, `BuildingVolumes`, `BuildingBatching`, `BuildingReview`, `MissingBuildingRemediation`, `LocalPhysicalObjects`, `GeometryBuilder`, `OverijsselOfflineStore`, `TilingM1bBakeAndVerify`, `TilingRegionalSeams`): **116 passed, 0 failed, 2 skipped** (canonical offline Hengelo SQLite tests skipped when canonical DB is absent).
+- `python3 -m unittest discover -s scripts/3dbag -p "test_logical_refs.py" -v` (**2/2 passed**), `python3 -m unittest discover -s scripts/3dbag -p "test_diagnose_landmarks.py" -v` (**3/3 passed**), and `python3 -m py_compile scripts/3dbag/logical_refs.py scripts/3dbag/prepare.py scripts/3dbag/screen.py scripts/3dbag/test_logical_refs.py scripts/3dbag/test_prepare.py scripts/3dbag/test_screen.py`.
 
 ### Unverified locally (requires owner Windows environment)
 
-- Python geospatial tests `test_screen.py` and `test_prepare.py` (sandbox Python lacks `shapely`/`pyproj`/`numpy`).
-- Canonical nine-shard Twente `plan-v3` screening (`screened-v3.sqlite`), `--3dbag-authoritative` bake (`3dbag-v7-auth`), real-data `diagnose_landmarks.py` & `diagnose_rejections.py`, real-data `compare-3dbag-policies.ts` & `compare-3dbag.ts`, and interactive visual/hardware QA.
+- Python geospatial tests `test_prepare.py` and `test_screen.py` (sandbox Python lacks `shapely`/`pyproj`/`numpy`).
+- Canonical nine-shard Twente `plan-v4` screening (`screened-v4-plan-v4.sqlite`), `--3dbag-authoritative` (`3dbag-v8-auth`) bake, `verify-regional-mosaic.ts`, real-data `diagnose_landmarks.py` & `diagnose_rejections.py`, real-data `compare-3dbag-policies.ts` & `compare-3dbag.ts`, and interactive visual/hardware QA.
 
 ---
 
-## 5. Windows PowerShell Owner Verification Commands (Deliverable 9)
+## 5. Windows PowerShell Owner Verification Commands
 
-Adjust paths if your local `data/3dbag` or `data/osm` directories use different names.
+All commands write to **fresh** outputs and never overwrite previously accepted assets. Existing `data/3dbag/prepared-v3.sqlite` is reused directly because `screen.py` (`plan-v4`) recomputes the logical-owner `ambiguous` table from `overijssel-261114-8ae28196.sqlite`.
 
-### Step 1 — Run Python unit tests (uses existing Python 3.12 venv)
+### Step 1 — Run Python and TypeScript regression tests
 
 ```powershell
 $py = ".\.venv-3dbag\Scripts\python.exe"
 $env:PYTHONPATH = "scripts\3dbag"
-& $py -m unittest scripts/3dbag/test_screen.py scripts/3dbag/test_prepare.py scripts/3dbag/test_diagnose.py scripts/3dbag/test_diagnose_landmarks.py
+
+& $py -m unittest scripts/3dbag/test_logical_refs.py scripts/3dbag/test_prepare.py scripts/3dbag/test_screen.py scripts/3dbag/test_diagnose_landmarks.py
+
+node --import tsx --test src/world/Authoritative3dbagResolution.test.ts src/world/AuthoritativeBuildingGeometry.test.ts src/world/BagProvider.test.ts
 ```
 
-### Step 2 — Screen existing `prepared-v3.sqlite` with `plan-v3` (no re-download or re-prepare)
+### Step 2 — Screen existing `prepared-v3.sqlite` with `plan-v4` into a fresh SQLite file
 
 ```powershell
 & $py scripts/3dbag/screen.py `
   data/3dbag/prepared-v3.sqlite `
   data/osm/overijssel-261114-8ae28196.sqlite `
-  data/3dbag/screened-v3-plan-v3.sqlite
+  data/3dbag/screened-v4-plan-v4.sqlite
 ```
 
-### Step 3 — Run read-only landmark baseline diagnostic on existing `3dbag-v6-priority`
-
-```powershell
-& $py scripts/3dbag/diagnose_landmarks.py `
-  data/3dbag/screened-v3-plan-v3.sqlite `
-  data/osm/overijssel-261114-8ae28196.sqlite `
-  data/osm/tkt055-3dbag-v6-priority `
-  --out data/reports/tkt056-landmarks-v6-priority.json
-```
-
-### Step 4 — Bake canonical 9-shard Twente study area with `--3dbag-authoritative`
+### Step 3 — Bake the canonical 9-shard Twente grid (`12x12` tiles) with `--3dbag-authoritative` into a fresh output directory
 
 ```powershell
 node --import tsx scripts/bake-regional-pilot.ts `
-  --preset=twente-study-9 `
-  --3dbag=data/3dbag/screened-v3-plan-v3.sqlite `
+  --preset=twente-pilot `
+  --cols=12 `
+  --rows=12 `
+  --center-lon=6.845 `
+  --center-lat=52.24 `
+  --3dbag=data/3dbag/screened-v4-plan-v4.sqlite `
   --3dbag-authoritative `
-  --out-dir=data/osm/tkt056-3dbag-v7-auth
+  --out-dir=data/osm/tkt056-3dbag-v8-auth
 ```
 
-*(If your 9-shard study preset name differs, pass the same `--preset` / `--center-lon` / `--center-lat` / `--cols` / `--rows` flags used for `tkt055-3dbag-v6-priority`.)*
-
-### Step 5 — Run matched comparisons and landmark/rejection diffs
+### Step 4 — Verify structural & binary tile integrity of the fresh mosaic
 
 ```powershell
-# Policy comparison: conservative v6 vs authoritative v7-auth
-node --import tsx scripts/compare-3dbag-policies.ts `
-  data/osm/tkt055-3dbag-v6 `
-  data/osm/tkt056-3dbag-v7-auth `
-  data/reports/tkt056-compare-v6-vs-v7-auth.json
+node --import tsx scripts/verify-regional-mosaic.ts `
+  --index=data/osm/tkt056-3dbag-v8-auth/mosaic.json
+```
 
-# Policy comparison: priority v6-priority vs authoritative v7-auth
+### Step 5 — Run matched comparisons and landmark/rejection diagnostics (fresh report outputs)
+
+```powershell
+# Policy comparison: v6-priority vs authoritative v8-auth
 node --import tsx scripts/compare-3dbag-policies.ts `
   data/osm/tkt055-3dbag-v6-priority `
-  data/osm/tkt056-3dbag-v7-auth `
-  data/reports/tkt056-compare-v6-priority-vs-v7-auth.json
+  data/osm/tkt056-3dbag-v8-auth `
+  data/reports/tkt056-compare-v6-priority-vs-v8-auth.json
 
-# Full OSM-only baseline vs authoritative v7-auth
+# Full OSM-only baseline vs authoritative v8-auth
 node --import tsx scripts/compare-3dbag.ts `
   data/osm/tkt053-candidate-v2 `
-  data/osm/tkt056-3dbag-v7-auth `
-  data/reports/tkt056-compare-osm-vs-v7-auth.json
+  data/osm/tkt056-3dbag-v8-auth `
+  data/reports/tkt056-compare-osm-vs-v8-auth.json
 
 # Remaining rejections diagnostic
 & $py scripts/3dbag/diagnose_rejections.py `
-  data/3dbag/screened-v3-plan-v3.sqlite `
-  data/osm/tkt056-3dbag-v7-auth `
-  --out data/reports/tkt056-rejections-v7-auth.json
+  data/3dbag/screened-v4-plan-v4.sqlite `
+  data/osm/tkt056-3dbag-v8-auth `
+  --out data/reports/tkt056-rejections-v8-auth.json
 
-# Landmark recovery & regression diff: v6-priority -> v7-auth
+# Landmark recovery & regression diff: v6-priority -> v8-auth
 & $py scripts/3dbag/diagnose_landmarks.py `
-  data/3dbag/screened-v3-plan-v3.sqlite `
+  data/3dbag/screened-v4-plan-v4.sqlite `
   data/osm/overijssel-261114-8ae28196.sqlite `
   data/osm/tkt055-3dbag-v6-priority `
-  --compare data/osm/tkt056-3dbag-v7-auth `
-  --out data/reports/tkt056-landmarks-compare.json
+  --compare data/osm/tkt056-3dbag-v8-auth `
+  --out data/reports/tkt056-landmarks-compare-v8.json
 ```
 
-### Step 6 — Start interactive visual QA server
+### Step 6 — Start interactive visual QA server against the fresh mosaic
 
 ```powershell
-$env:OVERIJSSEL_REGIONAL_MOSAIC_PATH = "data/osm/tkt056-3dbag-v7-auth/mosaic.json"
+$env:OVERIJSSEL_REGIONAL_MOSAIC_PATH = "data/osm/tkt056-3dbag-v8-auth/mosaic.json"
 npm run dev
 ```
 
 Focus visual QA on:
-1. Top recovered landmarks (`topRecovered` in `tkt056-landmarks-compare.json` — especially churches, historic buildings, towers, and multipolygon complexes).
-2. Large complexes previously rejected for `crossing-road` or `provider-overlap`.
-3. Enschede Centraal and other stations (canopies, passages, picking provenance).
+1. Churches, towers, historic landmarks, and multipolygon/relation-tagged buildings (verifying stepped 3D roof/tower silhouettes and picking provenance).
+2. Unmatched procedural neighbours adjacent to 3DBAG buildings (verifying trimmed remainders without overlap or 3DBAG deformation).
+3. Enschede Centraal and other stations (canopies, `building_passage` openings, picking provenance).
 4. Courtyard buildings and entrances on shifted 3DBAG walls (plus any `unresolved_distance` diagnostics).
-5. Buildings extending beyond `±2 m` across tile and shard boundaries.
-6. Any regressed entries (`regressed.entries` in `tkt056-compare-v6-priority-vs-v7-auth.json`).
+5. Buildings extending across tile and shard boundaries, and any `reason='conflict'` dual-ID 3DBAG-vs-3DBAG conflicts.

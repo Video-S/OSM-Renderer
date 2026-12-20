@@ -551,6 +551,7 @@ function cleanLegacyOsmTags(props: RawGeoJsonProperties): RawGeoJsonProperties {
   delete copy._nodeIds;
   delete copy._nodeIdsByPart;
   delete copy._ringNodeIds;
+  delete copy._bagRefClaims;
   if (Array.isArray(copy.nodes)) {
     copy.nodes = [...copy.nodes];
   }
@@ -558,6 +559,52 @@ function cleanLegacyOsmTags(props: RawGeoJsonProperties): RawGeoJsonProperties {
     copy.nodeIds = [...copy.nodeIds];
   }
   return copy;
+}
+
+function parseBagRefClaims(
+  props: RawGeoJsonProperties,
+  sourceFeatureId: string,
+): import('../types/MapFeature').BagRefClaim[] | undefined {
+  const claims: import('../types/MapFeature').BagRefClaim[] = [];
+  const seen = new Set<string>();
+  const add = (
+    sourceId: string,
+    raw: string,
+    role: import('../types/MapFeature').BagRefClaim['role'],
+  ) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const key = `${sourceId}|${role}|${trimmed}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    claims.push({ sourceId, raw: trimmed, role });
+  };
+  if (props['ref:bag'] !== undefined && props['ref:bag'] !== null) {
+    add(sourceFeatureId, String(props['ref:bag']), 'feature');
+  }
+  const rawList = props._bagRefClaims;
+  if (rawList) {
+    try {
+      const parsed = typeof rawList === 'string' ? JSON.parse(rawList) : rawList;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (
+            item &&
+            typeof item.sourceId === 'string' &&
+            typeof item.raw === 'string' &&
+            (item.role === 'feature' ||
+              item.role === 'building_relation' ||
+              item.role === 'multipolygon_outer')
+          ) {
+            add(item.sourceId, item.raw, item.role);
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed internal claim metadata
+    }
+  }
+  return claims.length > 0 ? claims : undefined;
 }
 
 function alignRingOsmNodeIds(
@@ -1883,23 +1930,36 @@ export class LocalGeoJsonProvider implements MapDataProvider {
           continue;
         }
 
+        const bagRefClaims = parseBagRefClaims(props, id);
+        const deferProceduralValidation = Boolean(
+          parseOptions?.resolveBuildingPhysics && bagRefClaims && bagRefClaims.length > 0,
+        );
+
         const rawRings = this.extractPolygonRings(geom, coords);
         if (rawRings.length === 0) {
           recordRejected('degenerate_building_polygon (< 3 points)', id);
           continue;
         }
 
-        const validRawRings: [number, number][][][] = [];
+        const validRawRings: Array<{ rings: [number, number][][]; invalidReason?: string }> = [];
         let lastRejectionReason = 'degenerate_building_polygon (< 3 points or zero area)';
         for (const polyRings of rawRings) {
           const outer = polyRings[0];
           if (!outer || outer.length < 3 || computeRingArea2D(outer) < 0.05) {
             lastRejectionReason = 'degenerate_building_polygon (< 3 points or zero area)';
+            if (deferProceduralValidation && outer && outer.length >= 3) {
+              validRawRings.push({ rings: [outer], invalidReason: lastRejectionReason });
+            }
             continue;
           }
           if (hasPolygonRingSelfIntersection(outer)) {
-            parseOptions?.onRejectedBuildingRing?.(id,outer);
+            if (!deferProceduralValidation) {
+              parseOptions?.onRejectedBuildingRing?.(id, outer);
+            }
             lastRejectionReason = 'invalid_self_intersecting_building_polygon';
+            if (deferProceduralValidation) {
+              validRawRings.push({ rings: [outer], invalidReason: lastRejectionReason });
+            }
             continue;
           }
           const validHoles: [number, number][][] = [];
@@ -1914,7 +1974,7 @@ export class LocalGeoJsonProvider implements MapDataProvider {
               validHoles.push(hole);
             }
           }
-          validRawRings.push([outer, ...validHoles]);
+          validRawRings.push({ rings: [outer, ...validHoles] });
         }
 
         if (validRawRings.length === 0) {
@@ -1922,18 +1982,25 @@ export class LocalGeoJsonProvider implements MapDataProvider {
           continue;
         }
 
-        const rings = validRawRings;
         let addedAny = false;
-        for (let partIdx = 0; partIdx < rings.length; partIdx++) {
-          const ring = rings[partIdx];
-          if (ring.length > 0 && ring[0].length >= 3 && computeRingArea2D(ring[0]) >= 0.05) {
-            const measurement = dimensions(props, ring[0], this.defaultHeight(props), this.levelHeightMeters);
-            if (!measurement) {
-              lastRejectionReason = 'contradictory_building_interval';
-              continue;
+        for (let partIdx = 0; partIdx < validRawRings.length; partIdx++) {
+          const { rings: ring, invalidReason: ringInvalidReason } = validRawRings[partIdx];
+          if (ring.length > 0 && ring[0].length >= 3 && (ringInvalidReason || computeRingArea2D(ring[0]) >= 0.05)) {
+            const rawMeasurement = dimensions(props, ring[0], this.defaultHeight(props), this.levelHeightMeters);
+            let proceduralInvalidReason = ringInvalidReason;
+            if (!rawMeasurement) {
+              if (!deferProceduralValidation) {
+                lastRejectionReason = 'contradictory_building_interval';
+                continue;
+              }
+              proceduralInvalidReason ??= 'contradictory_building_interval';
             }
+            const buildingDims = rawMeasurement ?? {
+              height: this.defaultHeight(props),
+              minHeight: 0,
+            };
             const outerRingNodeIds =
-              partIdx === 0 && geom.type === 'Polygon'
+              partIdx === 0 && geom.type === 'Polygon' && !ringInvalidReason
                 ? alignRingOsmNodeIds(ring[0].length, props)
                 : undefined;
             buildings.push({
@@ -1943,7 +2010,7 @@ export class LocalGeoJsonProvider implements MapDataProvider {
               name: props.name,
               footprint: ring,
               outerRingOsmNodeIds: outerRingNodeIds,
-              ...measurement,
+              ...buildingDims,
               buildingType: String(isPart(props) ? props['building:part'] : props.building || classification.subtype || 'yes'),
               buildingArchetype: classification.buildingArchetype,
               isRoofOnly: classification.isRoofOnly,
@@ -1951,6 +2018,8 @@ export class LocalGeoJsonProvider implements MapDataProvider {
               cartoLabel: classification.cartoLabel,
               primaryTag: classification.primaryTag,
               osmTags: cleanLegacyOsmTags(props),
+              ...(bagRefClaims ? { bagRefClaims } : {}),
+              ...(proceduralInvalidReason ? { proceduralInvalidReason } : {}),
             });
             diagnostics.parsedFeatureParts!.byCategory.buildings++;
             diagnostics.parsedFeatureParts!.total++;
@@ -2812,9 +2881,21 @@ export class LocalGeoJsonProvider implements MapDataProvider {
 
     let resolved: BuildingFeature[];
     if (parseOptions?.resolveBuildingPhysics) {
-      resolved = parseOptions.resolveBuildingPhysics(buildings, (subset) =>
-        resolveBuildings(subset, parseOptions?.onBuildingGroup),
-      );
+      resolved = parseOptions.resolveBuildingPhysics(buildings, (subset) => {
+        const validProcedural: BuildingFeature[] = [];
+        for (const b of subset) {
+          if (b.proceduralInvalidReason) {
+            const sid = b.sourceFeatureId || b.id;
+            if (b.proceduralInvalidReason === 'invalid_self_intersecting_building_polygon' && b.footprint[0]) {
+              parseOptions?.onRejectedBuildingRing?.(sid, b.footprint[0]);
+            }
+            recordRejected(b.proceduralInvalidReason, sid);
+            continue;
+          }
+          validProcedural.push(b);
+        }
+        return resolveBuildings(validProcedural, parseOptions?.onBuildingGroup);
+      });
     } else {
       resolved = resolveBuildings(buildings, parseOptions?.onBuildingGroup);
       parseOptions?.onBuildingVolumes?.(buildings, resolved);

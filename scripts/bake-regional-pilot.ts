@@ -153,7 +153,7 @@ export function parseRegionalPilotBakeArgs(
     throw new Error('--3dbag-priority requires --3dbag=<screened.sqlite>');
   }
   if (bagAuthoritative && !bagPath) {
-    throw new Error('--3dbag-authoritative requires --3dbag=<screened-plan-v3.sqlite>');
+    throw new Error('--3dbag-authoritative requires --3dbag=<screened-plan-v4.sqlite>');
   }
   if (bagPriority && bagAuthoritative) {
     throw new Error('--3dbag-priority and --3dbag-authoritative are mutually exclusive');

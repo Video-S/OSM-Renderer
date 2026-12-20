@@ -8,6 +8,13 @@ import numpy as np
 from pyproj import Transformer
 from shapely.geometry import Polygon
 from download import digest, BASE
+from logical_refs import (
+    ABSENT_OSM_BUILDINGS,
+    _is_active_osm_building,
+    compute_logical_ambiguous_bag_refs,
+    extract_bag_refs,
+    normalize_bag_ref,
+)
 
 utm = Transformer.from_crs(28992, 25832, always_xy=True)
 lods = ("1.2", "1.3", "2.2")
@@ -49,47 +56,6 @@ PARTIAL_COVERAGE_PW_REASONS = frozenset(
         "_HIGHEST_YET_INSUFFICIENT_COVERAGE",
     )
 )
-ABSENT_OSM_BUILDINGS = frozenset(
-    (
-        "no",
-        "demolished",
-        "razed",
-        "removed",
-        "destroyed",
-        "proposed",
-        "planned",
-        "construction",
-    )
-)
-
-
-def normalize_bag_ref(raw):
-    """Normalize a single OSM ref:bag value to a 16-digit BAG identifier, or None."""
-    if raw is None:
-        return None
-    s = str(raw).strip()
-    if s.startswith("NL.IMBAG.Pand."):
-        s = s[len("NL.IMBAG.Pand.") :]
-    if re.fullmatch(r"[0-9]{16}", s):
-        return s
-    # Dutch municipality codes < 1000 (including all of Overijssel) start with '0'; editors
-    # occasionally strip the leading zero from a 16-digit Pand ID (positions 5-6 == '10').
-    if re.fullmatch(r"[1-9][0-9]{2}10[0-9]{10}", s):
-        return "0" + s
-    return None
-
-
-def extract_bag_refs(raw):
-    """Extract normalized 16-digit BAG IDs from a raw OSM ref:bag tag (including multi-ID tags)."""
-    if raw is None:
-        return set()
-    s = str(raw)
-    out = set(re.findall(r"(?<!\d)[0-9]{16}(?!\d)", s))
-    for part in re.split(r"[;,|\s]+", s):
-        norm = normalize_bag_ref(part)
-        if norm:
-            out.add(norm)
-    return out
 
 
 def _finite_float(val):
@@ -333,18 +299,6 @@ def tile(job):
     return rows
 
 
-def _is_active_osm_building(tags):
-    b = str(tags.get("building", "")).strip().lower()
-    if not b or b in ABSENT_OSM_BUILDINGS:
-        return False
-    if tags.get("construction") == "building":
-        return False
-    for k in ABSENT_OSM_BUILDINGS:
-        if k != "no" and tags.get(k) == "yes":
-            return False
-    return True
-
-
 def prepare(root, index, out, workers):
     started = time.perf_counter()
     manifest = json.loads((root / "manifest.json").read_text())
@@ -355,16 +309,7 @@ def prepare(root, index, out, workers):
         raise FileExistsError(out)
     with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as src:
         osm = dict(src.execute("select key,value from metadata"))
-        counts = Counter()
-        for table in ("ways", "relations"):
-            for (tags,) in src.execute(
-                f"""select tags_json from {table} where tags_json like '%"ref:bag"%'"""
-            ):
-                t = json.loads(tags)
-                # Count only active building hosts globally; building:part members sharing their
-                # parent host's ref:bag are validated locally in BagProvider.ts.
-                if _is_active_osm_building(t):
-                    counts.update(extract_bag_refs(t.get("ref:bag", "")))
+        ambiguous_ids = compute_logical_ambiguous_bag_refs(src)
     with closing(sqlite3.connect(tmp)) as db:
         db.executescript(
             """create table buildings(id text primary key,x real,Xmax real,z real,Zmax real,status text,payload blob);
@@ -373,7 +318,7 @@ def prepare(root, index, out, workers):
         create table metadata(info text);"""
         )
         db.executemany(
-            "insert into ambiguous values(?)", [(k,) for k, n in counts.items() if n > 1]
+            "insert into ambiguous values(?)", [(k,) for k in ambiguous_ids]
         )
         jobs = [
             (root / pathlib.Path(t["cj_download"]).name, t["cj_sha256"])

@@ -120,6 +120,25 @@ class Conflicts(unittest.TestCase):
             b.execute("insert into relation_rtree values(500,6,7,52,53)")
             way(52, [(x9 - 2, -N + 3), (x9 + 22, -N + 3)], {"highway": "service"})
 
+            # 10: multipolygon where sole ref:bag lives on the outer way + pre-existing road crossing -> NOT vetoed in plan-v4
+            x10 = E + 135
+            r10_outer = [[x10, -N], [x10 + 12, -N], [x10 + 12, -N + 12], [x10, -N + 12], [x10, -N]]
+            a.execute(
+                "insert into buildings values(?,?,?,?,?,?,?)",
+                ("0153100000300010", "2.2", zlib.compress(json.dumps(dict(outline=[r10_outer])).encode()), x10, x10 + 12, -N, -N + 12),
+            )
+            way(60, r10_outer, {"building": "commercial", "ref:bag": "0153100000300010"})
+            b.execute(
+                "insert into relations values(?,?,?)",
+                (
+                    501,
+                    json.dumps([{"type": "way", "ref": 60, "role": "outer"}]),
+                    json.dumps({"type": "multipolygon", "building": "commercial"}),
+                ),
+            )
+            b.execute("insert into relation_rtree values(501,6,7,52,53)")
+            way(61, [(x10 - 2, -N + 5), (x10 + 14, -N + 5)], {"highway": "service"})
+
             for db in (a, b):
                 db.commit()
                 db.close()
@@ -139,12 +158,15 @@ class Conflicts(unittest.TestCase):
                     "7": "2.2",
                     "8": "2.2",
                     "9": "2.2",
+                    "0153100000300010": "2.2",
                 },
             )
             p0 = json.loads(zlib.decompress(db.execute("select payload from buildings where id='0'").fetchone()[0]))
             self.assertEqual(p0["providerOverlaps"][0]["id"], "1")
             meta = json.loads(db.execute("select info from metadata").fetchone()[0])
-            self.assertEqual(meta["screen"]["policy"], "plan-v3")
+            self.assertEqual(meta["screen"]["policy"], "plan-v4")
+            amb = [r[0] for r in db.execute("select id from ambiguous")]
+            self.assertEqual(amb, [], "Outer-way + multipolygon pair must collapse to 1 logical owner (not ambiguous)")
             db.close()
             with self.assertRaises(FileExistsError):
                 screen(raw, osm, out)

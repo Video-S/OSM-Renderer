@@ -338,10 +338,20 @@ export interface InspectableFeatureInfo {
   osmTags: Record<string, string | number | boolean>;
 }
 
+export interface BagRefClaim {
+  sourceId: string;
+  raw: string;
+  role: 'feature' | 'building_relation' | 'multipolygon_outer';
+}
+
 export interface BuildingFeature {
   importedShell?: import('../world/BuildingShell').BuildingShell;
   /** Authoritative resolved physical geometry (3DBAG or procedural OSM) for downstream bounds, slicing, and entrance attachment. */
   physicalGeometry?: import('../world/BuildingShell').ResolvedBuildingPhysics;
+  /** Preserved ref:bag identity evidence collected across ways, type=building relations, multipolygons, and outer ways before procedural filtering. */
+  bagRefClaims?: BagRefClaim[];
+  /** Deferred procedural OSM validity error when a ref:bag-bearing feature is retained until authoritative physical resolution completes. */
+  proceduralInvalidReason?: string;
   roofPlan?: ReturnType<typeof import('../world/BuildingVolumes').dimensions>['roofPlan'];
   parentId?: string;
   association?: 'relation' | 'contained' | 'orphan' | 'ambiguous';

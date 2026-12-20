@@ -8,6 +8,7 @@
 
 ## Interfaces
 
+- [BagRefClaim](interfaces/BagRefClaim.md)
 - [BarrierFeature](interfaces/BarrierFeature.md)
 - [BarrierProfileVertex3D](interfaces/BarrierProfileVertex3D.md)
 - [BarrierStructuralContext](interfaces/BarrierStructuralContext.md)

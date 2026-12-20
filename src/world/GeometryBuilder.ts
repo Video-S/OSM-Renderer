@@ -4865,18 +4865,21 @@ export class GeometryBuilder {
     for (const bldg of data.buildings) {
       try {
         if (bldg.fullFootprint && bldg.id.startsWith(bldg.sourceFeatureId+'-') && bldg.id.slice(bldg.sourceFeatureId.length+1).includes('-clip-')) continue;
+        const imported = bldg.importedShell;
         if (tileClipBounds && !this.options.clipBuildingMeshes) {
-          const centroid = getRingsBBoxCentroid(bldg.footprint);
+          const centroid = getRingsBBoxCentroid(
+            bldg.physicalGeometry?.footprint ?? imported?.outline ?? bldg.footprint,
+          );
           if (!centroid || !pointInHalfOpenBox(centroid[0], centroid[1], tileClipBounds)) {
             continue;
           }
         }
-        const shape = createShapeFromRings(bldg.fullFootprint ?? bldg.footprint);
-        if (!shape) continue;
+        const shape = imported ? null : createShapeFromRings(bldg.fullFootprint ?? bldg.footprint);
+        if (!imported && !shape) continue;
 
-        const effectiveHeight =
-          (bldg.importedShell?.height ?? bldg.height) * this.options.buildingHeightMultiplier;
-        const explicitMinH = (bldg.minHeight || 0) * this.options.buildingHeightMultiplier;
+        const scale = this.options.buildingHeightMultiplier;
+        const effectiveHeight = (imported?.height ?? bldg.height) * scale;
+        const explicitMinH = imported ? 0 : (bldg.minHeight || 0) * scale;
 
         const isRoofStructure = Boolean(
           bldg.isRoofOnly ||
@@ -4888,17 +4891,17 @@ export class GeometryBuilder {
         );
 
         const tags = bldg.osmTags ?? {};
-        const scale = this.options.buildingHeightMultiplier;
         const plan = bldg.roofPlan;
-        const supports = isRoofStructure && !explicitMinH && !tags['building:part'] && !plan?.roof;
-        const base = isRoofStructure && !explicitMinH
-          ? Math.max(0, effectiveHeight - (plan?.roof ?? 0)*scale - Math.min(0.85, effectiveHeight*0.15))
-          : explicitMinH;
+        const supports = !imported && isRoofStructure && !explicitMinH && !tags['building:part'] && !plan?.roof;
+        const base = imported
+          ? 0
+          : isRoofStructure && !explicitMinH
+            ? Math.max(0, effectiveHeight - (plan?.roof ?? 0)*scale - Math.min(0.85, effectiveHeight*0.15))
+            : explicitMinH;
         if (effectiveHeight <= base) continue;
-        const imported = bldg.importedShell;
         const shell = imported ? buildImportedShell(imported) : supports
-          ? generateOpenAirRoofWithPillars(shape, (bldg.fullFootprint ?? bldg.footprint)[0], effectiveHeight, false)
-          : new THREE.ExtrudeGeometry(shape, {depth: effectiveHeight-base, bevelEnabled:false})
+          ? generateOpenAirRoofWithPillars(shape!, (bldg.fullFootprint ?? bldg.footprint)[0], effectiveHeight, false)
+          : new THREE.ExtrudeGeometry(shape!, {depth: effectiveHeight-base, bevelEnabled:false})
               .rotateX(-Math.PI/2).translate(0,base,0);
         const hidden = internalWalls.get(bldg.id);
         if (!imported && hidden) omitSharedWalls(shell,hidden);
@@ -4953,14 +4956,23 @@ export class GeometryBuilder {
           .split(',')
           .filter(Boolean);
         const replacedParts = imported?.replacedPartIds ?? [];
+        const constituentIds = bldg.physicalGeometry?.constituentSourceIds ?? [];
+        const claimIds = (bldg.bagRefClaims ?? [])
+          .map((c) => c.sourceId)
+          .filter((sid) => sid && sid !== (bldg.sourceFeatureId || bldg.id));
         const buildingInfo: InspectableFeatureInfo = {
           sourceFeatureIds:
-            membership.length || bldg.parentId || replacedParts.length
+            membership.length || bldg.parentId || replacedParts.length || constituentIds.length || claimIds.length
               ? [
                   ...new Set(
-                    [bldg.sourceFeatureId || bldg.id, bldg.parentId, ...membership, ...replacedParts].filter(
-                      Boolean
-                    )
+                    [
+                      bldg.sourceFeatureId || bldg.id,
+                      bldg.parentId,
+                      ...membership,
+                      ...replacedParts,
+                      ...constituentIds,
+                      ...claimIds,
+                    ].filter(Boolean)
                   ),
                 ]
               : undefined,

@@ -6,7 +6,7 @@
 
 # Interface: MapFeatureDiagnostics
 
-Defined in: types/MapFeature.ts:627
+Defined in: types/MapFeature.ts:637
 
 ## Properties
 
@@ -14,7 +14,7 @@ Defined in: types/MapFeature.ts:627
 
 > **byGeometryType**: `object`
 
-Defined in: types/MapFeature.ts:732
+Defined in: types/MapFeature.ts:742
 
 Source features breakdown by GeoJSON geometry type
 
@@ -56,7 +56,7 @@ Source features breakdown by GeoJSON geometry type
 
 > `optional` **cartoSubtypesCount?**: `Record`\<`string`, `number`\>
 
-Defined in: types/MapFeature.ts:707
+Defined in: types/MapFeature.ts:717
 
 Count of classified features by human-readable OSM Carto subtype
 
@@ -66,7 +66,7 @@ Count of classified features by human-readable OSM Carto subtype
 
 > `optional` **clippingFailures?**: `object`
 
-Defined in: types/MapFeature.ts:698
+Defined in: types/MapFeature.ts:708
 
 Boolean clipping failures recorded during surface or road/path resolution
 
@@ -84,7 +84,7 @@ Boolean clipping failures recorded during surface or road/path resolution
 
 > `optional` **conflictingPlacementFallbacks?**: `object`
 
-Defined in: types/MapFeature.ts:764
+Defined in: types/MapFeature.ts:774
 
 Conservative surface fallbacks applied to features with conflicting vertical tags (Stage E4-T2)
 
@@ -102,7 +102,7 @@ Conservative surface fallbacks applied to features with conflicting vertical tag
 
 > **constructedMeshesCount**: `number`
 
-Defined in: types/MapFeature.ts:637
+Defined in: types/MapFeature.ts:647
 
 5. Total discrete Three.js meshes constructed in the scene graph
 
@@ -112,7 +112,7 @@ Defined in: types/MapFeature.ts:637
 
 > `optional` **featureLineage?**: `object`
 
-Defined in: types/MapFeature.ts:722
+Defined in: types/MapFeature.ts:732
 
 Feature processing outcomes and lineage tracking
 
@@ -146,7 +146,7 @@ Feature processing outcomes and lineage tracking
 
 > `optional` **featuresClippedByBoundary?**: `object`
 
-Defined in: types/MapFeature.ts:685
+Defined in: types/MapFeature.ts:695
 
 Features clipped or omitted at the loaded region boundary
 
@@ -168,7 +168,7 @@ Features clipped or omitted at the loaded region boundary
 
 > `optional` **featuresFullySubtracted?**: `object`
 
-Defined in: types/MapFeature.ts:692
+Defined in: types/MapFeature.ts:702
 
 Features completely removed by Boolean surface/carriageway subtraction
 
@@ -186,7 +186,7 @@ Features completely removed by Boolean surface/carriageway subtraction
 
 > **geometryPartsGenerated**: `object`
 
-Defined in: types/MapFeature.ts:669
+Defined in: types/MapFeature.ts:679
 
 3D geometry parts actually constructed in GeometryBuilder.buildScene()
 
@@ -240,7 +240,7 @@ Defined in: types/MapFeature.ts:669
 
 > **parsedByCategory**: `object`
 
-Defined in: types/MapFeature.ts:640
+Defined in: types/MapFeature.ts:650
 
 Counts of source features classified by category
 
@@ -286,7 +286,7 @@ Counts of source features classified by category
 
 > `optional` **parsedFeatureParts?**: `object`
 
-Defined in: types/MapFeature.ts:653
+Defined in: types/MapFeature.ts:663
 
 Parsed feature parts extracted during GeoJSON parsing (before 3D mesh generation)
 
@@ -340,7 +340,7 @@ Parsed feature parts extracted during GeoJSON parsing (before 3D mesh generation
 
 > `optional` **placementDiagnostics?**: [`InfrastructurePlacementDiagnostics`](InfrastructurePlacementDiagnostics.md)
 
-Defined in: types/MapFeature.ts:758
+Defined in: types/MapFeature.ts:768
 
 Semantic placement classification breakdown (Stage E4-T)
 
@@ -350,7 +350,7 @@ Semantic placement classification breakdown (Stage E4-T)
 
 > `optional` **planarValidation?**: `object`
 
-Defined in: types/MapFeature.ts:748
+Defined in: types/MapFeature.ts:758
 
 Post-build planar polygon layering & Z-fighting validation report
 
@@ -384,7 +384,7 @@ Post-build planar polygon layering & Z-fighting validation report
 
 > `optional` **railwayRendererFallback?**: `string`
 
-Defined in: types/MapFeature.ts:704
+Defined in: types/MapFeature.ts:714
 
 Observable railway renderer fallback reason when graph mode falls back to legacy (Stage E3-A1)
 
@@ -394,7 +394,7 @@ Observable railway renderer fallback reason when graph mode falls back to legacy
 
 > **rejectedInvalid**: `object`
 
-Defined in: types/MapFeature.ts:716
+Defined in: types/MapFeature.ts:726
 
 Features rejected due to malformed or degenerate coordinates
 
@@ -412,7 +412,7 @@ Features rejected due to malformed or degenerate coordinates
 
 > **skippedUnsupported**: `object`
 
-Defined in: types/MapFeature.ts:710
+Defined in: types/MapFeature.ts:720
 
 Features skipped due to unsupported tags or non-linear infrastructure
 
@@ -430,7 +430,7 @@ Features skipped due to unsupported tags or non-linear infrastructure
 
 > **sourceFeaturesClassified**: `number`
 
-Defined in: types/MapFeature.ts:631
+Defined in: types/MapFeature.ts:641
 
 2. Total source GeoJSON features successfully classified into a supported category
 
@@ -440,7 +440,7 @@ Defined in: types/MapFeature.ts:631
 
 > **sourceFeaturesReceived**: `number`
 
-Defined in: types/MapFeature.ts:629
+Defined in: types/MapFeature.ts:639
 
 1. Total raw GeoJSON Feature objects received from source data
 
@@ -450,7 +450,7 @@ Defined in: types/MapFeature.ts:629
 
 > **sourceFeaturesRendered**: `number`
 
-Defined in: types/MapFeature.ts:635
+Defined in: types/MapFeature.ts:645
 
 4. Total source features represented in the final 3D scene
 
@@ -460,7 +460,7 @@ Defined in: types/MapFeature.ts:635
 
 > `optional` **structuralContextDiagnostics?**: [`StructuralContextDiagnostics`](StructuralContextDiagnostics.md)
 
-Defined in: types/MapFeature.ts:761
+Defined in: types/MapFeature.ts:771
 
 Context-aware structural elevation breakdown for barriers & retaining walls (Stage E4-T2)
 
@@ -470,7 +470,7 @@ Context-aware structural elevation breakdown for barriers & retaining walls (Sta
 
 > **totalFeaturesParsed**: `number`
 
-Defined in: types/MapFeature.ts:633
+Defined in: types/MapFeature.ts:643
 
 3. Total source features whose geometry was valid and yielded parsed features
 
@@ -480,7 +480,7 @@ Defined in: types/MapFeature.ts:633
 
 > **totalFeaturesReceived**: `number`
 
-Defined in: types/MapFeature.ts:744
+Defined in: types/MapFeature.ts:754
 
 ***
 
@@ -488,4 +488,4 @@ Defined in: types/MapFeature.ts:744
 
 > **totalFeaturesRendered**: `number`
 
-Defined in: types/MapFeature.ts:745
+Defined in: types/MapFeature.ts:755
